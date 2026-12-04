@@ -1,0 +1,727 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Analytics Dashboard · METR-LA</title>
+<style>
+:root{--red:#C8161E;--bg:#f5f6f8;--card:#fff;--line:#e3e6ea;--ink:#1b1f24;--sub:#6b7280}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+header{background:#fff;border-bottom:1px solid var(--line);padding:12px 22px;display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+header h1{font-size:18px;margin:0;font-weight:600}
+header h1 span{color:var(--red)}
+.toptools{margin-left:auto;display:flex;align-items:center;gap:10px}
+.toolcap{font-size:11px;color:var(--sub)}
+.langsw{display:flex;align-items:center;background:#f1f2f4;border-radius:14px;padding:2px}
+.langsw button{border:0;background:transparent;color:var(--sub);font:inherit;font-size:12px;padding:4px 9px;border-radius:12px;cursor:pointer}
+.langsw button.on{background:#fff;color:var(--red);font-weight:600}
+/* ---- 信息架构：面包屑（归属） / 分组导航（并列） / 本页定位 ---- */
+.crumb{background:#fff;border-bottom:1px solid var(--line);padding:9px 22px;font-size:12px;color:var(--sub)}
+.crumb b{color:var(--ink);font-weight:600}
+.crumb .sep{margin:0 8px;color:#c3c7cd}
+.crumb .here{color:var(--red);font-weight:600}
+.sitemap{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:0 0 18px}
+.navgroup{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px}
+.navgroup h3{margin:0 0 3px;font-size:13px;font-weight:600;display:flex;align-items:center;gap:7px}
+.navgroup h3 .badge{font-size:10px;font-weight:600;color:var(--sub);background:#f1f2f4;border-radius:8px;padding:2px 7px}
+.navgroup .rel{font-size:11px;color:var(--sub);margin:0 0 10px;line-height:1.5}
+.navitem{display:block;padding:8px 10px;border:1px solid var(--line);border-radius:7px;margin-top:7px;text-decoration:none;color:var(--ink);background:#fff}
+.navitem:hover{border-color:var(--red);background:#fff8f8}
+.navitem .nt{font-size:13px;font-weight:600;display:block}
+.navitem .nd{font-size:11px;color:var(--sub);display:block;margin-top:2px;line-height:1.45}
+.navitem.cur{border-color:var(--red);border-left:3px solid var(--red);background:#fff8f8}
+.navitem.cur .nt{color:var(--red)}
+.navitem .youname{font-size:10px;color:#fff;background:var(--red);border-radius:7px;padding:1px 6px;margin-left:6px;font-weight:600}
+.purpose{background:#fff;border:1px solid var(--line);border-left:3px solid var(--red);border-radius:10px;padding:16px 18px;margin-bottom:18px}
+.purpose h2{margin:0 0 8px;font-size:15px;font-weight:600}
+.purpose .lead{font-size:13px;margin:0 0 10px;line-height:1.65}
+.purpose .pl{font-size:12px;margin:4px 0;line-height:1.6;color:var(--sub)}
+.purpose .pl b{color:var(--ink)}
+.purpose .pl.i{color:var(--red)}
+/* ---- 说明/导航/口径收进折叠（内容保留，点开仍在）---- */
+.folds{margin-top:18px;display:grid;gap:8px}
+.fold{background:#fff;border:1px solid var(--line);border-radius:9px}
+.fold>summary{cursor:pointer;padding:11px 15px;font-size:13px;font-weight:600;list-style:none;display:flex;align-items:center;gap:8px}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary:before{content:'▸';color:var(--red);font-size:13px}
+.fold[open]>summary:before{content:'▾'}
+.fold>summary:hover{color:var(--red)}
+.fold>.purpose,.fold>.sitemap,.fold>.meta{border:0;border-radius:0;margin:0;border-top:1px solid var(--line)}
+.fold>.sitemap{padding:14px}
+.fold>.purpose{padding:14px 16px}
+/* ---- 首屏口径横幅 / 日期筛选 / 可点探索 ---- */
+.scope-strip{background:#fff8f8;border:1px solid #f3c9cb;border-left:3px solid var(--red);
+  border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:12px;line-height:1.65;color:#7a3b3e}
+.scope-strip b{color:var(--red)}
+.filterbar{background:#fff;border:1px solid var(--line);border-radius:9px;padding:10px 14px;
+  margin-bottom:14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.filterbar .fl{font-size:12px;font-weight:600;color:var(--ink)}
+.fbtn{font:inherit;font-size:12px;padding:5px 11px;border:1px solid var(--line);border-radius:14px;
+  background:#fff;color:var(--ink);cursor:pointer}
+.fbtn:hover{border-color:var(--red);color:var(--red)}
+.fbtn.on{background:var(--red);border-color:var(--red);color:#fff;font-weight:600}
+.fdate{font-size:11px;color:var(--sub);display:inline-flex;align-items:center;gap:4px}
+.fdate input{font:inherit;font-size:12px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;color:var(--ink)}
+.fstate{font-size:11px;color:var(--sub);margin-left:auto}
+.panehint{font-size:11px;color:var(--sub);margin-top:8px;line-height:1.5}
+.tbdetail{margin-top:8px;border-top:1px solid var(--line);padding-top:6px}
+.tbdetail>summary{font-size:12px;color:var(--sub);cursor:pointer;list-style:none}
+.tbdetail>summary::-webkit-details-marker{display:none}
+.tbdetail>summary:before{content:'▸ ';color:var(--red)}
+.tbdetail[open]>summary:before{content:'▾ '}
+.sensor-detail{margin-top:16px;border-left:3px solid var(--red)}
+.sd-head{display:flex;align-items:center;gap:10px}
+.sd-head h2{font-size:15px;margin:0;color:var(--red)}
+.sd-head .fbtn{margin-left:auto}
+.sd-meta{font-size:12px;color:var(--sub);margin:8px 0;line-height:1.7}
+.sd-meta b{color:var(--ink)}
+.maplink{display:inline-block;margin-top:10px;padding:7px 14px;border-radius:7px;
+  background:var(--red);color:#fff;text-decoration:none;font-size:13px;font-weight:600}
+.maplink:hover{background:#a51017}
+#line .pt,#sdLine .pt{cursor:pointer}
+.tbrow{cursor:pointer;border-radius:5px;padding:1px 2px}
+.tbrow:hover{background:#fff3f3}
+.tbrow.sel{background:#ffe9e9;outline:1px solid var(--red)}
+/* 根因修复：span 默认 inline，width/height 不生效导致彩色条宽高为 0 */
+.topbars{margin:2px 0 8px;display:grid;gap:5px}
+.tbrow{display:grid;grid-template-columns:74px 1fr 54px;gap:8px;align-items:center;font-size:11px}
+.tbrow .id{color:var(--sub);font-variant-numeric:tabular-nums}
+.tbrow .track{display:block;background:#f1f2f4;border-radius:4px;height:13px;overflow:hidden}
+.tbrow .fill{display:block;height:100%;background:linear-gradient(90deg,#C8161E,#e2696f);border-radius:4px}
+.tbrow .v{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.wrap{max-width:1180px;margin:0 auto;padding:20px}
+.meta{background:#fff;border:1px solid var(--line);border-left:3px solid var(--red);border-radius:8px;padding:12px 16px;margin-bottom:18px;font-size:13px;color:var(--sub)}
+.meta b{color:var(--ink)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px}
+.kpi .lab{font-size:12px;color:var(--sub);letter-spacing:.3px}
+.kpi .val{font-size:28px;font-weight:600;margin-top:6px;line-height:1.2}
+.kpi .sub{font-size:12px;color:var(--sub);margin-top:6px}
+.panels{display:grid;grid-template-columns:1.35fr 1fr;gap:14px;margin-top:16px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+.panel h2{font-size:15px;margin:0 0 4px;font-weight:600}
+.panel .hint{font-size:12px;color:var(--sub);margin-bottom:12px}
+svg{width:100%;height:auto;display:block}
+.chart{position:relative}
+.tip{position:absolute;pointer-events:none;background:#1b1f24;color:#fff;padding:5px 8px;border-radius:5px;font-size:12px;opacity:0;white-space:nowrap;transform:translate(-50%,-130%)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left}
+th{color:var(--sub);font-weight:500;font-size:12px}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+.empty{padding:16px;color:var(--sub);font-size:13px}
+footer{padding:20px;text-align:center;color:var(--sub);font-size:12px}
+@media(max-width:820px){.grid{grid-template-columns:repeat(2,1fr)}.panels{grid-template-columns:1fr}.sitemap{grid-template-columns:1fr}}
+@media(max-width:520px){.grid{grid-template-columns:1fr}.wrap{padding:12px}.kpi .val{font-size:24px}.toptools{margin-left:0;width:100%}}
+.dashboard-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dashboard-nav a {
+  padding: 7px 12px;
+  border-radius: 6px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.dashboard-nav a[aria-current="page"] {
+  background: #e8eefc;
+  color: #214a9b;
+  font-weight: 700;
+}
+.has-forecast .wrap>:not(h1):not(.panels),.has-forecast .panels>.panel:nth-child(2){display:none}
+.has-forecast .panels{display:block}.has-forecast .panels>.panel:first-child>:not(#dashboardForecast):not(a){display:none}.has-forecast .folds{display:none}
+</style><link rel="stylesheet" href="/site.css"><script src="/forecast-replay.js"></script></head><body>
+<!--site-header-->
+<div class="crumb">
+  <b data-i18n="crumbSite">交通拥堵研判智能体</b>
+  <span class="sep">›</span><span data-i18n="crumbGroup">独立专题页</span>
+  <span class="sep">›</span><span class="here" data-i18n="crumbHere">分析看板</span>
+</div>
+<div class="wrap">
+  <h1 data-i18n="dashTitle">分析看板</h1>
+  <!-- 首屏口径横幅：历史数据 / 单位未核实 / 发布数据可用率，不进折叠 -->
+  <div class="scope-strip" id="scopeStrip"></div>
+
+  <!-- 日期筛选：全期 / 自选日期 / 重置；所有 KPI、折线、排名同一窗口 -->
+  <div class="filterbar">
+    <span class="fl" data-i18n="filterLabel">日期窗口</span>
+    <button type="button" class="fbtn on" id="fAll" data-i18n="filterAll">全期</button>
+    <label class="fdate"><span data-i18n="filterFrom">从</span><input type="date" id="dFrom"></label>
+    <label class="fdate"><span data-i18n="filterTo">至</span><input type="date" id="dTo"></label>
+    <button type="button" class="fbtn" id="fApply" data-i18n="filterApply">应用</button>
+    <button type="button" class="fbtn" id="fReset" data-i18n="filterReset">重置</button>
+    <span class="fstate" id="fState"></span>
+  </div>
+
+  <div class="grid" id="kpis"></div>
+  <div class="panels" id="dashboardPanels">
+    <div class="panel">
+      <div id="dashboardForecast" hidden></div>
+      <h2 data-i18n="dailyTitle">每日平均观测速度</h2>
+      <div class="hint" data-i18n="dailyHint"></div>
+      <div class="hl-note" id="hlNote" hidden></div>
+      <div class="chart" id="lineWrap"><svg id="line" viewBox="0 0 620 220" role="img" aria-label="按日平均速度折线"></svg><div class="tip" id="tip"></div></div>
+      <div class="panehint" data-i18n="clickDayHint"></div>
+    </div>
+    <div class="panel">
+      <h2 data-i18n="topTitle">Lowest Average Observed Speed · Top 10</h2>
+      <div class="hint" data-i18n="topHint"></div>
+      <div id="topbars" class="topbars" role="img" aria-label="最低均速 Top10 横向条形图"></div>
+      <div class="panehint" data-i18n="clickBarHint"></div>
+      <details class="tbdetail"><summary data-i18n="tableToggle">展开明细表（ID / 均速 / 有效观测 / 覆盖率）</summary><div id="bars"></div></details>
+    </div>
+  </div>
+  <!-- 点选联动：点排名条后显示该传感器趋势、覆盖率与地图入口 -->
+  <div class="panel sensor-detail" id="sensorDetail" hidden>
+    <div class="sd-head">
+      <h2 id="sdTitle"></h2>
+      <button type="button" class="fbtn" id="sdClose" data-i18n="sdClose">关闭</button>
+    </div>
+    <div class="sd-meta" id="sdMeta"></div>
+    <div class="chart"><svg id="sdLine" viewBox="0 0 620 170" role="img" aria-label="该传感器按日趋势"></svg><div class="tip" id="sdTip"></div></div>
+    <a class="maplink" id="sdMap" href="/la-map" data-i18n="sdMap">在地图上查看 →</a>
+    <a class="maplink" id="sdForecast"><span class="ui-zh">预测回放与精度</span><span class="ui-en">Forecast replay and accuracy</span><span class="ui-vi">Dự báo và độ chính xác</span></a>
+    <div class="panehint" data-i18n="sdMapNote"></div>
+  </div>
+  <div class="panel" style="margin-top:16px">
+    <h2 data-i18n="hourTitle">日内典型曲线（跨日同钟点聚合，口径与上方按日不同）</h2>
+    <div class="hint" id="hourHint" data-i18n="hourHint"></div>
+    <div id="hourly"></div>
+  </div>
+</div>
+  <div class="folds">
+    <details class="fold"><summary data-i18n="foldPurpose">这个页面是做什么的 · 点开看定位与边界</summary>
+  <section class="purpose" aria-label="page purpose">
+    <h2 data-i18n="purposeTitle">这个页面是做什么的</h2>
+    <p class="lead" data-i18n="purposeLead"></p>
+    <p class="pl" data-i18n="purposeBelong"></p>
+    <p class="pl" data-i18n="purposeNot"></p>
+
+  </section>
+
+    </details>
+    <details class="fold"><summary data-i18n="foldCaliber">数据口径与版本 · 点开看</summary>
+  <div class="meta" id="meta" data-i18n="loading">正在读取带版本与口径的紧凑统计…</div>
+    </details>
+  </div>
+
+<script>
+(function(){
+  // 独立静态页自带三语词典，译法与主站 EXACT(中→英) / i18n_vi.json(中→越) 对齐。
+  // 不改主站任何词条或脚本；语言偏好沿用 localStorage.congLang，切换后写回。
+  var I18N={
+    zh:{
+      scopeBanner:'<b>2012 年静态历史数据</b>，不是实时路况 ｜ 速度<b>单位待核实</b>（原始文件未声明，项目按 mph 处理） ｜ <b>可用率是「发布数据可用率」</b>：有效槽/预期槽，不是现场设备原始采集完整率',
+      filterLabel:'日期窗口',filterAll:'全期',filterFrom:'从',filterTo:'至',
+      filterApply:'应用',filterReset:'重置',
+      filterStateAll:'全期 · {n} 天',filterStateRange:'{a} ~ {b} · {n} 天',
+      filterBadRange:'起始日期不能晚于结束日期',filterNoData:'该窗口无有效观测',
+      clickDayHint:'点折线上任一天 → 只看当天的低速排名；再点「重置」回全期。',
+      clickBarHint:'点任一排名条 → 看该传感器趋势、覆盖率，并可在地图上定位。',
+      tableToggle:'展开明细表（ID / 均速 / 有效观测 / 覆盖率）',
+      sdClose:'关闭',sdMap:'在地图上查看 →',
+      sdMapNote:'地图按所选日期与传感器 ID 定位；地图展示的是 W1 窗口口径，不等于该日实时速度。',
+      sdTitlePrefix:'传感器',sdWindow:'当前窗口',sdMean:'窗口内均速',
+      sdCoverage:'覆盖率',sdValid:'有效观测',sdTrend:'按日趋势（全期，当前窗口高亮）',
+      kpiSensorFixed:'固定登记数 207，不随日期窗口变化',
+      kpiWindow:'当前窗口内',kpiAvailability:'发布数据可用率',
+      excludedNote:'已排除 {n} 个覆盖率 <25% 的传感器（样本不足，不参与排名）',
+      eligibleNote:'入榜资格：覆盖率 ≥25%（有效槽 / 预期槽）',
+      zeroScale:'条形以 0 为起点，固定标尺 0–70（全库有效观测最大速度）',
+      windowTag:'窗口',allTag:'全期',dayTag:'单日',
+      noDataDay:'该日无有效观测',
+      foldPurpose:'这个页面是做什么的 · 点开看定位与边界',foldNav:'站点导航 · 点开看去哪儿查什么',foldCaliber:'数据口径与版本 · 点开看',
+      barHint:'条形长度 = 该传感器有效观测均速；越短表示均速越低。数值为实测速度，不是拥堵指数。',
+      dashTitle:'分析看板',navAgent:'智能体问答',navData:'数据视图',
+      navMap:'交互地图',navDash:'Analytics Dashboard',navRec:'跨日时段',
+      navMaps:'LA 路段地图',navChicago:'Chicago',navDataNotes:'数据说明',
+      toolCap:'显示语言',crumbSite:'交通拥堵研判智能体',crumbGroup:'独立专题页',
+      crumbHere:'分析看板',youHere:'当前',
+      purposeTitle:'这个页面是做什么的',
+      purposeLead:'一句话：把 METR-LA 全量 207 路、5 分钟、119 天的原始速度记录，预先算成一张只读统计看板。回答「这批数据整体长什么样」，不回答问题、不做因果判断。',
+      purposeBelong:'<b>归属</b>：本页是「独立专题页」之一，和跨日时段、地图总览并列；不属于首页内部的三个视图。数据来源与主站同源，但口径是全量 207 路，不是问答里的 12 路抽样。',
+      purposeNot:'<b>这里没有</b>：实时路况、拥堵指数分级、事故/天气成因、车流量、以及「哪条路最堵」的结论。速度单位未核实，只报实测均速。',
+      purposeGo:'<b>想提问查数字</b> → 回首页「智能体问答」；<b>想看逐日重复低速</b> → 「跨日时段」；<b>想看芝加哥事故</b> → 「Chicago」。',
+      grpMain:'主应用',badgeMain:'入口',
+      grpMainRel:'首页里的「问答」与「数据视图」是同一页面的两种视图，随点随看、不丢对话与结果；「交互地图」是它外链到的独立页。',
+      descAgent:'提问、追问、导出证据链，数字由确定性工具当场计算。',
+      descData:'收拢已有结果卡与证据溯源，不重新查询；与问答同页。',
+      descMap:'跳到独立地图页，按小时看路网与传感器位置。',
+      grpLA:'洛杉矶 LA · 专题页',badgeLA:'并列',
+      grpLARel:'各自独立页面，彼此并列；都用 METR-LA，但分析口径与粒度不同。',
+      descDash:'本页：全量 207 路的只读统计与低速排名。',
+      descRec:'跨日重复低速的逐日位图与证据链导出。',
+      descMaps:'LA 专用路段地图：传感器位置与逐时着色，独立于主站地图总览。',
+      grpOther:'其他城市与说明',badgeOther:'并列',
+      grpOtherRel:'与 LA 专题页并列；Chicago 是另一套城市数据，不能与 LA 混算。',
+      descChicago:'芝加哥事故、施工许可与单日速度切片（独立演示页）。',
+      descDataNotes:'数据集口径、年份覆盖、缺测规则与来源说明。',
+      loading:'正在读取带版本与口径的紧凑统计…',
+      dailyTitle:'每日平均观测速度',
+      dailyHint:'每桶为该日全部有效观测的算术均值；悬浮看有效样本数。无数据的桶留空，不补数。',
+      topTitle:'平均观测速度最低的十个传感器',
+      topHint:'按传感器有效观测均速升序；并列按传感器 ID。含有效观测数与覆盖率。',
+      hourTitle:'日内典型曲线（跨日同钟点聚合，口径与上方按日不同）',
+      hourHint:'把 119 天里同一原始钟面小时的有效观测合并；<b>原始时间，时区未核实</b>，禁止转设备时区。',
+      footer:'数据版本按下方指纹 · 本页为新增独立入口，原有问答 / 数据视图 / 交互地图 / Chicago / 跨日 / 导出均保留',
+      kpi1sub:'登记传感器数（全量，非 12 路抽样）',kpi2sub:'有效观测算术均值，单位未核实',
+      kpi3sub:'通过有效性规则的观测格数',kpi4sub:'有效槽数 / 预期槽数',
+      thId:'传感器 ID',thMean:'均速',thValid:'有效观测',thCoverage:'覆盖率',
+      labelVersion:'数据版本',labelScope:'范围',labelUnit:'速度单位',labelCaliber:'口径',
+      labelTz:'时区',labelNote:'注意',labelCause:'成因',
+      empty:'数据不足',statError:'统计不可用：',readError:'读取失败：',tipValid:'有效',slots:'个 5min 原始槽'
+    },
+    en:{
+      scopeBanner:'<b>2012 static historical data</b>, not live traffic ｜ Speed <b>unit unverified</b> (not declared in the raw file; the project treats it as mph) ｜ <b>Availability means published-data availability</b>: valid slots / expected slots, not the raw capture completeness of field devices',
+      filterLabel:'Date window',filterAll:'All dates',filterFrom:'From',filterTo:'To',
+      filterApply:'Apply',filterReset:'Reset',
+      filterStateAll:'All dates · {n} days',filterStateRange:'{a} ~ {b} · {n} days',
+      filterBadRange:'Start date cannot be after end date',filterNoData:'No valid observations in this window',
+      clickDayHint:'Click any day on the line chart → see that day\'s lowest-speed ranking; press Reset for all dates.',
+      clickBarHint:'Click any ranking bar → see that sensor\'s trend, coverage, and locate it on the map.',
+      tableToggle:'Expand detail table (ID / mean / valid obs. / coverage)',
+      sdClose:'Close',sdMap:'View on map →',
+      sdMapNote:'The map locates the selected date and sensor ID; its figures use the W1-window caliber, not that day\'s live speed.',
+      sdTitlePrefix:'Sensor',sdWindow:'Current window',sdMean:'Mean in window',
+      sdCoverage:'Coverage',sdValid:'Valid obs.',sdTrend:'Daily trend (full period; current window highlighted)',
+      kpiSensorFixed:'Fixed registry of 207 sensors, unchanged by the date window',
+      kpiWindow:'Within current window',kpiAvailability:'Published-data availability',
+      excludedNote:'Excluded {n} sensors with coverage <25% (insufficient samples, not ranked)',
+      eligibleNote:'Ranking eligibility: coverage ≥25% (valid slots / expected slots)',
+      zeroScale:'Bars start at 0 on a fixed 0–70 scale (max observed speed in the full file)',
+      windowTag:'Window',allTag:'All dates',dayTag:'Single day',
+      noDataDay:'No valid observations on this day',
+      foldPurpose:'What this page is for · expand for scope and limits',foldNav:'Site navigation · expand to see where to go',foldCaliber:'Data caliber & version · expand',
+      barHint:'Bar length = mean of valid observations for that sensor; shorter means lower speed. Values are observed speed, not a congestion index.',
+      dashTitle:'Analytics Dashboard',navAgent:'Agent Q&A',navData:'Data view',
+      navMap:'Interactive map',navDash:'Analytics Dashboard',navRec:'Cross-day hourly',
+      navMaps:'LA road map',navChicago:'Chicago',navDataNotes:'Data notes',
+      toolCap:'Language',crumbSite:'Traffic Congestion Analysis Agent',crumbGroup:'Standalone pages',
+      crumbHere:'Analytics Dashboard (you are here)',youHere:'CURRENT',
+      purposeTitle:'What this page is for',
+      purposeLead:'In one sentence: pre-computed, read-only statistics for the full METR-LA file (207 sensors, 5-minute slots, 119 days). It answers "what does this dataset look like overall" — it does not answer questions and makes no causal claims.',
+      purposeBelong:'<b>Belongs to</b>: one of the standalone pages, alongside Cross-day hourly and Map overview; it is not one of the home page views. Same source as the main app, but over the full 207 sensors, not the 12-sensor sample used in Q&A.',
+      purposeNot:'<b>Not here</b>: live traffic, congestion index levels, accident/weather causes, traffic volume, or any "which road is most congested" verdict. The speed unit is unverified; only observed means are reported.',
+      purposeGo:'<b>To ask questions or query numbers</b> → go to Agent Q&A; <b>for day-to-day recurring low speed</b> → Cross-day hourly; <b>for Chicago crashes</b> → Chicago.',
+      grpMain:'Main app',badgeMain:'ENTRY',
+      grpMainRel:'Two views (Agent Q&A / Data view) live in the same home page and switch without losing the conversation or results; Interactive map is a separate page linked from it.',
+      descAgent:'Ask, follow up, export evidence; numbers computed by deterministic tools on the spot.',
+      descData:'Collects existing result cards and evidence trace; no new query; same page as Q&A.',
+      descMap:'Opens the standalone map page: road network and sensor positions by hour.',
+      grpLA:'Los Angeles · standalone pages',badgeLA:'PARALLEL',
+      grpLARel:'Independent pages, parallel to each other; all use METR-LA but at different calibers and granularity.',
+      descDash:'This page: read-only statistics and lowest-speed ranking over all 207 sensors.',
+      descRec:'Daily bitmap of recurring low speed, with evidence-chain export.',
+      descMaps:'LA-only road map: sensor positions and hourly colouring, separate from the main map overview.',
+      grpOther:'Other city & notes',badgeOther:'PARALLEL',
+      grpOtherRel:'Parallel to the LA pages; Chicago is a different city dataset and must not be mixed with LA.',
+      descChicago:'Chicago crashes, construction permits and a single-day speed slice (standalone demo).',
+      descDataNotes:'Dataset caliber, year coverage, missing-value rules and sources.',
+      loading:'Loading versioned, calibrated compact statistics…',
+      dailyTitle:'Average Observed Speed · by day',
+      dailyHint:'Each bucket is the arithmetic mean of all valid observations that day; hover for the valid sample count. Empty buckets stay empty, no imputation.',
+      topTitle:'Lowest Average Observed Speed · Top 10',
+      topHint:'Sensors sorted by ascending mean of valid observations; ties by sensor ID. Includes valid count and coverage.',
+      hourTitle:'Typical intra-day curve (same clock-hour across days; different caliber from the daily chart)',
+      hourHint:'Valid observations from 119 days grouped by the same raw clock hour; <b>raw time, timezone unverified</b>; never convert to the device timezone.',
+      footer:'Data version shown above · additional standalone entry; existing Q&A / data view / interactive map / Chicago / cross-day / export are all retained',
+      kpi1sub:'Registered sensors (full set, not the 12-road sample)',kpi2sub:'Arithmetic mean of valid observations; unit unverified',
+      kpi3sub:'Observation cells passing the validity rule',kpi4sub:'Valid slots / expected slots',
+      thId:'Sensor ID',thMean:'Mean speed',thValid:'Valid obs.',thCoverage:'Coverage',
+      labelVersion:'Data version',labelScope:'Scope',labelUnit:'Speed unit',labelCaliber:'Caliber',
+      labelTz:'Timezone',labelNote:'Note',labelCause:'Cause',
+      empty:'Insufficient data',statError:'Statistics unavailable: ',readError:'Load failed: ',tipValid:'valid',slots:'raw 5-min slots'
+    },
+    vi:{
+      scopeBanner:'<b>Dữ liệu lịch sử tĩnh năm 2012</b>, không phải giao thông thời gian thực ｜ <b>Đơn vị tốc độ chưa xác minh</b> (tệp gốc không ghi; dự án tạm dùng mph) ｜ <b>Tỷ lệ khả dụng là của dữ liệu phát hành</b>: khe hợp lệ / khe kỳ vọng, không phải độ đầy đủ thu thập gốc của thiết bị hiện trường',
+      filterLabel:'Cửa sổ ngày',filterAll:'Toàn kỳ',filterFrom:'Từ',filterTo:'Đến',
+      filterApply:'Áp dụng',filterReset:'Đặt lại',
+      filterStateAll:'Toàn kỳ · {n} ngày',filterStateRange:'{a} ~ {b} · {n} ngày',
+      filterBadRange:'Ngày bắt đầu không thể muộn hơn ngày kết thúc',filterNoData:'Không có quan sát hợp lệ trong cửa sổ này',
+      clickDayHint:'Nhấp một ngày trên biểu đồ → xem xếp hạng tốc độ thấp của ngày đó; nhấn Đặt lại để về toàn kỳ.',
+      clickBarHint:'Nhấp một thanh xếp hạng → xem xu hướng, độ phủ của cảm biến và định vị trên bản đồ.',
+      tableToggle:'Mở bảng chi tiết (ID / TB / quan sát hợp lệ / độ phủ)',
+      sdClose:'Đóng',sdMap:'Xem trên bản đồ →',
+      sdMapNote:'Bản đồ định vị theo ngày và ID cảm biến đã chọn; số liệu bản đồ dùng tiêu chí cửa sổ W1, không phải tốc độ ngày đó.',
+      sdTitlePrefix:'Cảm biến',sdWindow:'Cửa sổ hiện tại',sdMean:'Trung bình trong cửa sổ',
+      sdCoverage:'Độ phủ',sdValid:'Quan sát hợp lệ',sdTrend:'Xu hướng theo ngày (toàn kỳ; cửa sổ hiện tại được tô sáng)',
+      kpiSensorFixed:'Số cảm biến đăng ký cố định 207, không đổi theo cửa sổ ngày',
+      kpiWindow:'Trong cửa sổ hiện tại',kpiAvailability:'Tỷ lệ khả dụng dữ liệu phát hành',
+      excludedNote:'Đã loại {n} cảm biến có độ phủ <25% (mẫu không đủ, không xếp hạng)',
+      eligibleNote:'Điều kiện xếp hạng: độ phủ ≥25% (khe hợp lệ / khe kỳ vọng)',
+      zeroScale:'Thanh bắt đầu từ 0, thước cố định 0–70 (tốc độ lớn nhất trong toàn tệp)',
+      windowTag:'Cửa sổ',allTag:'Toàn kỳ',dayTag:'Một ngày',
+      noDataDay:'Ngày này không có quan sát hợp lệ',
+      foldPurpose:'Trang này dùng để làm gì · mở ra xem phạm vi và giới hạn',foldNav:'Điều hướng trang · mở ra xem đi đâu',foldCaliber:'Tiêu chí dữ liệu & phiên bản · mở ra',
+      barHint:'Độ dài thanh = trung bình quan sát hợp lệ của cảm biến; ngắn hơn là tốc độ thấp hơn. Giá trị là tốc độ quan sát, không phải chỉ số ùn tắc.',
+      dashTitle:'Analytics Dashboard',navAgent:'Hỏi đáp với tác nhân',navData:'Chế độ dữ liệu',
+      navMap:'Bản đồ tương tác',navDash:'Analytics Dashboard',navRec:'Khung giờ liên ngày',
+      navMaps:'Bản đồ đường LA',navChicago:'Chicago',navDataNotes:'Ghi chú dữ liệu',
+      toolCap:'Ngôn ngữ',crumbSite:'Trợ lý phân tích ùn tắc giao thông',crumbGroup:'Trang độc lập',
+      crumbHere:'Analytics Dashboard (bạn đang ở đây)',youHere:'HIỆN TẠI',
+      purposeTitle:'Trang này dùng để làm gì',
+      purposeLead:'Một câu: thống kê chỉ đọc, tính sẵn từ toàn bộ tệp METR-LA (207 cảm biến, khe 5 phút, 119 ngày). Trả lời "tập dữ liệu này trông như thế nào" — không trả lời câu hỏi, không kết luận nhân quả.',
+      purposeBelong:'<b>Thuộc về</b>: một trong các trang độc lập, cùng cấp với Khung giờ liên ngày và Tổng quan bản đồ; không phải một chế độ xem của trang chủ. Cùng nguồn với ứng dụng chính nhưng dùng toàn bộ 207 cảm biến, không phải mẫu 12 đường trong Hỏi đáp.',
+      purposeNot:'<b>Không có ở đây</b>: giao thông thời gian thực, cấp độ chỉ số ùn tắc, nguyên nhân tai nạn/thời tiết, lưu lượng xe, hay kết luận "đường nào tắc nhất". Đơn vị tốc độ chưa xác minh; chỉ báo trung bình quan sát được.',
+      purposeGo:'<b>Muốn hỏi / tra số</b> → về Hỏi đáp với tác nhân; <b>muốn xem tốc độ thấp lặp lại qua ngày</b> → Khung giờ liên ngày; <b>muốn xem tai nạn Chicago</b> → Chicago.',
+      grpMain:'Ứng dụng chính',badgeMain:'LỐI VÀO',
+      grpMainRel:'Hai chế độ (Hỏi đáp / Chế độ dữ liệu) nằm trong cùng trang chủ, chuyển qua lại không mất hội thoại hay kết quả; Bản đồ tương tác là trang riêng được liên kết từ đó.',
+      descAgent:'Hỏi, hỏi tiếp, xuất chuỗi bằng chứng; số được công cụ xác định tính ngay.',
+      descData:'Gom thẻ kết quả và truy vết bằng chứng đã có, không truy vấn lại; cùng trang với Hỏi đáp.',
+      descMap:'Mở trang bản đồ riêng: mạng đường và vị trí cảm biến theo giờ.',
+      grpLA:'Los Angeles · trang độc lập',badgeLA:'CÙNG CẤP',
+      grpLARel:'Các trang riêng biệt, cùng cấp với nhau; đều dùng METR-LA nhưng khác tiêu chí và độ chi tiết.',
+      descDash:'Trang này: thống kê chỉ đọc và xếp hạng tốc độ thấp trên 207 cảm biến.',
+      descRec:'Bitmap từng ngày về tốc độ thấp lặp lại, kèm xuất chuỗi bằng chứng.',
+      descMaps:'Bản đồ đường riêng cho LA: vị trí cảm biến và tô màu theo giờ, tách khỏi trang tổng quan bản đồ.',
+      grpOther:'Thành phố khác & ghi chú',badgeOther:'CÙNG CẤP',
+      grpOtherRel:'Cùng cấp với các trang LA; Chicago là tập dữ liệu thành phố khác, không gộp với LA.',
+      descChicago:'Tai nạn, giấy phép thi công và lát cắt tốc độ một ngày tại Chicago (trang demo độc lập).',
+      descDataNotes:'Tiêu chí tập dữ liệu, phạm vi năm, quy tắc giá trị thiếu và nguồn.',
+      loading:'Đang tải thống kê nhỏ gọn có phiên bản và tiêu chí…',
+      dailyTitle:'Tốc độ quan sát trung bình · theo ngày',
+      dailyHint:'Mỗi ô là trung bình cộng của mọi quan sát hợp lệ trong ngày; di chuột để xem số mẫu hợp lệ. Ô không có dữ liệu để trống, không nội suy.',
+      topTitle:'Tốc độ quan sát trung bình thấp nhất · Top 10',
+      topHint:'Xếp cảm biến theo trung bình quan sát hợp lệ tăng dần; cùng giá trị thì theo ID. Kèm số quan sát hợp lệ và độ phủ.',
+      hourTitle:'Đường cong điển hình trong ngày (gộp cùng giờ qua các ngày; khác tiêu chí với biểu đồ theo ngày)',
+      hourHint:'Gộp quan sát hợp lệ của 119 ngày theo cùng giờ đồng hồ gốc; <b>thời gian gốc, múi giờ chưa xác minh</b>; không chuyển sang múi giờ thiết bị.',
+      footer:'Phiên bản dữ liệu ở trên · mục độc lập được bổ sung; các mục Hỏi đáp / Chế độ dữ liệu / Bản đồ tương tác / Chicago / Liên ngày / Xuất dữ liệu đều được giữ nguyên',
+      kpi1sub:'Số cảm biến đăng ký (toàn bộ, không phải mẫu 12 đường)',kpi2sub:'Trung bình cộng quan sát hợp lệ; đơn vị chưa xác minh',
+      kpi3sub:'Ô quan sát vượt qua quy tắc hợp lệ',kpi4sub:'Khe hợp lệ / khe kỳ vọng',
+      thId:'ID cảm biến',thMean:'Tốc độ TB',thValid:'Quan sát hợp lệ',thCoverage:'Độ phủ',
+      labelVersion:'Phiên bản dữ liệu',labelScope:'Phạm vi',labelUnit:'Đơn vị tốc độ',labelCaliber:'Tiêu chí',
+      labelTz:'Múi giờ',labelNote:'Lưu ý',labelCause:'Nguyên nhân',
+      empty:'Chưa đủ dữ liệu',statError:'Không có thống kê: ',readError:'Tải thất bại: ',tipValid:'hợp lệ',slots:'khe gốc 5 phút'
+    }
+  };
+  var LANG=(function(){try{var v=localStorage.getItem('congLang');return (v==='en'||v==='vi')?v:'zh'}catch(e){return 'zh'}})();
+  var $=function(id){return document.getElementById(id)};
+  var T=function(k){return (I18N[LANG]||I18N.zh)[k]||k};
+  function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+  function fmt(n,d){return Number(n).toLocaleString(LANG==='zh'?'zh-CN':(LANG==='vi'?'vi-VN':'en-US'),{minimumFractionDigits:d||0,maximumFractionDigits:d||0})}
+  function applyStatic(){
+    document.title=T('dashTitle')+' · METR-LA';
+    document.documentElement.lang=LANG==='zh'?'zh-CN':(LANG==='vi'?'vi':'en');
+    // 含 <b> 强调的文案用 innerHTML（词典为本项目内置常量，非用户输入）
+    var HTML_KEYS={hourHint:1,footer:1,purposeLead:1,purposeBelong:1,
+                   purposeNot:1,purposeGo:1,grpMainRel:1,grpLARel:1,grpOtherRel:1};
+    document.querySelectorAll('[data-i18n]').forEach(function(el){
+      var k=el.getAttribute('data-i18n');
+      if(HTML_KEYS[k])el.innerHTML=T(k); else el.textContent=T(k);
+    });
+    document.querySelectorAll('#langsw button').forEach(function(b){
+      b.classList.toggle('on',b.getAttribute('data-lang')===LANG)});
+    $('line').setAttribute('aria-label',T('dailyTitle'));
+  }
+  function setLang(next){
+    if(next!=='zh'&&next!=='en'&&next!=='vi')return;
+    LANG=next;try{localStorage.setItem('congLang',LANG)}catch(e){}
+    applyStatic();renderAll();
+  }
+  document.querySelectorAll('#langsw button').forEach(function(b){
+    b.onclick=function(){setLang(b.getAttribute('data-lang'))}});
+  var CUR=null, DAILY=null, SEL=null;
+  var WIN={i0:0,i1:0,mode:'all'};
+  // 11-24：问答卡「打开看板查看」带 ?highlight=日期,日期… 高亮独立日期排名结果。
+  // 数据源同为 /api/dashboard_daily，不另算、不补数。
+  var HL_DAYS=[];
+  var SCALE_MAX=70;          // 固定零起点标尺：全库有效观测最大速度
+  var COV_MIN=0.25;          // 入榜覆盖门槛，与项目 B 档一致
+
+  // ---- 按窗口重算：KPI / 按日折线 / Top10 / 日内曲线 ----
+  function computeWindow(){
+    var nS=DAILY.n_sensors, spd=DAILY.slots_per_day;
+    var pSum=new Array(nS).fill(0), pCnt=new Array(nS).fill(0);
+    var series=[], hourSum=new Array(24).fill(0), hourCnt=new Array(24).fill(0);
+    var totalSum=0,totalCnt=0;
+    for(var i=WIN.i0;i<=WIN.i1;i++){
+      var day=DAILY.daily[i], ds=0,dc=0;
+      for(var j=0;j<nS;j++){pSum[j]+=day.s[j];pCnt[j]+=day.c[j];ds+=day.s[j];dc+=day.c[j];}
+      for(var h=0;h<24;h++){hourSum[h]+=day.hs[h];hourCnt[h]+=day.hc[h];}
+      totalSum+=ds;totalCnt+=dc;
+      series.push({label:DAILY.days[i],mean:dc?ds/dc:null,n_valid:dc,idx:i,
+                   coverage:(nS*spd)?dc/(nS*spd):null});
+    }
+    var nDays=WIN.i1-WIN.i0+1, expected=nS*spd*nDays;
+    var perDayExpected=spd*nDays;   // 单个传感器的预期槽（不能乘 nS）
+    var per=[],excluded=0;
+    for(var j2=0;j2<nS;j2++){
+      var cov=pCnt[j2]/perDayExpected;
+      if(!pCnt[j2]||cov<COV_MIN){excluded++;continue}
+      per.push({sensor:DAILY.sensors[j2],j:j2,mean:pSum[j2]/pCnt[j2],
+                n_valid:pCnt[j2],coverage:cov});
+    }
+    per.sort(function(a,b){return a.mean-b.mean||a.sensor.localeCompare(b.sensor)});
+    var hourly=[];
+    for(var h2=0;h2<24;h2++)if(hourCnt[h2])hourly.push({hour:h2,mean:hourSum[h2]/hourCnt[h2],n_valid:hourCnt[h2]});
+    return {
+      kpi:{total_sensors:nS,
+           average_observed_speed:totalCnt?totalSum/totalCnt:null,
+           total_valid_observations:totalCnt,
+           data_completeness:totalCnt/expected,
+           n_days:nDays,expected:expected},
+      series:series,hourly:hourly,top10:per.slice(0,10),
+      eligible:per.length,excluded:excluded,perSum:pSum,perCnt:pCnt
+    };
+  }
+  function windowLabel(){
+    return T(WIN.mode==='all'?'allTag':(WIN.i0===WIN.i1?'dayTag':'windowTag'));
+  }
+  function renderScopeStrip(){
+    var w=CUR?computeWindow():null;
+    $('scopeStrip').innerHTML=T('scopeBanner')+
+      (w&&WIN.mode!=='all'?'<br><b>'+T('windowTag')+'</b>：'+DAILY.days[WIN.i0]+' ~ '+DAILY.days[WIN.i1]+
+       '（'+w.kpi.n_days+' 天）· '+T('kpiAvailability')+' '+(w.kpi.data_completeness*100).toFixed(2)+'%':'');
+  }
+  function renderKPI(w){
+    var k=w.kpi, labs={zh:['传感器总数','平均观测速度','有效观测总数'],en:['Total sensors','Average observed speed','Valid observations'],vi:['Số cảm biến','Tốc độ trung bình','Số quan sát hợp lệ']}[LANG].concat(T('kpiAvailability'));
+    var subs=[T('kpiSensorFixed'),
+      T('kpiWindow')+' · '+T('kpi2sub'),
+      T('kpiWindow')+' · '+T('kpi3sub'),
+      (WIN.mode==='all'?'':T('windowTag')+' · ')+T('kpi4sub')];
+    $('kpis').innerHTML=[
+      [labs[0],fmt(k.total_sensors),subs[0]],
+      [labs[1],k.average_observed_speed===null?'—':fmt(k.average_observed_speed,2),subs[1]],
+      [labs[2],fmt(k.total_valid_observations),subs[2]],
+      [labs[3],(k.data_completeness*100).toFixed(2)+'%',subs[3]]
+    ].map(function(x){return '<div class="kpi"><div class="lab">'+esc(x[0])+'</div><div class="val">'+esc(x[1])+'</div><div class="sub">'+esc(x[2])+'</div></div>'}).join('');
+  }
+  function renderBars(w){
+    var t10=w.top10;
+    // 零起点固定标尺：条长 = 均速 / 70，不随窗口或组内最大值变化
+    $('topbars').innerHTML=t10.length?
+      t10.map(function(r){
+        var pct=Math.max(0,Math.min(100,r.mean/SCALE_MAX*100));
+        return '<div class="tbrow'+(SEL&&SEL.sensor===r.sensor?' sel':'')+'" data-s="'+esc(r.sensor)+'" data-j="'+r.j+'">'+
+          '<span class="id">'+esc(r.sensor)+'</span>'+
+          '<span class="track"><span class="fill" style="width:'+pct.toFixed(1)+'%"></span></span>'+
+          '<span class="v">'+fmt(r.mean,2)+'</span></div>';
+      }).join('')+
+      '<div class="hint" data-i18n="barHint" style="margin-top:6px"></div>'+
+      '<div class="panehint">'+T('zeroScale')+' · '+T('eligibleNote')+' · '+
+        T('excludedNote').replace('{n}',w.excluded)+'</div>'
+      :'<div class="empty">'+T('filterNoData')+'</div>';
+    var bh=$('topbars').querySelector('[data-i18n="barHint"]');if(bh)bh.textContent=T('barHint');
+    $('bars').innerHTML=t10.length?
+      '<table><thead><tr><th>#</th><th>'+T('thId')+'</th><th class="num">'+T('thMean')+'</th><th class="num">'+T('thValid')+'</th><th class="num">'+T('thCoverage')+'</th></tr></thead><tbody>'+
+      t10.map(function(r,i){return '<tr><td>'+(i+1)+'</td><td>'+esc(r.sensor)+'</td><td class="num">'+fmt(r.mean,2)+'</td><td class="num">'+fmt(r.n_valid)+'</td><td class="num">'+(r.coverage*100).toFixed(1)+'%</td></tr>'}).join('')+
+      '</tbody></table>':'<div class="empty">'+T('filterNoData')+'</div>';
+    Array.prototype.forEach.call($('topbars').querySelectorAll('.tbrow'),function(el){
+      el.onclick=function(){ showSensor(el.getAttribute('data-s'), Number(el.getAttribute('data-j')), w); };
+    });
+  }
+  function renderMeta(){
+    var d=CUR||{}, s=Object.assign({},(d.scope||{}),((d.scope_i18n||{})[LANG]||{}));
+    var SEP=LANG==='zh'?{'s':'，','p1':'（','p2':'）','br':'；'}:{'s':', ','p1':' (','p2':')','br':'; '};
+    $('meta').innerHTML='<b>'+T('labelVersion')+'</b> '+esc(d.source_file||'')+' · MD5 '+esc(String(d.source_md5||'').slice(0,12))+
+      ' ｜ <b>'+T('labelScope')+'</b> '+esc(s.sensors||'')+SEP.s+esc(s.date_from)+' ~ '+esc(s.date_to)+SEP.p1+esc(s.n_slots)+' '+T('slots')+SEP.p2+
+      ' ｜ <b>'+T('labelUnit')+'</b> '+esc(s.speed_unit||'')+
+      '<br><b>'+T('labelCaliber')+'</b> '+esc(s.valid_rule||'')+SEP.br+esc(s.completeness_note||'')+
+      '<br><b>'+T('labelTz')+'</b> '+esc(s.timezone||'')+
+      '<br><b>'+T('labelNote')+'</b> '+esc(s.not_comparable_with||'')+' ｜ '+esc(s.index_proxy||'')+
+      '<br><b>'+T('labelCause')+'</b> '+esc(s.cause||'');
+  }
+  function renderHLNote(w){
+    var el=$('hlNote');if(!el)return;
+    if(!HL_DAYS.length){
+      if(WIN.mode==='range'&&new URLSearchParams(location.search).get('date_from')){
+        el.innerHTML='<b>来自问答的连续窗口</b>：<b>'+esc(DAILY.days[WIN.i0])+
+          ' ~ '+esc(DAILY.days[WIN.i1])+'</b>（'+(WIN.i1-WIN.i0+1)+
+          ' 天）。折线与下方指标均按该窗口计算；窗口外日期不参与。';
+        el.hidden=false;return;
+      }
+      el.hidden=true;el.innerHTML='';return}
+    var byLabel={};w.series.forEach(function(r){byLabel[r.label]=r});
+    var bits=HL_DAYS.map(function(d,i){
+      var r=byLabel[d];
+      if(!r)return (i+1)+'. '+esc(d)+'（不在当前窗口）';
+      return (i+1)+'. <b>'+esc(d)+'</b> 均速 '+fmt(r.mean,2)+
+        ' · 有效 '+fmt(r.n_valid)+' 条 · 覆盖率 '+
+        (r.coverage!=null?(r.coverage*100).toFixed(1)+'%':'未取得');
+    });
+    el.innerHTML='<b>来自问答的高亮日期（独立日期排名，可不相邻）</b><br>'+bits.join('<br>')+
+      '<br>口径：按每日有效观测均速升序；未按覆盖率剔除，低覆盖日期可能受缺测影响。'+
+      '图中黑色大圆点为高亮日期，点下方标注覆盖率。';
+    el.hidden=false;
+  }
+  function renderAll(){
+    if(!CUR||!DAILY)return;
+    var w=computeWindow();
+    renderScopeStrip();renderKPI(w);renderMeta();
+    drawLine(w.series,w);
+    renderBars(w);
+    $('hourly').innerHTML=w.hourly.length?spark(w.hourly):'<div class="empty">'+T('filterNoData')+'</div>';
+    var n=WIN.i1-WIN.i0+1;
+    $('fState').textContent=(WIN.mode==='all'
+      ? T('filterStateAll').replace('{n}',n)
+      : T('filterStateRange').replace('{a}',DAILY.days[WIN.i0]).replace('{b}',DAILY.days[WIN.i1]).replace('{n}',n))
+      +' · '+windowLabel();
+    renderHLNote(w);
+    $('fAll').classList.toggle('on',WIN.mode==='all');
+    if(SEL)showSensor(SEL.sensor,SEL.j,w,true);
+  }
+  // 点折线某天 → 单日窗口
+  function pickDay(i){
+    WIN={i0:i,i1:i,mode:'day'};SEL=null;$('sensorDetail').hidden=true;
+    renderAll();
+    $('sensorDetail').scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  // 点排名条 → 传感器趋势 + 覆盖率 + 地图入口
+  function showSensor(sid,j,w,keep){
+    SEL={sensor:sid,j:j};
+    var perSensorExpected=DAILY.slots_per_day*w.kpi.n_days;
+    var mean=w.perSum[j]/w.perCnt[j], cov=w.perCnt[j]/perSensorExpected;
+    $('sdTitle').textContent=T('sdTitlePrefix')+' '+sid;
+    $('sdMeta').innerHTML='<b>'+T('sdWindow')+'</b>：'+DAILY.days[WIN.i0]+' ~ '+DAILY.days[WIN.i1]+'（'+w.kpi.n_days+' 天）'+
+      ' ｜ <b>'+T('sdMean')+'</b>：'+fmt(mean,2)+'（'+T('kpi2sub')+'）'+
+      ' ｜ <b>'+T('sdValid')+'</b>：'+fmt(w.perCnt[j])+
+      ' ｜ <b>'+T('sdCoverage')+'</b>：'+(cov*100).toFixed(1)+'%<br>'+T('sdTrend');
+    $('sdMap').href='/la-map?sensor='+encodeURIComponent(sid)+'&date='+encodeURIComponent(DAILY.days[WIN.i0])+
+      (WIN.i0===WIN.i1?'':'&date_to='+encodeURIComponent(DAILY.days[WIN.i1]));
+    $('sdForecast').href=ForecastReplay.url('dashboard',{forecast:'speed',sensor:sid});
+    drawSensorLine(j);
+    $('sensorDetail').hidden=false;
+    if(!keep)$('sensorDetail').scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  function drawSensorLine(j){
+    var svg=$('sdLine'),tip=$('sdTip'),W=620,H=170,L=44,R=10,Tp=12,B=24;
+    var rows=DAILY.days.map(function(d,i){
+      var c=DAILY.daily[i].c[j];
+      return {label:d,mean:c?DAILY.daily[i].s[j]/c:null,n:i};
+    });
+    var vs=rows.filter(function(r){return r.mean!==null}).map(function(r){return r.mean});
+    if(!vs.length){svg.innerHTML='<text x="10" y="28" fill="#6b7280">'+T('filterNoData')+'</text>';return}
+    var mn=Math.min.apply(null,vs),mx=Math.max.apply(null,vs);if(mx===mn)mx=mn+1;
+    var x=function(i){return L+(W-L-R)*i/(rows.length-1)},
+        y=function(v){return Tp+(H-Tp-B)*(1-(v-mn)/(mx-mn))};
+    var g=[];
+    // 当前窗口高亮
+    var wx0=x(WIN.i0),wx1=x(WIN.i1);
+    g.push('<rect x="'+wx0.toFixed(1)+'" y="'+Tp+'" width="'+Math.max(2,wx1-wx0).toFixed(1)+'" height="'+(H-Tp-B)+'" fill="#fff0f0"/>');
+    g.push('<path d="'+rows.filter(function(r){return r.mean!==null}).map(function(r,i){
+      return (i?'L':'M')+x(r.n).toFixed(1)+','+y(r.mean).toFixed(1)}).join(' ')+'" fill="none" stroke="#C8161E" stroke-width="2"/>');
+    rows.forEach(function(r){if(r.mean===null)return;
+      g.push('<circle class="pt" data-i="'+r.n+'" cx="'+x(r.n).toFixed(1)+'" cy="'+y(r.mean).toFixed(1)+'" r="2.5" fill="#C8161E"/>')});
+    g.push('<text x="'+L+'" y="'+(H-6)+'" font-size="9" fill="#6b7280">'+DAILY.days[0]+'</text>');
+    g.push('<text x="'+(W-R)+'" y="'+(H-6)+'" text-anchor="end" font-size="9" fill="#6b7280">'+DAILY.days[DAILY.days.length-1]+'</text>');
+    svg.innerHTML=g.join('');
+    Array.prototype.forEach.call(svg.querySelectorAll('.pt'),function(c){
+      c.addEventListener('mousemove',function(ev){var r=rows[+c.getAttribute('data-i')];
+        var box=svg.getBoundingClientRect();
+        tip.style.left=(ev.clientX-box.left)+'px';tip.style.top=(ev.clientY-box.top)+'px';
+        tip.textContent=r.label+' · '+fmt(r.mean,2);tip.style.opacity=1});
+      c.addEventListener('mouseleave',function(){tip.style.opacity=0})});
+  }
+  // ---- 日期筛选事件 ----
+  function idxOfDate(d){return DAILY.days.indexOf(d)}
+  function bindFilters(){
+    $('dFrom').min=$('dTo').min=DAILY.days[0];
+    $('dFrom').max=$('dTo').max=DAILY.days[DAILY.days.length-1];
+    $('fAll').onclick=function(){WIN={i0:0,i1:DAILY.days.length-1,mode:'all'};SEL=null;
+      $('sensorDetail').hidden=true;$('dFrom').value='';$('dTo').value='';renderAll()};
+    $('fReset').onclick=$('fAll').onclick;
+    $('fApply').onclick=function(){
+      var a=$('dFrom').value||DAILY.days[0], b=$('dTo').value||DAILY.days[DAILY.days.length-1];
+      if(a>b){$('fState').textContent=T('filterBadRange');return}
+      var ia=idxOfDate(a), ib=idxOfDate(b);
+      if(ia<0)ia=0;if(ib<0)ib=DAILY.days.length-1;
+      WIN={i0:ia,i1:ib,mode:'range'};SEL=null;$('sensorDetail').hidden=true;renderAll();
+    };
+    $('sdClose').onclick=function(){SEL=null;$('sensorDetail').hidden=true;renderAll()};
+  }
+  function drawLine(rows){
+    var svg=$('line'),tip=$('tip'),W=620,H=220,L=44,R=10,Tp=14,B=28;
+    if(!rows.length){svg.innerHTML='<text x="10" y="30" fill="#6b7280">'+T('empty')+'</text>';return}
+    var validRows=rows.filter(function(r){return r.mean!==null&&isFinite(r.mean)});
+    if(!validRows.length){svg.innerHTML='<text x="10" y="30" fill="#6b7280">'+T('filterNoData')+'</text>';return}
+    var vs=validRows.map(function(r){return r.mean}),mn=Math.min.apply(null,vs),mx=Math.max.apply(null,vs);
+    if(mx===mn){mx=mn+1}
+    var x=function(i){return L+(W-L-R)*(rows.length===1?0.5:i/(rows.length-1))};
+    var y=function(v){return Tp+(H-Tp-B)*(1-(v-mn)/(mx-mn))};
+    var path='';
+    validRows.forEach(function(r,n){
+      path+=(n?'L':'M')+x(rows.indexOf(r)).toFixed(1)+','+y(r.mean).toFixed(1)+' ';
+    });
+    var g=['<line x1="'+L+'" y1="'+(H-B)+'" x2="'+(W-R)+'" y2="'+(H-B)+'" stroke="#e3e6ea"/>'];
+    [0,.25,.5,.75,1].forEach(function(t){var v=mn+(mx-mn)*t,yy=y(v);
+      g.push('<line x1="'+L+'" y1="'+yy.toFixed(1)+'" x2="'+(W-R)+'" y2="'+yy.toFixed(1)+'" stroke="#f0f1f3"/>');
+      g.push('<text x="'+(L-6)+'" y="'+(yy+4).toFixed(1)+'" text-anchor="end" font-size="10" fill="#6b7280">'+v.toFixed(1)+'</text>')});
+    g.push('<path d="'+path+'" fill="none" stroke="#C8161E" stroke-width="2"/>');
+    g.push('<text x="'+(W-R)+'" y="'+(H-8)+'" text-anchor="end" font-size="10" fill="#6b7280">'+esc(rows[rows.length-1].label)+'</text>');
+    g.push('<text x="'+L+'" y="'+(H-8)+'" font-size="10" fill="#6b7280">'+esc(rows[0].label)+'</text>');
+    rows.forEach(function(r,i){if(r.mean===null)return;
+      var _hi=HL_DAYS.indexOf(r.label)>=0;
+      g.push('<circle class="pt'+( _hi?' pt-hl':'')+'" data-i="'+i+'" cx="'+x(i).toFixed(1)+'" cy="'+y(r.mean).toFixed(1)+'" r="'+( _hi?6:3)+'" fill="'+( _hi?'#111827':'#C8161E')+'"'+
+        (_hi?' stroke="#C8161E" stroke-width="2"':'')+'/>');
+      if(_hi){
+        g.push('<text x="'+x(i).toFixed(1)+'" y="'+(y(r.mean)-11).toFixed(1)+'" text-anchor="middle" font-size="10" font-weight="700" fill="#111827">'+esc(r.label.slice(5))+'</text>');
+        if(r.coverage!==undefined&&r.coverage!==null){
+          g.push('<text x="'+x(i).toFixed(1)+'" y="'+(y(r.mean)+17).toFixed(1)+'" text-anchor="middle" font-size="9" fill="#6b7280">'+(r.coverage*100).toFixed(1)+'% '+T('tipValid')+'</text>');
+        }
+      }
+    });
+    // 当前所选单日加竖线
+    if(WIN.mode==='day'&&WIN.i0>=0&&WIN.i0<rows.length){
+      g.push('<line x1="'+x(WIN.i0).toFixed(1)+'" y1="'+Tp+'" x2="'+x(WIN.i0).toFixed(1)+'" y2="'+(H-B)+'" stroke="#C8161E" stroke-dasharray="3 3" opacity=".6"/>');
+    }
+    svg.innerHTML=g.join('');
+    Array.prototype.forEach.call(svg.querySelectorAll('.pt'),function(c){
+      var ii=+c.getAttribute('data-i');
+      c.addEventListener('mousemove',function(ev){var r=rows[ii];
+        var box=svg.getBoundingClientRect();
+        tip.style.left=(ev.clientX-box.left)+'px';tip.style.top=(ev.clientY-box.top)+'px';
+        tip.textContent=r.label+' · '+fmt(r.mean,2)+' · '+T('tipValid')+' '+fmt(r.n_valid)+
+          (r.coverage!==undefined&&r.coverage!==null?' · '+(r.coverage*100).toFixed(1)+'%':'');tip.style.opacity=1});
+      c.addEventListener('mouseleave',function(){tip.style.opacity=0});
+      c.addEventListener('click',function(){pickDay(rows[ii].idx)});
+    });
+  }
+  function spark(rows){
+    var W=620,H=90,L=44,R=10,Tp=10,B=20,vs=rows.map(function(r){return r.mean}),
+        mn=Math.min.apply(null,vs),mx=Math.max.apply(null,vs);if(mx===mn)mx=mn+1;
+    var x=function(i){return L+(W-L-R)*i/(rows.length-1)},
+        y=function(v){return Tp+(H-Tp-B)*(1-(v-mn)/(mx-mn))};
+    var p=rows.map(function(r,i){return (i?'L':'M')+x(i).toFixed(1)+','+y(r.mean).toFixed(1)}).join(' ');
+    return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto"><path d="'+p+'" fill="none" stroke="#C8161E" stroke-width="2"/>'+
+      rows.filter(function(r,i){return i%3===0}).map(function(r){var i=rows.indexOf(r);
+        return '<text x="'+x(i).toFixed(1)+'" y="'+(H-4)+'" text-anchor="middle" font-size="9" fill="#6b7280">'+r.hour+'</text>'}).join('')+
+      '<text x="2" y="14" font-size="10" fill="#6b7280">'+mx.toFixed(1)+'</text></svg>';
+  }
+  applyStatic();
+  const selection=ForecastReplay.params(new URLSearchParams(location.search));
+  if(selection.forecast){
+    document.body.classList.add('has-forecast');
+    const host=$('dashboardForecast');host.hidden=false;
+    ForecastReplay.load(host,selection,'dashboard');ForecastReplay.navigation(selection);
+    const reset=document.createElement('a');reset.href='/dashboard';reset.textContent=ForecastReplay.t('返回观测看板','Back to observations','Về bảng quan trắc');
+    host.after(reset);
+    for(const b of document.querySelectorAll('#langsw button'))b.addEventListener('click',()=>{ForecastReplay.load(host,selection,'dashboard');});
+    return;
+  }
+  Promise.all([
+    fetch('/api/dashboard',{cache:'no-store'}).then(function(r){return r.json()}),
+    fetch('/api/dashboard_daily',{cache:'no-store'}).then(function(r){return r.json()})
+  ]).then(function(all){
+    CUR=all[0];DAILY=all[1];
+    if(CUR.error||DAILY.error){$('meta').textContent=T('statError')+esc(CUR.error||DAILY.error);return}
+    WIN={i0:0,i1:DAILY.days.length-1,mode:'all'};
+    // 11-24：支持 /dashboard?date_from=&date_to= 深链接，从智能体回答直接
+    // 打开指定窗口。日期不在范围内时保持全期，不静默给错窗口。
+    try{
+      var _u=new URLSearchParams(location.search);
+      var _hl=(_u.get('highlight')||'').split(',').filter(function(x){return /^20\d{2}-\d{2}-\d{2}$/.test(x)});
+      HL_DAYS=_hl.filter(function(x){return DAILY.days.indexOf(x)>=0});
+      var _a=_u.get('date_from'), _b=_u.get('date_to');
+      if(_a||_b){
+        var _ia=_a?DAILY.days.indexOf(_a):0,
+            _ib=_b?DAILY.days.indexOf(_b):DAILY.days.length-1;
+        if(_ia>=0&&_ib>=0&&_ia<=_ib){
+          WIN={i0:_ia,i1:_ib,mode:'range'};
+          $('dFrom').value=DAILY.days[_ia];$('dTo').value=DAILY.days[_ib];
+        }
+      }
+    }catch(e){}
+    bindFilters();renderAll();
+  }).catch(function(e){$('meta').textContent=T('readError')+esc(e)});
+})();
+</script></body></html>

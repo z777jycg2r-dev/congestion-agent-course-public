@@ -1,0 +1,1256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>洛杉矶传感器地图 · METR-LA</title>
+
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--line:#e2e6ec;--ink:#1e2430;--sub:#6b7280;--accent:#2563eb;--warn:#b45309}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+header{padding:14px 20px;background:var(--card);border-bottom:1px solid var(--line)}
+h1{margin:0 0 6px;font-size:17px;font-weight:650}
+.badges{display:flex;flex-wrap:wrap;gap:6px}
+.badge{font-size:11px;padding:2px 8px;border:1px solid var(--line);border-radius:10px;color:var(--sub);background:#fafbfc}
+.badge.warn{color:var(--warn);border-color:#f3d9a8;background:#fff9ec}
+.sub{margin-top:8px;color:var(--sub);font-size:12px}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:12px;padding:12px;height:calc(100vh - 116px)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+.tools{padding:10px 12px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.tools label{font-size:12px;color:var(--sub)}
+input[type=range]{width:170px;vertical-align:middle}
+input[type=text]{width:205px;padding:5px 8px;border:1px solid var(--line);border-radius:5px;font-size:12px;color:var(--ink);background:#fff}
+button{padding:5px 11px;border:1px solid var(--line);border-radius:5px;background:#fff;color:var(--ink);cursor:pointer;font-size:12px}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:hover{filter:brightness(.97)}
+.hourbox{font-variant-numeric:tabular-nums;font-weight:650;color:var(--accent);min-width:56px;display:inline-block}
+.stage{position:relative;flex:1;min-height:0;background:#fbfcfd}
+#selfdraw{display:block;width:100%;height:100%;cursor:grab}
+.zgrp{display:inline-flex;gap:4px;align-items:center}
+.zgrp button{min-width:26px;padding:4px 7px}
+#map{position:absolute;inset:0;display:none}
+.status{padding:7px 12px;border-top:1px solid var(--line);font-size:11px;color:var(--sub);background:#fafbfc}
+.side{overflow:auto;padding:0}
+.card{padding:12px;border-bottom:1px solid var(--line)}
+.card h2{margin:0 0 8px;font-size:13px;font-weight:650}
+details.card summary{cursor:pointer;font-size:13px;font-weight:650;list-style:none;color:var(--accent)}
+details.card summary::-webkit-details-marker{display:none}
+details.card summary::before{content:'▸ '}
+details[open].card summary::before{content:'▾ '}
+details[open].card summary{margin-bottom:9px}
+.card p{margin:0 0 7px;font-size:12px;color:var(--sub)}
+.kv{display:grid;grid-template-columns:96px 1fr;gap:3px 8px;font-size:12px}
+.kv dt{color:var(--sub)}
+.kv dd{margin:0;font-variant-numeric:tabular-nums}
+ol.top{margin:0;padding-left:20px;font-size:12px}
+ol.top li{cursor:pointer;padding:2px 0;color:var(--accent)}
+ol.top li:hover{text-decoration:underline}
+.val{font-variant-numeric:tabular-nums;font-weight:650}
+.unavail{border-left:3px solid #e0a83b;background:#fffaf0;padding:8px 10px;font-size:12px}
+.unavail b{color:var(--warn)}
+.clue{margin:6px 0 0;padding-left:18px;font-size:11.5px;color:var(--sub)}
+.clue li{margin:3px 0}
+.legend{display:flex;flex-wrap:wrap;gap:10px;padding:9px 12px;font-size:11px;color:var(--sub);border-top:1px solid var(--line);background:#fafbfc}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px}
+.note{font-size:11px;color:var(--sub);line-height:1.5}
+.tag{display:inline-block;font-size:10px;border:1px solid var(--line);border-radius:3px;padding:0 4px;color:var(--sub)}
+.err{color:#b91c1c}
+.wrap{height:auto;flex:1;min-height:0;grid-template-columns:minmax(0,1fr) minmax(210px,24vw)}
+body{display:flex;flex-direction:column;height:100dvh}.sensor-card{position:absolute;left:12px;top:12px;background:white;border:1px solid var(--line);border-radius:9px;width:min(320px,90%);max-height:80%;overflow:auto;box-shadow:0 5px 24px #18243122}#closeSensor{float:right;font-size:18px}#drawer{margin-left:auto}.map-focus .wrap{grid-template-columns:1fr}.map-focus .side{display:none}
+@media(max-width:720px){.wrap{display:flex;position:relative;padding:4px}.wrap>.panel:first-child{flex:1}.side{position:absolute;right:6px;top:110px;width:min(280px,82%);max-height:55%}.tools{gap:4px}input[type=range]{width:95px}}
+.wrap{--drawer-width:minmax(210px,24vw);--edge:max(210px,24vw);position:relative}
+#drawer{position:absolute;z-index:4;right:calc(var(--edge) + 12px);top:50%;transform:translateY(-50%);width:25px;height:44px;padding:0;border-radius:8px 0 0 8px;font:22px/1 system-ui;box-shadow:0 2px 7px #19243520}
+.map-focus #drawer{right:12px}
+#drawer[aria-expanded=false] span{display:inline-block;transform:rotate(180deg)}
+.sensor-card{z-index:3;width:min(250px,78%);max-height:70%;box-shadow:0 4px 16px #18243124}
+.sensor-card h2{font-size:14px}.sensor-card .kv{grid-template-columns:auto 1fr;gap:5px 10px;margin:0}
+#top5 button{background:transparent;border:0;color:inherit;padding:5px 2px;text-align:left;font:inherit}
+#top5 button[aria-pressed=true]{font-weight:700;text-decoration:underline}
+.selected-sensor-ring{width:22px;height:22px;border:3px solid #102d49;border-radius:50%;box-shadow:0 0 0 2px white;pointer-events:none}
+#basemapTools input{max-width:155px}
+@media(max-width:720px){.wrap{--edge:min(280px,82%)}.side{top:8px;bottom:8px;max-height:none;width:var(--edge);z-index:4;box-shadow:-2px 0 8px #18243118}#drawer{right:calc(var(--edge) + 6px)}.map-focus #drawer{right:6px}.sensor-card{top:auto;bottom:6px;left:6px;max-height:46%}}
+.day-result .wrap{grid-template-columns:1fr;flex:1}
+.day-result #ranking,.day-result #drawer,.day-result .tools>:not(.zgrp),.day-result #status{display:none}
+.embedded-result .site-head{display:none}
+.embedded-result .wrap{padding:0}
+.forecast-map .sensor-card{width:min(355px,80%)}.forecast-map #legend{gap:16px}
+</style>
+<link rel="stylesheet" href="/site.css"><script src="/forecast-replay.js"></script></head>
+<body>
+<!--site-header-->
+
+<div class="wrap">
+  <div class="panel">
+    <div class="tools">
+      <label>时段 <input type="range" id="hour" min="0" max="23" value="17" step="1"><span class="hourbox" id="hourbox">17:00</span></label>
+      <button id="play">▶ 自动回放</button>
+      <label><input type="checkbox" id="showedges"> 近邻连线</label>
+      <span class="zgrp"><button id="zout" title="缩小">－</button><button id="zin" title="放大">＋</button><button id="zreset" title="复位">复位</button><span class="hourbox" id="zoomlabel">1.0×</span></span>
+      <span id="basemapTools" hidden>
+        <label>Style URL <input id="styleurl" type="url" spellcheck="false"></label>
+        <button id="loadmap" type="button">加载</button>
+        <button id="backself" type="button">自绘</button>
+      </span>
+    </div>
+    <button type="button" id="restoreVolume" hidden>UCI-Dodgers</button>
+    <div class="stage">
+      <canvas id="selfdraw"></canvas>    <section class="card sensor-card" id="sensorCard" hidden><button id="closeSensor" type="button" aria-label="Close / 关闭">×</button>
+      <h2><span class="ui-zh">传感器</span><span class="ui-en">Sensor</span><span class="ui-vi">Cảm biến</span> <strong id="selectedId"></strong></h2>
+      <dl class="kv" id="detail"></dl><div id="mapForecast"></div>
+    </section>
+
+
+      <div id="map"></div>
+    </div>
+    <div class="status" id="status">当前模式：离线街道快照 + 传感器叠加（零网络请求）。</div>
+    <div class="legend" id="legend"></div>
+  </div>
+
+  <button id="drawer" type="button" aria-controls="ranking" aria-expanded="true" aria-label="收起侧栏"><span aria-hidden="true">›</span></button>
+  <aside class="panel side" id="ranking">
+    <div class="card">
+      <h2>该时段指数最高的 5 个传感器</h2>
+
+      <ol class="top" id="top5"></ol>
+    </div>
+
+    <form class="card" id="locate"><label for="sensorId"><span class="ui-zh">定位传感器</span><span class="ui-en">Find sensor</span><span class="ui-vi">Tìm cảm biến</span></label>
+      <input type="search" id="sensorId" required placeholder="ID"><button type="submit" aria-label="定位 / Locate">⌖</button><output id="locateStatus" aria-live="polite"></output>
+    </form>
+    <details class="card"><summary><span class="ui-zh">询问当前数据</span><span class="ui-en">Ask about the data</span><span class="ui-vi">Hỏi về dữ liệu</span></summary>
+      <form id="mapAsk"><input id="mapQuestion" aria-label="问题 / Question" required><button type="submit">↵</button></form><p id="mapAnswer" aria-live="polite"></p></details>
+    <details class="card"><summary><span class="ui-zh">数据口径</span><span class="ui-en">Data notes</span><span class="ui-vi">Phạm vi dữ liệu</span></summary><dl class="kv" id="sensorNotes"></dl><p id="boundary"></p></details>
+  </aside>
+</div>
+
+<script>
+const DATA = /*__LA_SNAPSHOT__*/null;
+
+let forecastMarkerLabel='';
+document.getElementById('mapForecast').addEventListener('forecast-loaded',e=>{
+  const r=e.detail;
+  if(r.params.forecast!=='speed')return;
+  const pt=r.series?.find(v=>!r.params.minutes || String(v.minutes)===r.params.minutes);
+  forecastMarkerLabel=pt?' · +'+pt.minutes+' min '+pt.forecast+' mph':'';
+  draw();
+});
+const DAY_RESULT = null;
+const forecastQuery=ForecastReplay.params(new URLSearchParams(location.search));
+const forecastMode=!DAY_RESULT && Boolean(forecastQuery.forecast);
+if(forecastMode){
+  document.body.classList.add('day-result','forecast-map');
+  DATA.edges=[];
+  DATA.nodes.forEach(n=>n.v=[]);
+  if(forecastQuery.forecast==='volume')DATA.nodes=[];
+  ForecastReplay.navigation(forecastQuery);
+}
+if(DAY_RESULT){
+  document.body.classList.add('day-result');
+  if(window.self!==window.top)document.body.classList.add('embedded-result');
+  const points=new Map(DAY_RESULT.matches.filter(p=>p.lat!=null).map(p=>[p.sensor_id,p]));
+  DATA.nodes=Array.from(points.values(),p=>({id:p.sensor_id,lat:p.lat,lon:p.lon,v:[]}));
+  DATA.sensorRoad=Array.from(points.values(),p=>p.nearest_road);
+  DATA.edges=[];
+}
+var BANDS = [
+  {max:2,   c:'#2e9e5b', name:'畅通'},
+  {max:4,   c:'#8bc34a', name:'基本畅通'},
+  {max:6,   c:'#f0b429', name:'轻度'},
+  {max:8,   c:'#ef7d31', name:'中度'},
+  {max:1e9, c:'#d94747', name:'严重'}
+];
+function band(v){
+  if(v===null || v===undefined || isNaN(v)) return {c:'#9aa3af', name:'未取得'};
+  for(var i=0;i<BANDS.length;i++) if(v < BANDS[i].max) return BANDS[i];
+  return BANDS[4];
+}
+var hour = 17, selected = null, timer = null;
+// 从看板跳转带过来的所选日期（仅用于详情标注，不改变 W1 窗口数据口径）
+var LINK_DATE = null, LINK_DATE_TO = null;
+var canvas = document.getElementById('selfdraw'), ctx = canvas.getContext('2d');
+var screenPts = [], W = 0, H = 0, PAD = 26;
+var view = {lon:0, lat:0, scale:1};
+var _kx=1, _ky=1, _cc=[0,0];
+
+function fitCenter(){ var b=DATA.bounds; return [(b.lon_min+b.lon_max)/2,(b.lat_min+b.lat_max)/2]; }
+function resetView(){ var c=fitCenter(); view.lon=c[0]; view.lat=c[1]; view.scale=1; }
+function syncProj(){
+  var b=DATA.bounds;
+  _kx=(W-2*PAD)/(b.lon_max-b.lon_min);
+  _ky=(H-2*PAD)/(b.lat_max-b.lat_min);
+  _cc=[PAD+(view.lon-b.lon_min)*_kx, PAD+(b.lat_max-view.lat)*_ky];
+}
+function projXY(lon,lat){
+  var b=DATA.bounds;
+  return [((PAD+(lon-b.lon_min)*_kx)-_cc[0])*view.scale+W/2,
+          ((PAD+(b.lat_max-lat)*_ky)-_cc[1])*view.scale+H/2];
+}
+function project(n){ return projXY(n.lon,n.lat); }
+function lonPerPx(){ return 1/_kx; }
+function latPerPx(){ return 1/_ky; }
+function clampView(){
+  var b=DATA.bounds, mx=(b.lon_max-b.lon_min)*0.55, my=(b.lat_max-b.lat_min)*0.55;
+  view.lon=Math.max(b.lon_min-mx,Math.min(b.lon_max+mx,view.lon));
+  view.lat=Math.max(b.lat_min-my,Math.min(b.lat_max+my,view.lat));
+}
+function updateZoomLabel(){
+  var lg=(window.__mapI18n&&window.__mapI18n.getLang)?window.__mapI18n.getLang():'zh';
+  var Z={
+    zh:{l0:'主干',l1:'已内联次路',l2:'已内联次路+密集路名',cap:'细节层级'},
+    en:{l0:'major roads',l1:'inline secondary roads',l2:'inline secondary + dense labels',cap:'Detail level'},
+    vi:{l0:'đường chính',l1:'đường phụ đã nhúng',l2:'đường phụ + nhiều nhãn',cap:'Cấp chi tiết'}
+  }[lg];
+  var t=view.scale.toFixed(1)+'×';
+  // 如实标注：分级显现的是同一份 z12 离线快照里已有的次要道路与路名，
+  // 不是在线瓦片，也不会凭空生成 z12 未收录的小街巷。
+  var lv=view.scale>=2.5?2:(view.scale>=1.5?1:0);
+  var txt=lv===2?Z.l2:(lv===1?Z.l1:Z.l0);
+  t+=' · '+Z.cap+' '+lv+'/2 ('+txt+')';
+  document.getElementById('zoomlabel').textContent=t;
+}
+var pendingFrame=false;
+function invalidate(){
+  if(pendingFrame) return;
+  pendingFrame=true;
+  requestAnimationFrame(function(){ pendingFrame=false; draw(); updateZoomLabel(); });
+}
+function zoomAt(factor,sx,sy){
+  var old=view.scale, ns=Math.max(1,Math.min(12,old*factor));
+  if(ns===old) return;
+  var d=(1/old-1/ns);
+  view.lon += (sx-W/2)*d*lonPerPx();
+  view.lat -= (sy-H/2)*d*latPerPx();
+  view.scale=ns; clampView(); invalidate();
+}
+
+function resize(){
+  var r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  W = Math.max(320, r.width); H = Math.max(240, r.height);
+  canvas.width = W*dpr; canvas.height = H*dpr;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  syncProj(); roadKey='';
+  draw();
+}
+var roadCache = null, roadKey = '';
+function projectLL(lon,lat){ return projXY(lon,lat); }
+function pathOf(c, pts){
+  if(!pts || pts.length<2) return;
+  var p = projectLL(pts[0][0],pts[0][1]);
+  c.beginPath(); c.moveTo(p[0],p[1]);
+  for(var i=1;i<pts.length;i++){ p=projectLL(pts[i][0],pts[i][1]); c.lineTo(p[0],p[1]); }
+  c.stroke();
+}
+function drawRoadLabels(c){
+  var byName = {};
+  for(var i=0;i<DATA.roads.length;i++){
+    var r=DATA.roads[i];
+    if(!r.n) continue;
+    if(!byName[r.n] || r.p.length > byName[r.n].p.length) byName[r.n]=r;
+  }
+  var grid={};
+  // 分级细节：放大后放宽路名网格，显示更多已内联的真实路名。
+  // 几何仍是同一份 z12 离线快照，不会凭空生成新街道。
+  var cell = view.scale>=2.5 ? 92 : (view.scale>=1.5 ? 130 : 165);
+  var font = view.scale>=2.5 ? '11px sans-serif' : '10px sans-serif';
+  c.font=font; c.textAlign='center'; c.textBaseline='middle';
+  Object.keys(byName).forEach(function(n){
+    var p=byName[n].p;
+    if(p.length<2) return;
+    var mi=Math.floor(p.length/2);
+    var a=projectLL(p[mi-1][0],p[mi-1][1]), b=projectLL(p[mi][0],p[mi][1]);
+    var mx=(a[0]+b[0])/2, my=(a[1]+b[1])/2;
+    if(mx<PAD||mx>W-PAD||my<PAD||my>H-PAD) return;
+    var key=Math.floor(mx/cell)+','+Math.floor(my/24);
+    if(grid[key]) return; grid[key]=1;
+    var ang=Math.atan2(b[1]-a[1],b[0]-a[0]);
+    if(ang>Math.PI/2||ang<-Math.PI/2) ang+=Math.PI;
+    var t=n.length>24?n.slice(0,23)+'…':n;
+    c.save(); c.translate(mx,my); c.rotate(ang);
+    c.lineWidth=3; c.strokeStyle='rgba(251,252,253,.92)'; c.strokeText(t,0,-1);
+    c.fillStyle='#6b7785'; c.fillText(t,0,-1);
+    c.restore();
+  });
+}
+function buildRoadCache(){
+  syncProj();
+  var key = W+'x'+H+'|'+view.lon.toFixed(6)+'|'+view.lat.toFixed(6)+'|'+view.scale.toFixed(4);
+  if(roadCache && roadKey===key && roadCache.width===canvas.width && roadCache.height===canvas.height) return;
+  var off=document.createElement('canvas');
+  off.width=canvas.width; off.height=canvas.height;
+  var c=off.getContext('2d'), dpr=window.devicePixelRatio||1;
+  c.setTransform(dpr,0,0,dpr,0,0);
+  c.fillStyle='#fbfcfd'; c.fillRect(0,0,W,H);
+  c.strokeStyle='#edf1f5'; c.lineWidth=1;
+  for(var g=1;g<5;g++){
+    var gx=PAD+(W-2*PAD)*g/5, gy=PAD+(H-2*PAD)*g/5;
+    c.beginPath(); c.moveTo(gx,PAD); c.lineTo(gx,H-PAD); c.stroke();
+    c.beginPath(); c.moveTo(PAD,gy); c.lineTo(W-PAD,gy); c.stroke();
+  }
+  c.lineCap='round'; c.lineJoin='round';
+  // 分级细节（11-23）：DATA.roads 含 secondary / tertiary / minor 等次要道路，
+  // 旧版在 1× 就把它们和主干一起画成同样的细浅线，放大后只是被拉伸，
+  // 看不出「新增街道细节」。现在按缩放分级显现，用的仍全是已内联的真实几何，
+  // 不联网、不编路、不新增瓦片。
+  var lv = view.scale>=2.5 ? 2 : (view.scale>=1.5 ? 1 : 0);
+  c.lineWidth=1.0; c.strokeStyle='#e2e8ef';
+  for(var i=0;i<DATA.major.length;i++) pathOf(c, DATA.major[i].p);
+  if(lv>=1){
+    c.lineWidth=1.15; c.strokeStyle='#d5dde6';
+    for(var k2=0;k2<DATA.roads.length;k2++){
+      var rr=DATA.roads[k2];
+      if(rr.c==='secondary'||rr.c==='tertiary'||rr.c==='busway') pathOf(c, rr.p);
+    }
+  }
+  if(lv>=2){
+    c.lineWidth=1.0; c.strokeStyle='#cfd8e2';
+    for(var k3=0;k3<DATA.roads.length;k3++){
+      var rr3=DATA.roads[k3];
+      if(rr3.c==='minor'||rr3.c==='path') pathOf(c, rr3.p);
+    }
+  }
+  c.lineWidth=1.7; c.strokeStyle='#c9d4e0';
+  for(var k=0;k<DATA.roads.length;k++) pathOf(c, DATA.roads[k].p);
+  drawRoadLabels(c);
+  roadCache=off;
+  roadKey=key;
+}
+const linkedSensors=new Set(new URLSearchParams(location.search).getAll('sensor'));
+let streetMap=null;
+function draw(){
+  if(streetMap)return;
+  syncProj();
+  buildRoadCache();
+  var dpr=window.devicePixelRatio||1;
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.drawImage(roadCache,0,0);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  screenPts = DATA.nodes.map(project);
+  if(document.getElementById('showedges').checked){
+    ctx.lineWidth = 1;
+    for(var i=0;i<DATA.edges.length;i++){
+      var e = DATA.edges[i], p = screenPts[e[0]], q = screenPts[e[1]];
+      var v = (DATA.nodes[e[0]].v[hour] + DATA.nodes[e[1]].v[hour]) / 2;
+      ctx.strokeStyle = band(v).c + '38';
+      ctx.beginPath(); ctx.moveTo(p[0],p[1]); ctx.lineTo(q[0],q[1]); ctx.stroke();
+    }
+  }
+  for(var j=0;j<DATA.nodes.length;j++){
+    var b = band(DATA.nodes[j].v[hour]), s = screenPts[j];
+    ctx.beginPath(); ctx.arc(s[0],s[1], j===selected ? 8 : 4.2, 0, Math.PI*2);
+    ctx.fillStyle = DAY_RESULT ? "#b71830" : b.c; ctx.fill();
+    ctx.lineWidth = j===selected ? 2.5 : 1; ctx.strokeStyle = j===selected ? '#111827' : '#ffffff'; ctx.stroke();
+  }
+  if(selected!==null){
+    var rn=DATA.sensorRoad[selected], sp=screenPts[selected];
+    ctx.beginPath();ctx.arc(sp[0],sp[1],10,0,2*Math.PI);
+    ctx.lineWidth=3;ctx.strokeStyle='#102d49';ctx.stroke();
+    var lab=DATA.nodes[selected].id+(rn?' · '+rn.name:'')+forecastMarkerLabel;
+    ctx.font='11px sans-serif'; var tw=ctx.measureText(lab).width;
+    var lx=Math.min(sp[0]+12, W-tw-18), ly=Math.max(sp[1]-22, PAD+4);
+    ctx.fillStyle='rgba(255,255,255,.95)'; ctx.strokeStyle='#c9d2dc'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.rect(lx-5,ly-11,tw+10,20); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='#1e2430'; ctx.textAlign='left'; ctx.textBaseline='middle';
+    ctx.fillText(lab,lx,ly);
+    ctx.textAlign='start'; ctx.textBaseline='alphabetic';
+  }
+  if(linkedSensors.size){
+    DATA.nodes.forEach(function(n,i){
+      if(!linkedSensors.has(String(n.id)))return;
+      const pt=screenPts[i];ctx.beginPath();ctx.arc(pt[0],pt[1],8,0,2*Math.PI);
+      ctx.strokeStyle='#a81931';ctx.lineWidth=2;ctx.stroke();
+    });
+  }
+  ctx.fillStyle = '#8a93a0'; ctx.font = '11px sans-serif';
+  ctx.fillText('滚轮缩放 · 拖拽平移 · 双击放大 · 点选传感器 | 街道与路名=离线 z12 快照'
+    + (view.scale>2 ? '（过缩放）' : ''), PAD, H-9);
+}
+var drag = null;
+function pickAt(mx,my){
+  var best=null, bd=12*12;
+  for(var i=0;i<screenPts.length;i++){
+    var dx=screenPts[i][0]-mx, dy=screenPts[i][1]-my, d=dx*dx+dy*dy;
+    if(d<bd){ bd=d; best=i; }
+  }
+  return best;
+}
+canvas.addEventListener('mousedown', function(e){
+  if(e.button!==0) return;
+  drag={x:e.clientX,y:e.clientY,lon:view.lon,lat:view.lat,moved:false};
+  canvas.style.cursor='grabbing';
+});
+window.addEventListener('mousemove', function(e){
+  if(!drag) return;
+  var dx=e.clientX-drag.x, dy=e.clientY-drag.y;
+  if(Math.abs(dx)+Math.abs(dy)>3) drag.moved=true;
+  view.lon = drag.lon - dx/view.scale*lonPerPx();
+  view.lat = drag.lat + dy/view.scale*latPerPx();
+  clampView(); invalidate();
+});
+window.addEventListener('mouseup', function(e){
+  if(!drag) return;
+  var d=drag; drag=null; canvas.style.cursor='grab';
+  if(d.moved) return;
+  var r=canvas.getBoundingClientRect();
+  var best=pickAt(e.clientX-r.left, e.clientY-r.top);
+  if(best!==null) select(best);
+  else document.getElementById('closeSensor').click();
+});
+canvas.addEventListener('wheel', function(e){
+  e.preventDefault();
+  var r=canvas.getBoundingClientRect();
+  zoomAt(e.deltaY<0?1.2:1/1.2, e.clientX-r.left, e.clientY-r.top);
+}, {passive:false});
+canvas.addEventListener('dblclick', function(e){
+  var r=canvas.getBoundingClientRect();
+  zoomAt(1.6, e.clientX-r.left, e.clientY-r.top);
+});
+
+// ---- 新增：该时段「观测速度」（实测值，非拥堵指数）----
+// 数据来自 /api/la_observed_speed（从原始 HDF5 独立复算的 W1 七天逐小时均速）。
+// 只读、不改变既有指数/连线/聚类/底图；缺测时显示「未取得」，不补 0。
+var OBS = null;
+if(!DAY_RESULT && !forecastMode)fetch('/api/la_observed_speed', {cache:'no-store'})
+  .then(function(r){ return r.json(); })
+  .then(function(d){ OBS = d; if(selected !== null) select(selected); })
+  .catch(function(){ OBS = {error:'unavailable'}; });
+function obsAt(sid, h){
+  if(!OBS || !OBS.by_sensor) return null;
+  var per = OBS.by_sensor[String(sid)];
+  return (per && per[String(h)]) || null;
+}
+function fmt(v, d){ return (v===null||v===undefined) ? '未取得' : Number(v).toFixed(d===undefined?3:d); }
+function repeatAt(i){
+  try { return DATA.repeat[hour][i]; } catch(e){ return null; }
+}
+function select(i){
+  if(selected!==i)forecastMarkerLabel='';
+  selected = i;
+  document.getElementById('sensorCard').hidden=false;
+  var n = DATA.nodes[i], v = n.v[hour], b = band(v), r = repeatAt(i);
+  var o = obsAt(n.id, hour);
+  const lang=document.documentElement.lang.split('-')[0];
+  const words={
+    zh:['最近道路','时段','观测速度','拥堵指数','拥堵原因','缺少事故、施工和天气记录，成因待核实。','经纬度','有效样本','最长连续达标（天）','速度口径','W1 七天同小时有效速度均值，单位按 mph 处理，原始单位待核实。'],
+    en:['Nearest road','Hour','Observed speed','Index','Cause','Unknown. Incident, works and weather records are unavailable.','Coordinates','Valid samples','Longest run (days)','Speed measure','Mean of valid speeds at this hour across W1. Raw units unverified; mph assumed.'],
+    vi:['Đường gần nhất','Giờ','Tốc độ','Chỉ số','Nguyên nhân','Chưa xác định do thiếu dữ liệu tai nạn, thi công và thời tiết.','Tọa độ','Số mẫu hợp lệ','Chuỗi dài nhất (ngày)','Cách tính tốc độ','Trung bình các tốc độ hợp lệ cùng giờ trong tuần W1. Đơn vị mph chưa được xác minh.']
+  }[lang];
+  const road=DATA.sensorRoad[i];
+  document.getElementById('selectedId').textContent=n.id;
+  function fillList(id,rows){
+    const list=document.getElementById(id);
+    list.replaceChildren();
+    for(const [label,value] of rows){
+      const term=document.createElement('dt'), detail=document.createElement('dd');
+      term.textContent=label;detail.textContent=value;list.append(term,detail);
+    }
+  }
+  const replayParams={...(forecastMode?forecastQuery:{}),forecast:'speed',sensor:String(n.id)};
+  ForecastReplay.load(document.getElementById('mapForecast'),replayParams,forecastMode?'map':'compact');
+  if(forecastMode){
+    ForecastReplay.navigation(replayParams);
+    history.replaceState(null,'',ForecastReplay.url('map',replayParams));
+    fillList('detail',[[words[0],road?road.name:'—'],[words[6],n.lat+', '+n.lon]]);
+    draw();return;
+  }
+  if(DAY_RESULT){
+    const observations=DAY_RESULT.matches.filter(p=>p.sensor_id===n.id);
+    const rows=[[words[0],road?road.name+' · '+road.d_m+' m':'—']];
+    for(const p of observations){
+      const h=String(p.hour).padStart(2,'0');
+      rows.push([words[1],DAY_RESULT.date+' '+h+':00–'+h+':59'],
+        [words[2],fmt(DAY_RESULT.mean_mph,2)+' mph'],
+        [words[7],p.samples+' / '+DAY_RESULT.expected_per_hour]);
+    }
+    fillList('detail',rows);
+    draw();
+    return;
+  }
+  fillList('detail',[[words[0],road?road.name:'—'],[words[1],String(hour).padStart(2,'0')+':00'],
+    [words[2],o && o.mean!=null?fmt(o.mean,2)+' mph':'—'],[words[3],v==null?'—':fmt(v,3)],[words[4],words[5]]]);
+  fillList('sensorNotes',[[words[6],n.lat+', '+n.lon],[words[7],o?o.n:'—'],
+    [words[8],r && r[3]>=0 && r[3]!=null?r[3]:'—'],[words[9],words[10]]]);
+  for(const btn of document.querySelectorAll('#top5 button'))btn.setAttribute('aria-pressed',String(Number(btn.dataset.i)===selected));
+  if(streetMap)streetMap.highlight();
+  draw();
+}
+function focusSensor(i){
+  if(window.innerWidth<=720)showRanking(false);
+  const n=DATA.nodes[i];
+  view.lon=n.lon;view.lat=n.lat;view.scale=Math.max(view.scale,2);roadKey='';
+  if(streetMap)streetMap.centerOn(n);
+  select(i);
+}
+function top5(){
+  var arr = DATA.nodes.map(function(n,i){ return {i:i, v:n.v[hour]}; })
+    .filter(function(x){ return x.v!==null && !isNaN(x.v); })
+    .sort(function(a,b){ return b.v-a.v; }).slice(0,5);
+  document.getElementById('top5').innerHTML = arr.map(function(x){
+    var rn = DATA.sensorRoad[x.i], nm = rn ? rn.name : '未匹配到道路名';
+    var short = nm.length>20 ? nm.slice(0,19)+'…' : nm;
+    return '<li><button type="button" data-i="'+x.i+'" aria-pressed="'+(x.i===selected)+'" title="'+nm+'">'+DATA.nodes[x.i].id+' · '+short+' · <span class="val">'+fmt(x.v)+'</span> · '+band(x.v).name+'</button></li>';
+  }).join('');
+  Array.prototype.forEach.call(document.querySelectorAll('#top5 button'), function(li){
+    li.addEventListener('click', function(){ focusSensor(Number(li.dataset.i)); });
+  });
+}
+function refresh(){
+  if(streetMap)streetMap.refresh();
+  document.getElementById('hourbox').textContent = String(hour).padStart(2,'0') + ':00';
+  top5();
+  if(selected !== null) select(selected);
+  draw();
+}
+
+function setStatus(t,cls){
+  var el=document.getElementById('status'); el.textContent=t; el.className='status'+(cls?' '+cls:'');
+}
+
+document.getElementById('hour').addEventListener('input',function(e){ hour=Number(e.target.value); refresh(); });
+document.getElementById('showedges').addEventListener('change', draw);
+document.getElementById('zin').addEventListener('click',function(){ zoomAt(1.4,W/2,H/2); });
+document.getElementById('zout').addEventListener('click',function(){ zoomAt(1/1.4,W/2,H/2); });
+document.getElementById('zreset').addEventListener('click',function(){ resetView(); clampView(); invalidate(); });
+document.getElementById('play').addEventListener('click',function(){
+  if(timer){ clearInterval(timer); timer=null; this.textContent='▶ 自动回放'; return; }
+  var self=this; self.textContent='⏸ 暂停'; timer=setInterval(function(){
+    hour=(hour+1)%24; document.getElementById('hour').value=hour; refresh();
+  },900);
+});
+
+document.getElementById('legend').innerHTML = BANDS.map(function(b,i){
+  var lo = i===0?0:BANDS[i-1].max, hi = i===BANDS.length-1?'∞':b.max;
+  return '<span><i class="dot" style="background:'+b.c+'"></i>'+b.name+' '+lo+'–'+hi+'</span>';
+}).join('') + '<span style="margin-left:auto">指数为 W1 窗口跨 7 天均值 · 项目工作阈值</span>' +
+  '<span style="width:100%;color:#8a93a0">道路与路名：'+DATA.roadMeta.attribution+'（ODbL · 离线 z12 快照 · 运行时零网络请求）</span>';
+
+var m = DATA.meta;
+// 11-23：原样 JSON.stringify(m.window) 会把内部统一用的 +08:00 偏移显示成
+// 「真实时区」，与 timezone_note「无时区、绝对钟点不可作当地解读」自相矛盾。
+// 只改这一行的展示：日期照实给出，时区明确标为未核实；DATA 原始字节不动。
+function renderBoundary(){
+  var lg=(window.__mapI18n&&window.__mapI18n.getLang)?window.__mapI18n.getLang():'zh';
+  var B={
+    zh:{w:'窗口',d:'天',tz:'原始钟面日期，<b>时区未核实</b>，不得解读为上海或 LA 当地时钟',
+        cal:'口径',edge:'连线',tz2:'时区',ledger:'台账',comp:'合规原文',road:'道路快照',tile:'瓦片'},
+    en:{w:'Window',d:'days',tz:'raw clock dates, <b>timezone unverified</b>; never read as Shanghai or LA local clock',
+        cal:'Caliber',edge:'Links',tz2:'Timezone',ledger:'Ledger',comp:'Compliance',road:'Road snapshot',tile:'Tiles'},
+    vi:{w:'Cửa sổ',d:'ngày',tz:'ngày theo đồng hồ gốc, <b>múi giờ chưa xác minh</b>; không đọc thành giờ địa phương',
+        cal:'Tiêu chí',edge:'Liên kết',tz2:'Múi giờ',ledger:'Sổ',comp:'Tuân thủ',road:'Ảnh chụp đường',tile:'Ô bản đồ'}
+  }[lg];
+  document.getElementById('boundary').innerHTML =
+    B.w+'：'+m.window.label+' '+String(m.window.start).slice(0,10)+' ~ '+String(m.window.end).slice(0,10)
+      +'（'+m.window.days+' '+B.d+'）· '+B.tz+'<br>'+
+    B.cal+'：'+m.caliber+'<br>'+
+    B.edge+'：'+m.edges_note+'<br>'+
+    B.tz2+'：'+m.timezone_note+'<br>'+
+    B.ledger+'：'+m.ledger_version+' / generated_at '+m.ledger_generated_at+' / status '+JSON.stringify(m.ledger_status)+'<br>'+
+    B.comp+'：'+m.compliance+'<br>'+
+    B.road+'：'+DATA.roadMeta.source+'<br>'+
+    B.tile+'：z'+DATA.roadMeta.zoom+' / '+DATA.roadMeta.tiles_ok+'/'+DATA.roadMeta.tiles_total+' / '+DATA.roadMeta.tile_version+'<br>'+
+    DATA.roads.length+' named / '+DATA.major.length+' major / '+
+      DATA.sensorRoad.filter(function(x){return x;}).length+'/'+DATA.nodes.length+' matched<br>'+
+    DATA.roadMeta.caveat+'<br>'+
+    (lg==='zh'?'<b>时间错配</b>：路名来自当前版 OSM 快照，交通数据是 2012 年；路名只标示位置，不代表 2012 当年的路名或道路状态。':
+     lg==='en'?'<b>Time mismatch</b>: names come from the current OSM release while traffic data is from 2012; names only label positions, not 2012 road names or state.':
+     '<b>Lệch thời gian</b>: tên đường lấy từ OSM hiện tại còn dữ liệu giao thông năm 2012; tên chỉ để định vị, không phản ánh tên/hiện trạng đường năm 2012.');
+}
+
+window.addEventListener('resize',()=>streetMap?streetMap.resize():resize());
+document.getElementById('closeSensor').onclick=function(){
+  selected=null;
+  document.getElementById('sensorCard').hidden=true;
+  document.getElementById('sensorNotes').replaceChildren();
+  for(const btn of document.querySelectorAll('#top5 button'))btn.setAttribute('aria-pressed','false');
+  if(streetMap)streetMap.highlight();
+  draw();
+};
+document.getElementById('locate').onsubmit=function(e){
+  e.preventDefault();
+  var id=document.getElementById('sensorId').value.trim().replace(/^METR-/i,'');
+  var i=DATA.nodes.findIndex(n=>String(n.id)===id);
+  var lang=document.documentElement.lang;
+  document.getElementById('locateStatus').textContent=i<0?
+    (lang==='en'?' Unknown ID':lang==='vi'?' Không tìm thấy':' 未找到该编号'):'';
+  if(i>=0)focusSensor(i);
+};
+const mapSession=crypto.randomUUID ? crypto.randomUUID() : String(Math.random());
+document.getElementById('mapAsk').onsubmit=async function(e){
+  e.preventDefault();
+  const output=document.getElementById('mapAnswer'), button=this.querySelector('button');
+  const q=document.getElementById('mapQuestion').value;
+  const selection=selected===null?'':(' [METR-LA sensor '+DATA.nodes[selected].id+', '+hour+':00]');
+  const lang=document.documentElement.lang.split('-')[0];
+  button.disabled=true;output.textContent='…';
+  try{
+    const response=await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({q:/预测|预报|精度|准不准|forecast|predict/i.test(q)&&selected!==null?q+' '+DATA.nodes[selected].id:q+selection,lang:lang,session_id:mapSession})});
+    if(!response.ok)throw Error(response.status);
+    const answer=await response.json();
+    output.textContent=answer.answer;
+    if(answer.tool==='forecast_replay' && answer.result?.available){
+      location.href=ForecastReplay.url('map',answer.result.params);
+      return;
+    }
+    const action=(answer.actions||[]).find(a=>a.type==='open_map' && a.sensor_id);
+    if(action){
+      const i=DATA.nodes.findIndex(n=>String(n.id)===String(action.sensor_id));
+      if(i>=0)focusSensor(i);
+    }
+  }catch(err){output.textContent=String(err);}finally{button.disabled=false;}
+};
+var drawer=document.getElementById('drawer');
+function updateDrawerLabel(){
+  const words={en:['Open sidebar','Close sidebar'],zh:['展开侧栏','收起侧栏'],vi:['Mở thanh bên','Đóng thanh bên']};
+  const label=words[document.documentElement.lang.split('-')[0]][Number(drawer.getAttribute('aria-expanded')==='true')];
+  drawer.setAttribute('aria-label',label);drawer.title=label;
+}
+function showRanking(open){
+  document.body.classList.toggle('map-focus',!open);
+  drawer.setAttribute('aria-expanded',String(open));
+  updateDrawerLabel();
+  if(streetMap)streetMap.resize();else resize();
+}
+window.addEventListener('keydown',function(e){
+  if(e.key==='Escape' && selected!==null)document.getElementById('closeSensor').click();
+});
+drawer.onclick=function(){showRanking(drawer.getAttribute('aria-expanded')!=='true');};
+showRanking(window.innerWidth>720);
+resetView(); resize(); refresh(); updateZoomLabel(); renderBoundary();
+// 11-23：支持从 Dashboard「在地图上查看」带 sensor / date 参数定位。
+// 只做定位与如实标注：地图的指数与实测速度都是 W1 窗口(2012-05-07~13)口径，
+// 不假装有 URL 里那一天的实时数据。参数无效时保持默认选中第 0 个。
+(function(){
+  if(forecastMode){
+    const back=document.createElement('a');back.href='/la-real-map';back.textContent=ForecastReplay.t('返回观测地图','Back to observations','Về bản đồ quan trắc');
+    document.getElementById('legend').replaceChildren(back,document.createTextNode(DATA.roadMeta.attribution));
+    if(forecastQuery.forecast==='volume'){
+      const show=()=>{
+        document.getElementById('sensorCard').hidden=false;
+        document.getElementById('selectedId').textContent='UCI-Dodgers';
+        ForecastReplay.load(document.getElementById('mapForecast'),forecastQuery,'map');
+      };
+      const restore=document.getElementById('restoreVolume');restore.hidden=false;restore.onclick=show;
+      show();
+    }else{
+      const i=DATA.nodes.findIndex(n=>String(n.id)===(forecastQuery.sensor||'717608'));
+      if(i>=0)focusSensor(i);
+      else {document.getElementById('sensorCard').hidden=false;ForecastReplay.load(document.getElementById('mapForecast'),forecastQuery,'map');}
+    }
+    return;
+  }
+  if(DAY_RESULT){
+    document.getElementById('legend').textContent=DATA.roadMeta.attribution;
+    focusSensor(0);
+    return;
+  }
+  var q=new URLSearchParams(location.search);
+  var sid=q.get('sensor'), dt=q.get('date'), dt2=q.get('date_to');
+  if(q.has('hour') && /^(?:[0-9]|1[0-9]|2[0-3])$/.test(q.get('hour'))){
+    hour=Number(q.get('hour')); document.getElementById('hour').value=hour; refresh();
+  }
+  if(dt && !/^\d{4}-\d{2}-\d{2}$/.test(dt))dt=null;
+  if(dt2 && !/^\d{4}-\d{2}-\d{2}$/.test(dt2))dt2=null;
+  LINK_DATE=dt||null; LINK_DATE_TO=dt2||null;
+  var picked=null;
+  if(sid){for(var k=0;k<DATA.nodes.length;k++){if(DATA.nodes[k].id===String(sid)){picked=k;break}}}
+  if(picked===null)return;
+  view.lon=DATA.nodes[picked].lon;view.lat=DATA.nodes[picked].lat;syncProj();roadKey='';
+  select(picked);
+  if(dt){
+    var w1=('2012-05-07'<=dt&&dt<='2012-05-13');
+    var extra=dt2?(' ~ '+dt2):'';
+    var lg2=(window.__mapI18n&&window.__mapI18n.getLang)?window.__mapI18n.getLang():'zh';
+    var note={
+      zh:'来自看板的定位：传感器 '+DATA.nodes[picked].id+' · 日期 '+dt+extra+
+         '。本地图的指数与观测速度均为 <b>W1 窗口(2012-05-07~13)</b> 口径，'+
+         (w1?'该日在 W1 内，但仍为跨 7 天汇总，不是该日实时值。':'该日不在 W1 窗口内，地图不显示该日数据，仅用于定位。'),
+      en:'Linked from the dashboard: sensor '+DATA.nodes[picked].id+' · date '+dt+extra+
+         '. Index and observed speed here use the <b>W1 window (2012-05-07~13)</b> caliber, '+
+         (w1?'which contains this date but is a 7-day aggregate, not that day\'s live value.':'which does not contain this date; the map only locates the sensor.'),
+      vi:'Liên kết từ bảng điều khiển: cảm biến '+DATA.nodes[picked].id+' · ngày '+dt+extra+
+         '. Chỉ số và tốc độ ở đây dùng <b>cửa sổ W1 (2012-05-07~13)</b>, '+
+         (w1?'có chứa ngày này nhưng là tổng hợp 7 ngày, không phải giá trị trực tiếp ngày đó.':'không chứa ngày này; bản đồ chỉ định vị cảm biến.')
+    }[lg2];
+    var el=document.getElementById('status');
+    if(el){el.innerHTML=note;el.className='status';}
+  }
+})();
+</script>
+<!-- MAP_I18N_START -->
+<script>
+/* map_i18n.js — 地图页共享三语引擎（中/EN/VI）
+ * 只翻译“精确等于词典键”的界面文本节点；数据值（街道名、事故成因、数字）不命中词典，保持原文。
+ * 语言状态与主站统一使用 localStorage.congLang。
+ * 由 inject_map_i18n.py 内联进各地图页，保持单文件自包含、零网络请求。
+ */
+(function(){
+  'use strict';
+  var DICT = {
+    '地图与问答': {en:'Map & Q&A', vi:'Bản đồ & Hỏi đáp'},
+    '跨日时段地图': {en:'Cross-day hourly', vi:'Theo giờ liên ngày'},
+    '智能问答': {en:'Agent Q&A', vi:'Hỏi đáp thông minh'},
+    '数据说明': {en:'Data notes', vi:'Ghi chú dữ liệu'},
+    '专注地图': {en:'Focus map', vi:'Tập trung bản đồ'},
+    '退出专注': {en:'Exit focus', vi:'Thoát tập trung'},
+    '洛杉矶 · METR-LA 传感器': {en:'Los Angeles · METR-LA sensors', vi:'Los Angeles · Cảm biến METR-LA'},
+    '芝加哥 · 事故与施工许可': {en:'Chicago · Crashes & permits', vi:'Chicago · Tai nạn & giấy phép'},
+    '当前：洛杉矶 · METR-LA': {en:'Current: Los Angeles · METR-LA', vi:'Hiện tại: Los Angeles · METR-LA'},
+    '当前：芝加哥': {en:'Current: Chicago', vi:'Hiện tại: Chicago'},
+    '← 返回智能体': {en:'← Back to agent', vi:'← Về trợ lý'},
+    '返回智能体': {en:'Back to agent', vi:'Về trợ lý'},
+    '地图上下文问答': {en:'Map-context Q&A', vi:'Hỏi đáp theo bản đồ'},
+    '洛杉矶': {en:'Los Angeles', vi:'Los Angeles'},
+    '芝加哥': {en:'Chicago', vi:'Chicago'},
+    '数字由后端程序从真实 CSV / B 档台账计算，不调用大模型；每次回答附查询凭据。模型超时或额度耗尽时本面板仍可用。': {
+      en:'Numbers are computed by the backend from real CSV / cross-day ledger, with no LLM call. Every answer carries a trace. This panel still works if the model times out or runs out of quota.',
+      vi:'Con số do máy chủ tính từ CSV thực / sổ liên ngày, không gọi LLM. Mỗi câu trả lời kèm truy vết. Bảng này vẫn dùng được khi mô hình hết giờ hoặc hết hạn mức.'},
+    '② 提问': {en:'② Ask', vi:'② Đặt câu hỏi'},
+    '② 提问（简单统计）': {en:'② Ask (simple stats)', vi:'② Hỏi (thống kê đơn giản)'},
+    '提问（确定性统计）': {en:'Ask (deterministic stats)', vi:'Hỏi (thống kê xác định)'},
+    '就绪。': {en:'Ready.', vi:'Sẵn sàng.'},
+    '① 数据集与筛选条件（切换地图 / 选点 / 改时段会自动带入）': {
+      en:'① Dataset & filters (switching map / picking a point / changing hour auto-fills)',
+      vi:'① Dữ liệu & bộ lọc (đổi bản đồ / chọn điểm / đổi giờ sẽ tự điền)'},
+    '① 数据与检索条件': {en:'① Data & query filters', vi:'① Dữ liệu & điều kiện truy vấn'},
+    '数据集': {en:'Dataset', vi:'Dữ liệu'},
+    '数据类型': {en:'Data type', vi:'Loại dữ liệu'},
+    'metr_la · 洛杉矶跨日低速': {en:'metr_la · LA cross-day slow', vi:'metr_la · Chậm liên ngày LA'},
+    'metr_la · 洛杉矶跨日低速速度': {en:'metr_la · LA cross-day slow speed', vi:'metr_la · Tốc độ chậm liên ngày LA'},
+    'chicago_crashes · 事故记录': {en:'chicago_crashes · Crash records', vi:'chicago_crashes · Hồ sơ tai nạn'},
+    'chicago_permits · 施工许可': {en:'chicago_permits · Permits', vi:'chicago_permits · Giấy phép'},
+    'chicago_speed · 速度切片（未开放）': {en:'chicago_speed · Speed slice (not enabled)', vi:'chicago_speed · Lát cắt tốc độ (chưa mở)'},
+    '日期起': {en:'Date from', vi:'Từ ngày'},
+    '日期': {en:'Date', vi:'Ngày'},
+    '至': {en:'to', vi:'đến'},
+    '止': {en:'to', vi:'đến'},
+    '时段': {en:'Hour', vi:'Giờ'},
+    '全时段': {en:'All hours', vi:'Mọi giờ'},
+    '留空=全部': {en:'blank = all', vi:'trống = tất cả'},
+    '街道': {en:'Street', vi:'Đường'},
+    '如 WESTERN AVE': {en:'e.g. WESTERN AVE', vi:'vd. WESTERN AVE'},
+    '传感器': {en:'Sensor', vi:'Cảm biến'},
+    '传感器 ID': {en:'Sensor ID', vi:'ID cảm biến'},
+    '点选 LA 传感器自动填入': {en:'auto-filled when picking an LA sensor', vi:'tự điền khi chọn cảm biến LA'},
+    '范围 bbox': {en:'Area bbox', vi:'Vùng bbox'},
+    '范围_kmoc': {en:'Area_kmoc', vi:'Vùng_kmoc'},
+    '范围选中': {en:'Area selected', vi:'Vùng đã chọn'},
+    '未框选': {en:'no area selected', vi:'chưa chọn vùng'},
+    '清除范围': {en:'Clear area', vi:'Xóa vùng'},
+    '框选区域': {en:'Select area', vi:'Chọn vùng'},
+    '读取地图状态': {en:'Read map state', vi:'Đọc trạng thái bản đồ'},
+    '③ 回答': {en:'③ Answer', vi:'③ Câu trả lời'},
+    '查询凭据 trace（可回指核对）': {en:'Query trace (auditable)', vi:'Truy vết truy vấn (đối chiếu được)'},
+    '数据说明：': {en:'Data notes:', vi:'Ghi chú dữ liệu:'},
+    '联动说明': {en:'Linkage', vi:'Liên kết'},
+    '点 LA 传感器 → 自动带传感器 ID 与时段；点 Chicago 点 → 自动生成小范围 bbox 与街道；框选区域 → bbox 参与统计；点下方结果 → 地图定位并高亮。': {
+      en:'Click an LA sensor → sensor ID and hour auto-fill; click a Chicago point → a small bbox and street auto-fill; select an area → bbox joins the stats; click a result → map locates and highlights.',
+      vi:'Chọn cảm biến LA → tự điền ID và giờ; chọn điểm Chicago → tự tạo bbox nhỏ và đường; chọn vùng → bbox tham gia thống kê; chọn kết quả → bản đồ định vị và làm nổi bật.'},
+    '结果详情来自问答后端的真实 CSV，地图片是独立内联快照，不保证对应同一条记录。': {
+      en:'Result details come from the backend real CSV; the map tile is an independent inline snapshot and is not guaranteed to match the same record.',
+      vi:'Chi tiết kết quả lấy từ CSV thực của máy chủ; bản đồ là ảnh chụp độc lập, không đảm bảo khớp cùng bản ghi.'},
+    '两个视图来自互不相干的数据集：METR-LA 是 2012 年洛杉矶 12 路传感器（静态历史样本），Chicago 是 2015–2026 年事故与施工许可点。切换只换视图，不合并数据、不互相解释；拥堵成因仍不作因果判定（事故成因 ≠ 拥堵成因，共现 ≠ 因果）。': {
+      en:'The two views use unrelated datasets: METR-LA is 12 sensors in 2012 Los Angeles (static historical sample); Chicago is 2015–2026 crash and permit points. Switching only changes the view — data is not merged nor cross-explained; congestion cause is not inferred (crash cause ≠ congestion cause, co-occurrence ≠ causation).',
+      vi:'Hai chế độ dùng bộ dữ liệu không liên quan: METR-LA là 12 cảm biến ở Los Angeles 2012 (mẫu lịch sử tĩnh); Chicago là điểm tai nạn và giấy phép 2015–2026. Chuyển đổi chỉ đổi chế độ — dữ liệu không gộp, không giải thích chéo; không suy nguyên nhân ùn tắc (nguyên nhân tai nạn ≠ nguyên nhân ùn tắc, cùng xuất hiện ≠ nhân quả).'},
+    '地图仍是内联静态快照，问答后端读真实 CSV，两者不是同一份运行时数据（见数据说明页）。事故多 ≠ 堵车严重；许可 ≠ 正在施工。': {
+      en:'The map is still an inline static snapshot while the Q&A backend reads real CSV — they are not the same runtime data (see Data notes). More crashes ≠ worse congestion; a permit ≠ active construction.',
+      vi:'Bản đồ là ảnh chụp tĩnh, còn máy chủ hỏi đáp đọc CSV thực — không phải cùng dữ liệu thời gian chạy (xem Ghi chú dữ liệu). Nhiều tai nạn ≠ ùn tắc nặng; giấy phép ≠ đang thi công.'},
+    'Chicago 地图已取得代表性单日速度切片（2023-06-13，135,063 行 / 1047 路段 / 24 小时全覆盖 / 42.2% 缺测），并已接入「速度视图」与逐时车速曲线；右侧列表可点击，把该类别标成彩色三角形。该切片仍是单日观测，不足以判长期重复拥堵，也不解释成因。': {
+      en:'The Chicago map has a representative single-day speed slice (2023-06-13, 135,063 rows / 1047 segments / full 24h / 42.2% missing), with a speed view and hourly speed curve; right-side lists are clickable to mark a category with colored triangles. This slice is still a single-day observation — insufficient for long-term recurring congestion and does not explain causes.',
+      vi:'Bản đồ Chicago có lát cắt tốc độ đại diện một ngày (2023-06-13, 135.063 dòng / 1047 đoạn / đủ 24h / 42,2% thiếu), kèm chế độ tốc độ và đường cong giờ; danh sách bên phải có thể bấm để đánh dấu bằng tam giác màu. Đây vẫn là quan sát một ngày — chưa đủ kết luận ùn tắc lặp lại dài hạn và không giải thích nguyên nhân.'},
+    '问答边界': {en:'Q&A boundary', vi:'Giới hạn hỏi đáp'},
+    '下方「地图上下文问答」是确定性统计旁路（/api/map_query），不调用大模型、不触碰主站 /api/ask；chicago_speed 数值查询尚未开放，速度视图的着色数据只在地图片内，问答面板不会据此回答车速问题。': {
+      en:'The "Map-context Q&A" below is a deterministic stats side channel (/api/map_query) — no LLM call, no touch to the main /api/ask; chicago_speed numeric queries are not enabled, speed-view coloring stays inside the map tile and the Q&A panel will not answer speed questions from it.',
+      vi:'"Hỏi đáp theo bản đồ" bên dưới là kênh thống kê xác định (/api/map_query) — không gọi LLM, không đụng tới /api/ask chính; truy vấn số chicago_speed chưa mở, dữ liệu tô màu của chế độ tốc độ chỉ nằm trong ảnh bản đồ và bảng hỏi đáp không trả lời câu hỏi tốc độ từ đó.'},
+
+    /* ---- Chicago 演示页界面 ---- */
+    'Chicago 拥堵成因试点 · 本地数据演示（事故 + 施工许可）': {en:'Chicago congestion pilot · local data demo (crashes + permits)', vi:'Thí điểm ùn tắc Chicago · demo dữ liệu cục bộ (tai nạn + giấy phép)'},
+    '主站 /chicago 静态路由已挂载 · 数据 / 引擎 / 问答与主站不联动': {en:'Main site /chicago static route mounted · data / engine / Q&A not linked to main site', vi:'Đã gắn tuyến tĩnh /chicago · dữ liệu / engine / hỏi đáp không liên kết với trang chính'},
+    '静态历史数据切片 · 非实时': {en:'Static historical data slice · not real-time', vi:'Lát cắt dữ liệu lịch sử tĩnh · không thời gian thực'},
+    '零 key · 运行时零网络地图请求': {en:'Zero key · zero runtime network map requests', vi:'Không cần key · không gọi mạng bản đồ lúc chạy'},
+    '事故与施工许可': {en:'Crashes & permits', vi:'Tai nạn & giấy phép'},
+    '年份': {en:'Year', vi:'Năm'},
+    '全部年份': {en:'All years', vi:'Mọi năm'},
+    '事故成因分布': {en:'Crash cause distribution', vi:'Phân bố nguyên nhân tai nạn'},
+    '高频街道': {en:'Top streets', vi:'Đường hay gặp'},
+    '速度视图': {en:'Speed view', vi:'Chế độ tốc độ'},
+    '堵车原因解析': {en:'Analyze congestion cause', vi:'Phân tích nguyên nhân ùn tắc'},
+    '全网逐时车速': {en:'Network hourly speed', vi:'Tốc độ mạng theo giờ'},
+    '当前筛选': {en:'Current filter', vi:'Bộ lọc hiện tại'},
+    '清除筛选': {en:'Clear filter', vi:'Xóa bộ lọc'},
+    '口径提醒': {en:'Caveat', vi:'Lưu ý'},
+    '匹配记录': {en:'Matching records', vi:'Bản ghi khớp'},
+    '点选路段': {en:'Pick a segment', vi:'Chọn một đoạn'},
+    '未取得': {en:'Not available', vi:'Chưa có'},
+
+    /* ---- LA 演示页 / recurrence ---- */
+    '拥堵研判智能体 · 底图试点 DEMO': {en:'Congestion agent · basemap pilot DEMO', vi:'Trợ lý ùn tắc · demo bản đồ nền'},
+    '跨日时段地图 · 课程站接入版': {en:'Cross-day hourly map · course-site integrated', vi:'Bản đồ giờ liên ngày · bản tích hợp khóa học'},
+    '跨日重复图': {en:'Cross-day recurrence map', vi:'Bản đồ lặp lại liên ngày'},
+    '日期范围与证据': {en:'Date range & evidence', vi:'Khoảng ngày & bằng chứng'},
+    '同一时段，哪些位置反复变慢？': {en:'Which locations repeatedly slow down in the same hour?', vi:'Vị trí nào liên tục chậm lại trong cùng khung giờ?'},
+    '选择时段': {en:'Choose an hour', vi:'Chọn khung giờ'},
+    '更多筛选与统计': {en:'More filters & statistics', vi:'Thêm bộ lọc & thống kê'},
+    '点击圆点，查看它在不同日期的表现': {en:'Click a dot to see how it behaves across days', vi:'Bấm một chấm để xem biểu hiện theo các ngày'},
+    '怎么看：': {en:'How to read it: ', vi:'Cách đọc: '},
+    '每个圆点是一个传感器。颜色越红，表示在过去 119 天里，越多「数据合格」的日子在所选时段明显变慢；▲ 表示这种情况曾连续至少 3 天出现。': {
+      en:'Each dot is a sensor. Redder colors mean that, over the past 119 days, more valid-data days showed a marked slowdown in the selected hour; ▲ means this happened for at least 3 consecutive days.',
+      vi:'Mỗi chấm là một cảm biến. Màu càng đỏ nghĩa là trong 119 ngày qua, càng nhiều ngày đủ dữ liệu ghi nhận chậm rõ rệt ở khung giờ đã chọn; ▲ nghĩa là hiện tượng này từng xuất hiện ít nhất 3 ngày liên tiếp.'},
+    '这里说的是「相对低速是否反复」，不等于已经确认交通拥堵，也不表示全天都慢。时段沿用原始 UTC 标签，不能直接当作当地时间。': {
+      en:'This shows recurrence of relatively low speed, not confirmed traffic congestion, and it does not mean slow traffic all day. Hours retain the original UTC labels and must not be read as local time.',
+      vi:'Đây là sự lặp lại của tốc độ tương đối thấp, không xác nhận ùn tắc và không có nghĩa chậm cả ngày. Khung giờ giữ nhãn UTC gốc, không đọc như giờ địa phương.'},
+    '技术口径、数据来源与结果核对': {en:'Methodology, data sources & result checks', vi:'Phương pháp, nguồn dữ liệu & kiểm tra kết quả'},
+    '少于 20% 的合格日': {en:'Under 20% of valid days', vi:'Dưới 20% ngày đủ dữ liệu'},
+    '20%–40% 的合格日': {en:'20%–40% of valid days', vi:'20%–40% ngày đủ dữ liệu'},
+    '40%–60% 的合格日': {en:'40%–60% of valid days', vi:'40%–60% ngày đủ dữ liệu'},
+    '60%–80% 的合格日': {en:'60%–80% of valid days', vi:'60%–80% ngày đủ dữ liệu'},
+    '80% 以上的合格日': {en:'Over 80% of valid days', vi:'Trên 80% ngày đủ dữ liệu'},
+    '数据不足，无法判断（不是 0）': {en:'Insufficient data (not zero)', vi:'Không đủ dữ liệu để đánh giá (không phải 0)'},
+    '查看证据链': {en:'View evidence chain', vi:'Xem chuỗi bằng chứng'},
+    '导出证据链 JSON': {en:'Export evidence JSON', vi:'Xuất bằng chứng JSON'},
+    '日期范围（UTC 标签日历日）': {en:'Date range (UTC-labeled calendar days)', vi:'Khoảng ngày (ngày lịch nhãn UTC)'},
+    '分析重复低速': {en:'Analyze recurring slow', vi:'Phân tích chậm lặp lại'},
+    '恢复': {en:'Reset', vi:'Khôi phục'},
+    '导出此图': {en:'Export this map', vi:'Xuất bản đồ này'},
+    '导出该图层 JSON': {en:'Export layer JSON', vi:'Xuất lớp JSON'},
+    'B 档 · 日＋时段相对低速重灾分析': {en:'Track B · day + hour relative slow hotspot analysis', vi:'Phương án B · phân tích điểm chậm tương đối theo ngày + giờ'},
+    '时间与筛选': {en:'Time & filters', vi:'Thời gian & bộ lọc'},
+    '播放': {en:'Play', vi:'Phát'},
+    '当前选中集': {en:'Current selection', vi:'Lựa chọn hiện tại'},
+    '连续天数 ≥': {en:'Consecutive days ≥', vi:'Số ngày liên tiếp ≥'},
+    '距离量 ≥': {en:'Distance ≥', vi:'Khoảng cách ≥'},
+    '色标': {en:'Color scale', vi:'Thang màu'},
+    '同时段重置': {en:'Reset same hour', vi:'Đặt lại cùng giờ'},
+    '可见观测点': {en:'Visible observations', vi:'Quan sát hiển thị'},
+    '观测点评情': {en:'Observation details', vi:'Chi tiết quan sát'},
+
+    /* ---- 高频短控件词（界面，非数据）---- */
+    '事故记录': {en:'Crashes', vi:'Tai nạn'},
+    '施工许可': {en:'Permits', vi:'Giấy phép'},
+    '全部': {en:'All', vi:'Tất cả'},
+    '复位': {en:'Reset', vi:'Đặt lại'},
+    '可见点': {en:'Visible points', vi:'Điểm hiển thị'},
+    '滚轮缩放 · 拖拽 · 点选': {en:'Scroll zoom · drag · click', vi:'Cuộn phóng to · kéo · bấm'},
+    '滚轮缩放 / 拖拽平移 / 双击放大': {en:'Scroll zoom / drag pan / double-click zoom', vi:'Cuộn zoom / kéo / bấm đôi'},
+    '正在按右侧所选筛选：': {en:'Filtering by right-side selection:', vi:'Đang lọc theo lựa chọn bên phải:'},
+    '图上已标出': {en:'Marked on map:', vi:'Đã đánh dấu:'},
+    '个三角形': {en:'triangles', vi:'tam giác'},
+    '橙=事故成因 / 紫=事故街道 / 蓝=许可街道': {en:'orange=crash cause / purple=crash street / blue=permit street', vi:'cam=nguyên nhân tai nạn / tím=đường tai nạn / xanh=đường giấy phép'},
+    '点击左侧列表条目筛选，点「清除筛选」复位。': {en:'Click a left list item to filter; click "Clear filter" to reset.', vi:'Bấm mục danh sách bên trái để lọc; bấm "Xóa bộ lọc" để đặt lại.'},
+    '点击事故街道（紫三角）/ 许可街道（蓝三角）条目，可在地图上仅标出该街道的记录；其余点淡化为背景。': {
+      en:'Click a crash-street (purple) / permit-street (blue) item to mark only that street on the map; other points fade to background.',
+      vi:'Bấm mục đường tai nạn (tím) / đường giấy phép (xanh) để chỉ đánh dấu đường đó; các điểm khác mờ dần.'},
+    '全网逐小时有效车速均值（红柱=当前时段）。这是': {en:'Network-wide hourly valid speed mean (red bar = current hour). This is', vi:'Tốc độ trung bình hợp lệ theo giờ toàn mạng (cột đỏ = giờ hiện tại). Đây là'},
+    '柱按各成因事故数降序；红色为「无法判定」。随上方': {en:'Bars sorted by crash count per cause; red = "unable to determine". Follows the upper', vi:'Cột xếp theo số tai nạn mỗi nguyên nhân; đỏ = "không xác định được". Theo phần trên'},
+    '点击任一条目可在地图上以橙色三角形标出该类事故。': {en:'Click any item to mark that crash type with orange triangles on the map.', vi:'Bấm mục bất kỳ để đánh dấu loại tai nạn đó bằng tam giác cam.'},
+    '点击地图上的彩色点，查看该条真实记录的字段值。': {en:'Click a colored point on the map to view that record\'s field values.', vi:'Bấm điểm màu trên bản đồ để xem giá trị trường của bản ghi đó.'},
+    '点选地图上的观测点，或点下方「看一个高重复例子」。': {en:'Pick an observation point on the map, or click "view a high-recurrence example" below.', vi:'Chọn điểm quan sát trên bản đồ, hoặc bấm "xem ví dụ lặp cao" bên dưới.'},
+    '本地演示 · 未接入主站': {en:'Local demo · not linked to main site', vi:'Demo cục bộ · không liên kết trang chính'},
+    '课程站接入版 · 证据链 API 同源': {en:'Course-site integrated · same-source evidence API', vi:'Bản tích hợp khóa học · API bằng chứng cùng nguồn'},
+    '字段说明 / 结果核对入口': {en:'Field notes / result check', vi:'Ghi chú trường / kiểm tra kết quả'},
+    '口径与结果核对（点开）': {en:'Caliber & result check (expand)', vi:'Kiểm tra口径 & kết quả (mở)'},
+    '当前视图统计（按全量 50,000 行计算，非抽样点）': {en:'Current view stats (from all 50,000 rows, not sampled points)', vi:'Thống kê chế độ hiện tại (từ 50.000 dòng, không phải điểm mẫu)'},
+    '事故成因分布 · prim_contributory_cause': {en:'Crash cause distribution · prim_contributory_cause', vi:'Phân bố nguyên nhân tai nạn · prim_contributory_cause'},
+    '高频街道（记录自带的街道字段）': {en:'Top streets (record street field)', vi:'Đường hay gặp (trường đường trong bản ghi)'},
+    '该时段指数最高的 5 个传感器': {en:'Top 5 sensors by index this hour', vi:'5 cảm biến cao nhất theo chỉ số giờ này'},
+    '2012 年静态历史数据 · 非实时': {en:'2012 static historical data · not real-time', vi:'Dữ liệu lịch sử tĩnh 2012 · không thời gian thực'},
+    '绝对钟点不可作上海或洛杉矶当地时钟解读': {en:'Absolute clock hours must not be read as Shanghai or LA local time', vi:'Không đọc giờ tuyệt đối là giờ địa phương Thượng Hải hay LA'},
+    '207 个真实经纬度观测点': {en:'207 real lat/lon observation points', vi:'207 điểm quan sát kinh/vĩ thực'},
+    '时间与筛选': {en:'Time & filters', vi:'Thời gian & bộ lọc'},
+
+    /* ---- 被 <b> 拆碎的短界面片段（整段 data-zh 未覆盖的补齐）---- */
+    '一次性离线快照': {en:'one-time offline snapshot', vi:'ảnh chụp ngoại tuyến một lần'},
+    '不是成因事件': {en:'not a cause event', vi:'không phải sự kiện nguyên nhân'},
+    '不是真实道路几何': {en:'not real road geometry', vi:'không phải hình học đường thực'},
+    '不请求任何在线地图服务': {en:'requests no online map service', vi:'không gọi dịch vụ bản đồ trực tuyến'},
+    '以下是': {en:'The following are ', vi:'Sau đây là '},
+    '几何最近匹配': {en:'nearest geometric match', vi:'khớp hình học gần nhất'},
+    '加载': {en:'Loading', vi:'Đang tải'},
+    '可核查的模式线索': {en:'checkable pattern clues', vi:'gợi ý mẫu hình kiểm chứng được'},
+    '在线': {en:'online', vi:'trực tuyến'},
+    '地图可': {en:'The map supports ', vi:'Bản đồ hỗ trợ '},
+    '复位': {en:'reset', vi:'đặt lại'},
+    '底图为': {en:'Basemap is a ', vi:'Bản nền là '},
+    '拥堵原因': {en:'Congestion cause', vi:'Nguyên nhân ùn tắc'},
+    '数据边界': {en:'Data boundary', vi:'Giới hạn dữ liệu'},
+    '时间错配': {en:'Time mismatch', vi:'Lệch thời gian'},
+    '自绘': {en:'self-drawn', vi:'tự vẽ'},
+    '近邻连线': {en:'Neighbor links', vi:'Liên kết lân cận'},
+    '选中传感器': {en:'Selected sensor', vi:'Cảm biến đã chọn'},
+    '零网络请求': {en:'zero network requests', vi:'không gọi mạng'},
+    '，不构成因果解释：': {en:', not causal explanations:', vi:', không phải giải thích nhân quả:'},
+    '尚未开放': {en:'not enabled', vi:'chưa mở'},
+    '数值查询': {en:'numeric queries', vi:'truy vấn số'},
+    '(未填写)': {en:'(not filled)', vi:'(không điền)'},
+    '且': {en:'and', vi:'và'},
+    '事故 · ': {en:'Crash · ', vi:'Tai nạn · '},
+    '事故点': {en:'Crash points', vi:'Điểm tai nạn'},
+    '事故记录 / 可上图点': {en:'Crash records / plottable points', vi:'Hồ sơ tai nạn / điểm có thể vẽ'},
+    '全部时段（不筛选）': {en:'All hours (no filter)', vi:'Mọi giờ (không lọc)'},
+    '因果': {en:'causation', vi:'nhân quả'},
+    '字段——这是': {en:'field — this is ', vi:'trường — đây là '},
+    '年份 / 时段': {en:'Year / hour', vi:'Năm / giờ'},
+    '当前时段事故数': {en:'Crashes in current hour', vi:'Tai nạn trong giờ hiện tại'},
+    '所选年份事故 / 许可': {en:'Crashes / permits in selected year', vi:'Tai nạn / giấy phép trong năm đã chọn'},
+    '施工许可 / 可上图点': {en:'Permits / plottable points', vi:'Giấy phép / điểm có thể vẽ'},
+    '施工许可 · ': {en:'Permit · ', vi:'Giấy phép · '},
+    '时段回放只按小时筛选': {en:'Time playback filters by hour only', vi:'Phát lại thời gian chỉ lọc theo giờ'},
+    '有成因记录': {en:'records with a cause', vi:'bản ghi có nguyên nhân'},
+    '柱图：事故按小时分布（': {en:'Bar chart: crashes by hour (', vi:'Biểu đồ cột: tai nạn theo giờ ('},
+    '点选详情': {en:'Point details', vi:'Chi tiết điểm đã chọn'},
+    '碰撞成因': {en:'Collision cause', vi:'Nguyên nhân va chạm'},
+    '统计范围': {en:'Statistics scope', vi:'Phạm vi thống kê'},
+    '观测的速度分布': {en:'observed speed distribution', vi:'phân bố tốc độ quan sát được'},
+    '选中路段后解析堵车原因': {en:'Analyze congestion cause after selecting a segment', vi:'Phân tích nguyên nhân ùn tắc sau khi chọn đoạn'},
+    '，缺失时取': {en:', taking when missing ', vi:', lấy khi thiếu '},
+    '全部时段': {en:'All hours', vi:'Mọi giờ'},
+    '· 轻度': {en:'· mild', vi:'· nhẹ'},
+    '· 严重': {en:'· severe', vi:'· nghiêm trọng'},
+    '「最长连续达标」指每日聚合指标连续满足条件，': {en:'"Longest consecutive fulfillment" means the daily aggregate meets the condition on consecutive days,', vi:'"Chuỗi liên tiếp dài nhất đạt" nghĩa là chỉ số ngày thỏa điều kiện các ngày liên tiếp,'},
+    '不能证明真实交通拥堵': {en:'cannot prove real traffic congestion', vi:'không chứng minh được ùn tắc giao thông thực'},
+    '不表示全天持续低速': {en:'does not mean slow all day', vi:'không có nghĩa chậm cả ngày'},
+    '拥堵指数': {en:'Congestion index', vi:'Chỉ số ùn tắc'},
+    '最近道路': {en:'Nearest road', vi:'Đường gần nhất'},
+    '最长连续达标': {en:'Longest consecutive fulfillment', vi:'Chuỗi liên tiếp dài nhất đạt'},
+    '本方法用局部经验参考速度替代全局标定，只回答相对低速的时空重复，': {en:'This method uses a local empirical reference speed instead of global calibration and only answers the spatiotemporal recurrence of relative slowness,', vi:'Phương pháp dùng tốc độ tham khảo thực nghiệm địa phương thay cho hiệu chuẩn toàn cục và chỉ trả lời sự lặp lại theo không gian-thời gian của chậm tương đối,'},
+    '经纬度': {en:'coordinates', vi:'tọa độ'},
+    '覆盖合格日数': {en:'qualifying days covered', vi:'số ngày đủ điều kiện được phủ'},
+    '该传感器该时段跨日重复率的分母是': {en:'The denominator of cross-day recurrence for this sensor and hour is ', vi:'Mẫu số của tỷ lệ lặp liên ngày cho cảm biến và giờ này là '},
+    '跨日重复低速': {en:'cross-day recurring slow', vi:'chậm lặp liên ngày'},
+    '、最长': {en:', longest ', vi:', dài nhất '},
+    '不可判': {en:'indeterminate', vi:'không xác định'},
+    '不表示这些天全天低速': {en:'does not mean slow all day on those days', vi:'không có nghĩa chậm cả ngày trong các ngày đó'},
+    '事件时长中位数': {en:'median event duration', vi:'thời lượng sự kiện trung vị'},
+    '低速阈值': {en:'slow threshold', vi:'ngưỡng chậm'},
+    '允许「数据或程序有问题」成为候选解释': {en:'allow "data or program error" as a candidate explanation', vi:'cho phép "dữ liệu hoặc chương trình có vấn đề" là giải thích ứng viên'},
+    '关（拓扑示意）': {en:'Off (topology hint)', vi:'Tắt (minh họa cấu trúc)'},
+    '几点': {en:'when', vi:'khi nào'},
+    '判定': {en:'judgment', vi:'phán đoán'},
+    '可判': {en:'determinate', vi:'xác định được'},
+    '同时段重复率': {en:'same-hour recurrence', vi:'tỷ lệ lặp cùng giờ'},
+    '哪里': {en:'where', vi:'ở đâu'},
+    '坐标': {en:'coordinates', vi:'tọa độ'},
+    '多久': {en:'how long', vi:'bao lâu'},
+    '平均重复率': {en:'mean recurrence', vi:'tỷ lệ lặp trung bình'},
+    '当前选择集': {en:'Current selection', vi:'Lựa chọn hiện tại'},
+    '必须一起读的限定': {en:'Caveats to read together', vi:'Các giới hạn cần đọc cùng'},
+    '恢复全期': {en:'Restore full period', vi:'Khôi phục toàn kỳ'},
+    '所选日期是否低速': {en:'whether selected day is slow', vi:'ngày đã chọn có chậm không'},
+    '方法与参数': {en:'Method & parameters', vi:'Phương pháp & tham số'},
+    '时长': {en:'duration', vi:'thời lượng'},
+    '是否反复': {en:'whether recurring', vi:'có lặp lại không'},
+    '看一个高重复例子': {en:'view a high-recurrence example', vi:'xem ví dụ lặp cao'},
+    '着色': {en:'coloring', vi:'tô màu'},
+    '观测点详情': {en:'Observation details', vi:'Chi tiết quan sát'},
+    '起始': {en:'start', vi:'bắt đầu'},
+    '边界': {en:'boundary', vi:'ranh giới'},
+    '重复率 ≥': {en:'Recurrence ≥', vi:'Tỷ lệ lặp ≥'},
+    '（点击点看「哪里 / 几点 / 多久 / 是否反复」）': {en:'(click a point to see where / when / how long / whether recurring)', vi:'(bấm một điểm để xem ở đâu / khi nào / bao lâu / có lặp lại không)'},
+    '：该小时桶内低速时长中位': {en:': median slow minutes in this hour bucket', vi:': số phút chậm trung vị trong khung giờ này'},
+    '连续性未知': {en:'continuity unknown', vi:'không rõ tính liên tục'},
+
+    /* ---- /recurrence 说明句（逐节点精确匹配）---- */
+    'B 档 · 日 + 时段相对低速重复分析': {en:'Track B · day + hour relative slow recurrence', vi:'Phương án B · chậm tương đối lặp theo ngày + giờ'},
+    '时段（UTC 标签）': {en:'Hour (UTC label)', vi:'Giờ (nhãn UTC)'},
+    '1. 连续出现天数表示每日聚合指标连续满足条件，不表示低速状态在这些日期之间全天连续存在。': {
+      en:'1. Consecutive days mean the daily aggregate meets the condition on successive days; it does not mean the slow state persisted all day between those dates.',
+      vi:'1. Số ngày liên tiếp nghĩa là chỉ số ngày thỏa điều kiện các ngày kế nhau; không có nghĩa trạng thái chậm kéo dài cả ngày giữa các ngày đó.'},
+    '2. 持续高值/持续低速的候选解释仍需核查：缺测是否集中偏向低速、传感器长期固定值或漂移、异常记录、单位与传感器 ID 对应关系、聚合实现错误；允许「数据或程序有问题」成为候选解释': {
+      en:'2. Candidate explanations for sustained high/slow values still need checking: whether missing data is biased toward low speed, stuck or drifting sensors, anomalous records, unit-to-sensor-ID mapping, or an aggregation bug; "data or program error" must remain a candidate',
+      vi:'2. Các giải thích ứng viên cho giá trị chậm/ cao kéo dài vẫn cần kiểm tra: thiếu số liệu có lệch về tốc độ thấp không, cảm biến kẹt hoặc trôi, bản ghi bất thường, ánh xạ đơn vị–ID cảm biến, hay lỗi tổng hợp; phải giữ "dữ liệu hoặc chương trình có vấn đề" làm ứng viên'},
+    '3. 本方法用局部经验参考速度替代全局标定，仍不能证明「真实交通拥堵」；只回答相对低速的时空重复。': {
+      en:'3. This method replaces global calibration with a local empirical reference speed; it still cannot prove "real traffic congestion" and only answers spatiotemporal recurrence of relative slowness.',
+      vi:'3. Phương pháp thay hiệu chuẩn toàn cục bằng tốc độ tham khảo thực nghiệm địa phương; vẫn không chứng minh được "ùn tắc giao thông thực" và chỉ trả lời sự lặp theo không gian-thời gian của chậm tương đối.'},
+    '4. 覆盖门槛调高不能替代局部基线与低速定义核查。': {
+      en:'4. Raising the coverage threshold cannot replace checking the local baseline and the definition of slow.',
+      vi:'4. Nâng ngưỡng phủ không thể thay thế việc kiểm tra đường cơ sở địa phương và định nghĩa chậm.'},
+    '6. 待核查的替代解释：缺测是否集中偏向低速、传感器长期固定值或漂移、异常记录、单位与传感器 ID 对应关系、聚合实现错误；': {
+      en:'6. Alternative explanations to check: missing data biased toward low speed, stuck or drifting sensors, anomalous records, unit-to-sensor-ID mapping, aggregation bug;',
+      vi:'6. Giải thích thay thế cần kiểm tra: thiếu số liệu lệch về tốc độ thấp, cảm biến kẹt hoặc trôi, bản ghi bất thường, ánh xạ đơn vị–ID cảm biến, lỗi tổng hợp;'},
+    '7. 连续出现天数表示每日聚合指标连续满足条件，': {
+      en:'7. Consecutive days mean the daily aggregate meets the condition on successive days,',
+      vi:'7. Số ngày liên tiếp nghĩa là chỉ số ngày thỏa điều kiện các ngày kế nhau,'},
+    '119 天逐日（红=有事件，浅=合格无事件，灰=不合格）': {
+      en:'119 days day-by-day (red = event, light = qualifying no event, grey = not qualifying)',
+      vi:'119 ngày theo từng ngày (đỏ = có sự kiện, nhạt = đủ điều kiện không có sự kiện, xám = không đủ điều kiện)'},
+    '下方主体是 B 档离线原型的原样嵌入（独立交付件仍标 deployed=false / integrated=false）。\n  证据链与「分析重复低速」只向同源': {
+      en:'The main body below is the untouched Track B offline prototype (the standalone deliverable is still marked deployed=false / integrated=false).\n  The evidence chain and "analyze recurring slow" only call the same-source',
+      vi:'Phần chính bên dưới là nguyên mẫu ngoại tuyến Track B được nhúng nguyên vẹn (bản giao dịch lập vẫn ghi deployed=false / integrated=false).\n  Chuỗi bằng chứng và "phân tích chậm lặp lại" chỉ gọi API'},
+    '取已落盘台账；日期范围切片按同一份已验收逐日位图做确定性子集计数，\n  不重新判定低速、不改阈值、不补数。离线双击打开时按钮会提示需经课程站访问。': {
+      en:'reads the on-disk ledger; date-range slicing counts a deterministic subset of the same accepted day-bitmap,\n  with no re-judgement of slowness, no threshold change and no backfill. When opened offline, the button tells you to use the course-site address.',
+      vi:'đọc sổ đã lưu trên đĩa; cắt theo khoảng ngày đếm tập con xác định từ cùng một bitmap từng ngày đã nghiệm thu,\n  không đánh định lại chậm, không đổi ngưỡng, không bù số. Khi mở ngoại tuyến, nút sẽ báo cần truy cập qua trang khóa học.'},
+    '完整低速事件（可跨小时，按起始小时归属）：时长中位 87 分钟、最长 250 分钟，共 9 段，其中 3 段因紧邻缺测或窗口边界标「至少 N 分钟 / 连续性未知」。': {
+      en:'Complete slow events (may cross hours, assigned to the starting hour): median duration 87 min, longest 250 min, 9 segments, of which 3 are marked "at least N min / continuity unknown" due to adjacent missing data or window boundary.',
+      vi:'Sự kiện chậm đầy đủ (có thể qua nhiều giờ, gán theo giờ bắt đầu): thời lượng trung vị 87 phút, dài nhất 250 phút, 9 đoạn, trong đó 3 đoạn ghi "ít nhất N phút / không rõ tính liên tục" do thiếu số liệu kề hoặc ranh giới cửa sổ.'},
+    '长事件会在它覆盖的每个小时桶贡献低速分钟，但只在起始小时计一段事件，两种计数不能直接相加。': {
+      en:'A long event contributes slow minutes to every hour bucket it covers, but counts as one event only in its starting hour; the two counts cannot be added directly.',
+      vi:'Một sự kiện dài góp phút chậm vào mỗi khung giờ nó phủ, nhưng chỉ được tính một đoạn ở giờ bắt đầu; hai cách đếm không thể cộng trực tiếp.'},
+    '：106 个覆盖合格日中，': {en:': of 106 qualifying days covered,', vi:': trong 106 ngày đủ điều kiện được phủ,'},
+    '：UTC 标签 15:00–15:59 小时桶；绝对钟点不可作当地时钟解读。': {
+      en:': UTC-labeled 15:00–15:59 hour bucket; absolute clock hours must not be read as local time.',
+      vi:': khung giờ 15:00–15:59 theo nhãn UTC; không đọc giờ tuyệt đối là giờ địa phương.'},
+    '：观测点 716339（34.0782, -118.2879），是传感器位置，不是道路面。': {
+      en:': observation point 716339 (34.0782, -118.2879), a sensor location, not a road surface.',
+      vi:': điểm quan sát 716339 (34.0782, -118.2879), là vị trí cảm biến, không phải mặt đường.'},
+    '；最长连续出现': {en:'; longest consecutive occurrence ', vi:'; chuỗi liên tiếp dài nhất '},
+    '；调高覆盖门槛不能替代局部基线与低速定义核查。': {
+      en:'; raising the coverage threshold cannot replace checking the local baseline and the definition of slow.',
+      vi:'; nâng ngưỡng phủ không thể thay thế kiểm tra đường cơ sở địa phương và định nghĩa chậm.'},
+    '该时段事件样例（最多 80 条）': {en:'Event samples for this hour (up to 80)', vi:'Mẫu sự kiện trong giờ này (tối đa 80)'},
+    '连续≥3日': {en:'consecutive ≥3 days', vi:'liên tiếp ≥3 ngày'},
+    '重复率 <0.2': {en:'recurrence <0.2', vi:'tỷ lệ lặp <0.2'},
+    '确定': {en:'OK', vi:'Xác nhận'},
+    '至少 15 分钟': {en:'at least 15 min', vi:'ít nhất 15 phút'},
+    '至少 20 分钟': {en:'at least 20 min', vi:'ít nhất 20 phút'},
+    '60 分钟': {en:'60 min', vi:'60 phút'},
+    'LANG_CAP': 0
+  };
+  delete DICT.LANG_CAP;
+
+  /* 整段 HTML 译文：键是 data-zh 值（唯一短标识），值是 en/vi 的完整 innerHTML。
+   * 用于被 <strong>/<code> 拆碎的长说明段，避免逐节点匹配失效。 */
+  var HTML_DICT = {
+    'maps_notice': {
+      en:'<strong>One entry, two main tabs, unrelated datasets</strong>: inside "LA sensors" you can switch between "Current hour" and "Cross-day recurrence", both from the 2012 Los Angeles METR-LA 207-sensor, 119-day 5-minute historical snapshot; "Chicago" is 2015–2026 crash and permit points. Switching only changes the view — <strong>data is not merged or cross-explained</strong>; <strong>congestion cause is not inferred</strong> (crash cause ≠ congestion cause, co-occurrence ≠ causation).'+
+        'The map is an inline static snapshot while Q&A reads real CSV — <strong>not the same runtime data</strong> (see Data notes). More crashes ≠ worse congestion; a permit ≠ active construction.'+
+        'Chicago has a <strong>representative single-day speed slice</strong> (2023-06-13, 135,063 rows / 1047 segments / full 24h / 42.2% missing), with a speed view and hourly curve; right-side lists are clickable to mark categories with colored triangles. This is still a <strong>single-day observation</strong> — insufficient for long-term recurring congestion and does not explain causes.'+
+        '<strong>Q&A boundary</strong>: the panel below is a <strong>deterministic stats side channel</strong> (<code>/api/map_query</code>) — no LLM, no touch to <code>/api/ask</code>; <code>chicago_speed</code> numeric queries are <strong>not enabled</strong>.',
+      vi:'<strong>Một cổng vào, hai tab chính, bộ dữ liệu không liên quan</strong>: trong "Cảm biến LA" có thể đổi giữa "Giờ hiện tại" và "Lặp liên ngày", cả hai lấy từ ảnh chụp lịch sử METR-LA 2012 tại Los Angeles (207 cảm biến, 119 ngày, mẫu 5 phút); "Chicago" là điểm tai nạn và giấy phép 2015–2026. Chuyển đổi chỉ đổi chế độ — <strong>không gộp hay giải thích chéo dữ liệu</strong>; <strong>không suy nguyên nhân ùn tắc</strong> (nguyên nhân tai nạn ≠ nguyên nhân ùn tắc, cùng xuất hiện ≠ nhân quả).'+
+        'Bản đồ là ảnh chụp tĩnh, còn phần hỏi đáp đọc CSV thực — <strong>không phải cùng dữ liệu lúc chạy</strong> (xem Ghi chú dữ liệu). Nhiều tai nạn ≠ ùn tắc nặng; giấy phép ≠ đang thi công.'+
+        'Chicago có <strong>lát cắt tốc độ đại diện một ngày</strong> (2023-06-13, 135.063 dòng / 1047 đoạn / đủ 24h / 42,2% thiếu), kèm chế độ tốc độ và đường cong giờ; danh sách bên phải bấm được để đánh dấu bằng tam giác màu. Đây vẫn là <strong>quan sát một ngày</strong> — chưa đủ kết luận ùn tắc lặp dài hạn, không giải thích nguyên nhân.'+
+        '<strong>Giới hạn hỏi đáp</strong>: bảng dưới là <strong>kênh thống kê xác định</strong> (<code>/api/map_query</code>) — không gọi LLM, không đụng <code>/api/ask</code>; truy vấn số <code>chicago_speed</code> <strong>chưa mở</strong>.'},
+    'notice_summary': {
+      en:'Data scope & caveats (click to expand)', vi:'Phạm vi dữ liệu & lưu ý (bấm để mở)'},
+    'la_sub_lbl': {
+      en:'Map branch', vi:'Nhánh bản đồ'},
+    'la_sub_now': {
+      en:'Current hour', vi:'Giờ hiện tại'},
+    'la_sub_rc': {
+      en:'Cross-day recurrence', vi:'Lặp liên ngày'},
+    'la_sub_hint': {
+      en:'Same 207 sensors · current hour shows space, cross-day shows time',
+      vi:'Cùng 207 cảm biến · giờ hiện tại thấy không gian, lặp liên ngày thấy thời gian'},
+    'maps_hint': {
+      en:'Numbers are computed by the backend from real CSV / cross-day ledger, <b>no LLM call</b>; every answer carries a trace. This panel still works if the model times out or runs out of quota.',
+      vi:'Con số do máy chủ tính từ CSV thực / sổ liên ngày, <b>không gọi LLM</b>; mỗi câu trả lời kèm truy vết. Bảng này vẫn dùng được khi mô hình hết giờ hoặc hết hạn mức.'},
+    'maps_link_hint': {
+      en:'<b>Linkage</b>: click an LA sensor → sensor ID and hour auto-fill; click a Chicago point → a small bbox and street auto-fill; select an area → bbox joins the stats; click a result → map locates and highlights. Details come from <b>backend real CSV</b>; the map tile is an independent inline snapshot and may not match the same record.',
+      vi:'<b>Liên kết</b>: chọn cảm biến LA → tự điền ID và giờ; chọn điểm Chicago → tự tạo bbox nhỏ và đường; chọn vùng → bbox tham gia thống kê; chọn kết quả → bản đồ định vị và làm nổi bật. Chi tiết lấy từ <b>CSV thực của máy chủ</b>; bản đồ là ảnh chụp độc lập, có thể không khớp cùng bản ghi.'},
+    'chi_caveat': {
+      en:'<b>Caveat</b>: ① street counts use the <b>full 50,000-row CSV</b>; the map only marks points with <b>valid coordinates passing year/hour filters</b>, so marked count is often smaller; ② records without a street name "(未填写)" have no plottable coordinate, so 0 marked is normal; ③ marked count is <b>record count</b>, multiple permits on one street often share one coordinate (e.g. GARLAND 329 records at only 16 coordinates) and overlap into few triangles — <b>zoom in</b> to distinguish, not a drawing bug.',
+      vi:'<b>Lưu ý</b>: ① số đường dùng <b>toàn bộ 50.000 dòng CSV</b>; bản đồ chỉ đánh dấu điểm có <b>tọa độ hợp lệ qua lọc năm/giờ</b> nên số đánh dấu thường nhỏ hơn; ② bản ghi không có tên đường "(未填写)" không có tọa độ để vẽ, nên 0 là bình thường; ③ số đánh dấu là <b>số bản ghi</b>, nhiều giấy phép cùng đường thường dùng chung tọa độ (vd. GARLAND 329 bản ghi chỉ 16 tọa độ) nên chồng thành ít tam giác — <b>phóng to</b> để phân biệt, không phải lỗi vẽ.'},
+    'chi_warn': {
+      en:'<b>Cannot</b> answer "why congested": congestion data is an <b>observation</b> describing <b>spatiotemporal distribution</b> (where/when slow), not <b>causes</b>; attributing congestion to crashes/construction/weather is correlation inference, out of scope. A representative slice is available <code>congestion_2018_2023.csv</code> (2023-06-13, 135,063 rows; not full), enabling speed metrics (hourly speed, slow share) but still only answering "where/when". The two files are <b>crash</b> and <b>permit</b> records, not congestion data; a permit ≠ active construction; same time/place is only <b>co-occurrence</b>, not causation.',
+      vi:'<b>Không thể</b> trả lời "tại sao ùn tắc": dữ liệu ùn tắc là <b>quan sát</b> mô tả <b>phân bố không gian-thời gian</b> (chậm ở đâu/khi nào), không phải <b>nguyên nhân</b>; quy ùn tắc cho tai nạn/thi công/thời tiết là suy diễn tương quan, ngoài phạm vi. Có lát cắt đại diện <code>congestion_2018_2023.csv</code> (2023-06-13, 135.063 dòng; không đầy đủ), cho phép chỉ số tốc độ (tốc độ giờ, tỷ lệ chậm) nhưng vẫn chỉ trả lời "ở đâu/khi nào". Hai tệp là bản ghi <b>tai nạn</b> và <b>giấy phép</b>, không phải dữ liệu ùn tắc; giấy phép ≠ đang thi công; cùng lúc chỗ chỉ là <b>cùng xuất hiện</b>, không phải nhân quả.'},
+    'chi_boundary': {
+      en:'<b>Data boundary</b>: both CSVs are the first 50,000 rows with <code>$limit=50000</code> and no <code>$order</code> — not full, not random; year distribution is not Chicago\'s real trend. Dates are parsed literally, no timezone declared.',
+      vi:'<b>Giới hạn dữ liệu</b>: cả hai CSV là 50.000 dòng đầu với <code>$limit=50000</code> và không <code>$order</code> — không đầy đủ, không ngẫu nhiên; phân bố năm không phải xu hướng thực của Chicago. Ngày được đọc theo nghĩa đen, không khai báo múi giờ.'},
+    'la_sub': {
+      en:'Basemap is a <b>one-time offline snapshot</b> of real street geometry and names (z12 major roads, <b>zero network requests</b> at runtime), overlaid with 207 sensors and 24h index from geo_network.json / recurrence_ledger.json. "Neighbor links" are nearest-neighbor hints, <b>not real road geometry</b>.',
+      vi:'Bản nền là <b>ảnh chụp ngoại tuyến một lần</b> của hình học và tên đường thực (đường chính z12, <b>không gọi mạng</b> lúc chạy), chồng 207 cảm biến và chỉ số 24h từ geo_network.json / recurrence_ledger.json. "Liên kết lân cận" chỉ là gợi ý gần nhất, <b>không phải hình học đường thực</b>.'},
+    'rec_edge': {
+      en:'Neighbor links only show the <b>3 nearest neighbors</b> as a hint, not real road geometry. Off by default to avoid being read as road-network coloring.',
+      vi:'Đường nối lân cận chỉ là <b>3 hàng xóm gần nhất</b> để minh họa, không phải hình học đường thực. Mặc định tắt để tránh hiểu nhầm là tô màu mạng đường.'},
+    'rec_warn': {
+      en:'Points are METR-LA <b>sensor observations</b>, not road surfaces. Dates/hours are UTC labels of raw timestamps — <b>absolute clock hours must not be read as Shanghai or LA local time</b>.',
+      vi:'Điểm là <b>quan sát của cảm biến</b> METR-LA, không phải mặt đường. Ngày/giờ là nhãn UTC của dấu thời gian gốc — <b>không đọc giờ tuyệt đối là giờ địa phương Thượng Hải hay LA</b>.'},
+    'rec_tri': {
+      en:'▲ Black triangle = longest consecutive occurrence at that hour ≥ 3 days. <b>It only means a relative-slow event was detected on consecutive days, not real traffic congestion recurrence</b>, nor slow all day on those days.',
+      vi:'▲ Tam giác đen = số ngày liên tiếp dài nhất ở giờ đó ≥ 3. <b>Chỉ có nghĩa là phát hiện sự kiện chậm tương đối các ngày liên tiếp, không phải ùn tắc giao thông lặp lại thực</b>, cũng không có nghĩa chậm cả ngày.'},
+    'rec_detail': {
+      en:'Pick an observation point on the map, or click "view a high-recurrence example" below.',
+      vi:'Chọn một điểm quan sát trên bản đồ, hoặc bấm "xem ví dụ lặp cao" bên dưới.'},
+    'rec_static': {
+      en:'This page only holds <b>historical static data from 2012-03-01 to 2012-06-27</b>, no live traffic; "what day is today / is it congested now" is out of scope. This is a standalone offline sample, <b>not linked to the agent engine and not deployed publicly</b>.',
+      vi:'Trang này chỉ có <b>dữ liệu lịch sử tĩnh từ 01-03-2012 đến 27-06-2012</b>, không có tình trạng giao thông thời gian thực; câu "hôm nay là ngày nào / hiện có tắc không" nằm ngoài phạm vi. Đây là mẫu ngoại tuyến độc lập, <b>không nối vào engine tác nhân và không triển khai công khai</b>.'},
+    'la_compliance': {
+      en:'<summary>Where streets and names come from · compliance (expand)</summary>'+
+        '<p class="note">Street lines and names are a <b>one-time downloaded, parsed and inlined offline snapshot</b> (z12 vector tiles, covering all 207 sensors). At runtime <b>no online map service is requested</b> and no key is embedded. Data from OpenMapTiles / © OpenStreetMap contributors (ODbL, attribution retained).</p>'+
+        '<p class="note">z12 includes only major roads, not precise small streets or ramp geometry. "Nearest road" is a <b>nearest geometric match</b>, not an official detector–road lookup; the match distance is shown in details so you can judge reliability.</p>'+
+        '<p class="note">The map supports <b>scroll zoom / drag pan / double-click zoom</b>, with ＋ － reset in the toolbar. But the offline snapshot is only z12 precision — <b>zooming past 2× is over-zoom</b>: lines are stretched, no extra small streets or names appear.</p>'+
+        '<p class="note">⚠️ <b>Time mismatch</b>: names come from the current OSM snapshot (tile version see "Data boundary" at the bottom), while traffic data is from <b>2012</b>. Names only label positions, <b>not the names or road state in 2012</b>.</p>'+
+        '<p class="note">Compliance: when generating <b>online</b> map code in this workspace, only whitelisted providers are used (Tencent / Amap / Baidu / Tianditu); LA is an overseas non-default case — you must apply for a key at lbs.qq.com yourself, and whitelisted sources have limited, untested coverage of overseas fine streets. The Style URL field above is left for your own local decision; this page embeds no address.</p>',
+      vi:'<summary>Nguồn gốc đường và tên đường · tuân thủ (mở rộng)</summary>'+
+        '<p class="note">Đường và tên đường là <b>ảnh chụp ngoại tuyến tải về một lần, phân tích rồi nhúng thẳng vào trang</b> (ô vector z12, phủ cả 207 cảm biến). Khi chạy <b>không gọi dịch vụ bản đồ trực tuyến</b> và không nhúng key. Dữ liệu từ OpenMapTiles / © OpenStreetMap contributors (ODbL, giữ ghi danh).</p>'+
+        '<p class="note">z12 chỉ có đường chính, không có ngõ nhỏ hay hình học chính xác của lối lên xuống. "Đường gần nhất" chỉ là <b>khớp hình học gần nhất</b>, không phải bảng đối chiếu chính thức cảm biến–đường; khoảng cách khớp được hiển thị trong chi tiết để bạn tự đánh giá.</p>'+
+        '<p class="note">Bản đồ hỗ trợ <b>cuộn phóng to / kéo dịch / bấm đôi để phóng</b>, thanh công cụ có ＋ － và đặt lại. Ảnh chụp chỉ có độ chính xác z12 — <b>phóng quá 2× là quá mức</b>: nét bị kéo giãn, không hiện thêm ngõ hay tên đường mới.</p>'+
+        '<p class="note">⚠️ <b>Lệch thời gian</b>: tên đường lấy từ bản OSM hiện tại (xem phiên bản ô ở "Giới hạn dữ liệu" cuối trang), trong khi dữ liệu giao thông là <b>năm 2012</b>. Tên đường chỉ để định vị, <b>không phản ánh tên hay trạng thái đường năm 2012</b>.</p>'+
+        '<p class="note">Tuân thủ: khi tạo mã bản đồ <b>trực tuyến</b> trong workspace này chỉ dùng nhà cung cấp trong danh sách trắng (Tencent / Amap / Baidu / Tianditu); LA là trường hợp ngoài nước không mặc định — bạn phải tự xin key tại lbs.qq.com, và nguồn danh sách trắng phủ đường nhỏ ở nước ngoài hạn chế, chưa thử nghiệm. Ô Style URL phía trên chỉ để bạn tự quyết định tại máy; trang này không nhúng địa chỉ nào.</p>'},
+    'la_unavail': {
+      en:'<b>UNAVAILABLE · no cause data obtained</b><br>This pilot has no crash / construction / weather / incident cause fields. Existing slow events are derived from speed, <b>not cause events</b>; recurring slow cannot infer "commuting demand" as the cause.',
+      vi:'<b>KHÔNG CÓ SẴN · chưa có dữ liệu nguyên nhân</b><br>Bản thử nghiệm này không có trường nguyên nhân tai nạn / thi công / thời tiết / sự kiện. Các sự kiện chậm hiện có được suy từ tốc độ, <b>không phải sự kiện nguyên nhân</b>; chậm lặp lại không cho phép suy "nhu cầu đi lại" là nguyên nhân.'},
+    'la_clue_intro': {
+      en:'Below are <b>checkable pattern clues</b>, not causal explanations:',
+      vi:'Bên dưới là <b>gợi ý mẫu hình có thể kiểm chứng</b>, không phải giải thích nhân quả:'},
+    'chi_compliance': {
+      en:'<summary>Where streets and names come from · compliance (expand)</summary>'+
+        '<p>Street lines and names are a z12 vector tile snapshot <b>downloaded once at build time</b> and inlined into this file; at runtime no online basemap, key or service endpoint is requested.</p>'+
+        '<p>Data © OpenStreetMap contributors · OpenMapTiles · OpenFreeMap (ODbL, attribution retained).</p>'+
+        '<p><b>Time mismatch</b>: names are from the current OSM release, while traffic/crash records are a 2015–2026 slice; names only label positions, not historical names or road state. z12 has only major roads — zooming past 2× adds no small streets.</p>'+
+        '<p><b>Data boundary</b>: both CSVs are the first 50,000 rows with <code>$limit=50000</code> and no <code>$order</code> — not full, not random; the year distribution is not Chicago\'s real trend. Dates are parsed literally, with no timezone declared.</p>'+
+        '<p><b>Cleaning</b>: dates before 1990 and future application/crash dates are excluded; <code>0001-01-01</code> is a null placeholder treated as "not available". Future permit expiry dates are valid and were not dropped as dirty data.</p>'+
+        '<p>Public record coordinates are used for local demo only, not uploaded or published.</p>',
+      vi:'<summary>Nguồn gốc đường và tên đường · tuân thủ (mở rộng)</summary>'+
+        '<p>Đường và tên đường là ảnh chụp ô vector z12 <b>tải về một lần lúc xây dựng</b> rồi nhúng vào tệp này; khi chạy không gọi bản đồ trực tuyến, không dùng key hay điểm cuối dịch vụ.</p>'+
+        '<p>Dữ liệu © OpenStreetMap contributors · OpenMapTiles · OpenFreeMap (ODbL, giữ ghi danh).</p>'+
+        '<p><b>Lệch thời gian</b>: tên đường từ bản OSM hiện tại, trong khi bản ghi giao thông/tai nạn là lát cắt 2015–2026; tên đường chỉ định vị, không phải tên hay trạng thái đường lịch sử. z12 chỉ có đường chính — phóng quá 2× cũng không thêm ngõ nhỏ.</p>'+
+        '<p><b>Giới hạn dữ liệu</b>: cả hai CSV là 50.000 dòng đầu với <code>$limit=50000</code> và không <code>$order</code> — không đầy đủ, không ngẫu nhiên; phân bố năm không phải xu hướng thực của Chicago. Ngày được đọc theo nghĩa đen, không khai báo múi giờ.</p>'+
+        '<p><b>Làm sạch</b>: loại ngày trước 1990 và ngày nộp/tai nạn trong tương lai; <code>0001-01-01</code> là giá trị giữ chỗ null, xử lý như "chưa có". Ngày hết hạn giấy phép trong tương lai là hợp lệ, không bị loại là dữ liệu bẩn.</p>'+
+        '<p>Tọa độ bản ghi công khai chỉ dùng cho demo cục bộ, không tải lên hay công bố.</p>'},
+    'chi_gaps': {
+      en:'<h3>Data gaps</h3>'+
+        '<p>· <code>congestion_2018_2023.csv</code>: a representative single-day slice was obtained (2023-06-13, 135,063 rows; the full 275-million-row export exceeded the limit, so only one day was taken).</p>'+
+        '<p>· <code>street_center_lines.geojson</code>: the official endpoint returned only a 53 B truncated response, which was isolated and not used.</p>'+
+        '<p>· Speed data is available (representative single-day slice, not full); no flow, actual construction events or weather data, and no <b>causal</b> correlation or alignment was performed.</p>',
+      vi:'<h3>Khoảng trống dữ liệu</h3>'+
+        '<p>· <code>congestion_2018_2023.csv</code>: đã có lát cắt đại diện một ngày (2023-06-13, 135.063 dòng; xuất toàn bộ 275 triệu dòng vượt giới hạn nên chỉ lấy một ngày).</p>'+
+        '<p>· <code>street_center_lines.geojson</code>: điểm cuối chính thức chỉ trả về 53 B bị cắt ngắn, đã cô lập và không sử dụng.</p>'+
+        '<p>· Có dữ liệu tốc độ (lát cắt đại diện một ngày, không đầy đủ); không có lưu lượng, sự kiện thi công thực tế hay dữ liệu thời tiết, và không thực hiện tương quan hay căn chỉnh <b>nhân quả</b>.</p>'}
+  };
+  /* chicago_demo.html 的 warnbox 用的是 chi_warnbox 标记，与 chi_warn 同一段文案。 */
+  HTML_DICT['chi_warnbox'] = HTML_DICT['chi_warn'];
+
+  var cur = 'zh';
+  try { cur = localStorage.getItem('congLang') || 'zh'; } catch(e){}
+  if (['zh','en','vi'].indexOf(cur) < 0) cur = 'zh';
+  var origText = new WeakMap();
+  var origAttr = new WeakMap();
+  var origHtml = new WeakMap();
+
+  function translation(key){
+    var e = DICT[key];
+    if (!e) return null;
+    return e[cur] || e.en || null;
+  }
+
+  function applyText(node){
+    if (node.nodeType !== 3) return;
+    if (!origText.has(node)) origText.set(node, node.nodeValue);
+    var raw = origText.get(node);
+    var probe = raw.trim();
+    if (!probe || probe.indexOf('中') < 0 && !/[一-鿿]/.test(probe)) {
+      node.nodeValue = raw; return;
+    }
+    var tr = translation(probe);
+    node.nodeValue = (cur === 'zh' || !tr) ? raw : raw.replace(probe, tr);
+  }
+
+  function attrs(node){
+    if (node.nodeType !== 1) return;
+    ['title','placeholder'].forEach(function(a){
+      var v = node.getAttribute(a);
+      if (!v) return;
+      if (!origAttr.has(node)) origAttr.set(node, {});
+      var store = origAttr.get(node);
+      var k = a + '|' + v;
+      if (store[a] === undefined) store[a] = v;
+      var tr = translation(store[a].trim());
+      node.setAttribute(a, (cur === 'zh' || !tr) ? store[a] : store[a].replace(store[a].trim(), tr));
+    });
+  }
+
+  var applying = false;
+  function walk(root){
+    if (applying) return;
+    applying = true;
+    try {
+      var tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
+      var n;
+      while ((n = tw.nextNode())) {
+        var p = n.parentNode;
+        if (p && (p.nodeName === 'SCRIPT' || p.nodeName === 'STYLE' || p.nodeName === 'NOSCRIPT')) continue;
+        if (!p.closest('[data-noi18n]')) applyText(n);
+      }
+      var els = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (var i = 0; i < els.length; i++) attrs(els[i]);
+    } catch(e){}
+    finally { applying = false; }
+  }
+
+  function applyHtml(){
+    document.querySelectorAll('[data-zh]').forEach(function(el){
+      var key = el.getAttribute('data-zh');
+      if (!origHtml.has(el)) origHtml.set(el, el.innerHTML);
+      var raw = origHtml.get(el);
+      var tr = HTML_DICT[key] && HTML_DICT[key][cur];
+      el.innerHTML = (cur === 'zh' || !tr) ? raw : tr;
+    });
+  }
+
+  var _lastDetailLang = null;
+  function applyAll(){
+    document.documentElement.setAttribute('lang', cur === 'zh' ? 'zh-CN' : cur);
+    updateDrawerLabel();
+    applyHtml();
+    walk(document.body || document.documentElement);
+    // 详情面板的行按语言在 select() 里直接生成，静态词典覆盖不到。
+    // 只在语言确实变化时重绘一次，避免 DOM 变更触发 MutationObserver 循环。
+    try { if(typeof select==='function' && selected!==null && cur!==_lastDetailLang){
+      _lastDetailLang=cur; select(selected); } } catch(e){}
+
+
+    document.querySelectorAll('.langsw button').forEach(function(b){
+      var on = b.getAttribute('data-lang') === cur;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  function setLang(next){
+    if (['zh','en','vi'].indexOf(next) < 0) return;
+    cur = next;
+    try { localStorage.setItem('congLang', next); } catch(e){}
+    applyAll(); renderBoundary();
+    // 详情面板的新增行是按语言直接生成的，静态词典翻译覆盖不到；
+    // 切语言时重绘当前选中点，避免中/EN/VI 混排。
+    try {
+      if(typeof select==='function' && selected!==null)select(selected);
+      else if(forecastMode && forecastQuery.forecast==='volume')ForecastReplay.load(document.getElementById('mapForecast'),forecastQuery,'map');
+    } catch(e){}
+  }
+
+  function mount(){
+    var host = document.querySelector('header') || document.querySelector('.toolbar') || document.body;
+    if (host && !document.querySelector('.langsw')){
+      var sw = document.createElement('span');
+      sw.className = 'langsw';
+      sw.style.cssText = 'display:inline-flex;gap:3px;margin-left:10px;vertical-align:middle';
+      sw.innerHTML = '<button type="button" data-lang="zh" style="border:1px solid #c9d5e2;background:#fff;color:#315b7d;padding:2px 8px;border-radius:4px;cursor:pointer;font-size:12px">中</button>'+
+                     '<button type="button" data-lang="en" style="border:1px solid #c9d5e2;background:#fff;color:#315b7d;padding:2px 8px;border-radius:4px;cursor:pointer;font-size:12px">EN</button>'+
+                     '<button type="button" data-lang="vi" style="border:1px solid #c9d5e2;background:#fff;color:#315b7d;padding:2px 8px;border-radius:4px;cursor:pointer;font-size:12px">VI</button>';
+      host.appendChild(sw);
+    }
+    document.querySelectorAll('.langsw button').forEach(function(b){
+      b.onclick = function(){ setLang(b.getAttribute('data-lang')); };
+    });
+    applyAll();
+    /* 同源 iframe / 其它标签页切语言：localStorage 事件同步，
+       否则首页或父页切了 EN，内嵌地图页仍停在 ZH。 */
+    if (window.addEventListener){
+      window.addEventListener('storage', function(e){
+        if (e.key === 'congLang' && e.newValue &&
+            ['zh','en','vi'].indexOf(e.newValue) >= 0){
+          cur = e.newValue;
+          applyAll();
+        }
+      });
+    }
+    if (window.MutationObserver){
+      var t = null;
+      new MutationObserver(function(){
+        if (t) clearTimeout(t);
+        t = setTimeout(applyAll, 120);
+      }).observe(document.body, {childList:true, subtree:true, characterData:false});
+    }
+  }
+
+  window.__mapI18n = { apply:applyAll, setLang:setLang, getLang:function(){return cur;}, DICT:DICT };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
+  else mount();
+})();
+
+</script>
+<!-- MAP_I18N_END -->
+</body>
+</html>

@@ -1,0 +1,10 @@
+
+header.site-head{display:flex;position:relative;inset:auto;align-items:center;justify-content:flex-start;gap:20px;flex-wrap:wrap;width:100%;height:auto;min-height:56px;margin:0;padding:9px clamp(12px,3vw,48px);box-sizing:border-box;background:white;border-bottom:1px solid #dfe3e8;color:#182431;font:14px/1.4 system-ui,sans-serif;z-index:3}
+.site-head strong{font-size:16px}.site-head nav{display:flex;gap:4px;align-items:center;flex-wrap:wrap}.site-head nav a{border:0;border-radius:8px;padding:6px 10px;text-decoration:none;color:inherit;font:inherit}.site-head nav a:hover,.site-head nav a[aria-current]{color:#a91b2c;background:#fff0f1}
+.site-head .langsw{margin-left:auto;display:flex;gap:2px;padding:2px;border:1px solid #dce0e5;border-radius:8px;background:#fafafa}.site-head .langsw button{font:inherit;font-size:12px;padding:4px 7px;color:inherit;border:0;border-radius:5px;background:transparent;cursor:pointer}.site-head button.on,.site-head button[aria-pressed=true]{background:#ffe5e8;color:#9a1728}
+.ui-en,.ui-vi,html[lang=en] .ui-zh,html[lang=vi] .ui-zh{display:none}html[lang=en] .ui-en,html[lang=vi] .ui-vi{display:inline}
+@media(max-width:720px){header.site-head{gap:5px 10px}.site-head nav{order:3;width:100%;justify-content:space-between}.site-head nav a{font-size:12px;padding:5px 8px}}
+
+.forecast-view{min-width:0;line-height:1.5;color:#243746;font-size:14px}.forecast-view p{margin:5px 0}.forecast-view small{display:block;color:#52636e;margin:4px 0}.forecast-view figure{margin:8px 0;max-width:620px}.forecast-view svg{width:100%;display:block}.forecast-view svg text{font:10px system-ui;fill:#4c5862}.forecast-view figcaption,.forecast-view nav{display:flex;gap:12px;flex-wrap:wrap}.forecast-view nav{margin-top:9px}.forecast-view a{color:#14606c}.forecast-view details{margin:6px 0}.forecast-view summary{cursor:pointer}.forecast-view td{padding:2px 6px}.forecast-view table{font-size:12px}.sensor-card .forecast-view{border-top:1px solid #dce2e7;margin-top:9px;padding-top:7px;font-size:12px}
+
+.map-action.forecast-view{display:block;text-align:start}.map-action.forecast-view>div{width:100%}

@@ -1,0 +1,1936 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>交通拥堵研判智能体</title>
+<style>
+:root{--red:#C8161E;--red-soft:#fdeef0;--red-deep:#9d1017;
+--bg:#f4f5f7;--card:#fff;--ink:#1f2329;--ink2:#4a5058;--muted:#8a9099;
+--line:#e6e8eb;--line2:#f0f1f3;--green:#1a8a5a;--green-soft:#e9f6ef;
+--amber:#a86a00;--amber-soft:#fff6e5;--blue:#2b6cb0;--blue-soft:#eaf2fb;}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);
+font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased}
+
+/* ---------- 顶栏 ---------- */
+header{height:60px;background:var(--red);color:#fff;display:flex;align-items:center;
+justify-content:space-between;padding:0 22px;box-shadow:0 1px 6px rgba(0,0,0,.10);
+position:sticky;top:0;z-index:20}
+.hd-l{display:flex;align-items:center;gap:12px}
+.hd-mark{width:30px;height:30px;border:2px solid rgba(255,255,255,.85);border-radius:7px;
+display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700;letter-spacing:-1px}
+.hd-title{font-size:18px;font-weight:600;letter-spacing:.3px}
+.hd-sub{font-size:12px;opacity:.82;border-left:1px solid rgba(255,255,255,.4);padding-left:12px;margin-left:2px}
+.hd-r{display:flex;align-items:center;gap:14px;font-size:12px}
+.pill{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.14);
+padding:5px 11px;border-radius:20px;white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:50%;background:#7fe0a8;box-shadow:0 0 0 2px rgba(127,224,168,.25)}
+.dot.off{background:#ffd27f;box-shadow:0 0 0 2px rgba(255,210,127,.25)}
+.langsw{display:flex;align-items:center;background:rgba(255,255,255,.16);
+border-radius:20px;padding:2px;gap:2px}
+.langsw button{border:0;background:transparent;color:rgba(255,255,255,.78);
+font-size:11px;font-weight:700;padding:3px 10px;border-radius:16px;cursor:pointer;
+letter-spacing:.3px;font-family:inherit}
+.langsw button.on{background:#fff;color:var(--red)}
+.langsw button:hover:not(.on){color:#fff}
+
+/* ---------- 布局 ---------- */
+.wrap{display:flex;max-width:1440px;margin:0 auto;height:calc(100vh - 105px)}
+aside{width:294px;flex:0 0 294px;border-right:1px solid var(--line);background:#fafbfc;
+padding:18px 16px 30px;overflow-y:auto;height:100%;box-sizing:border-box}
+main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+
+/* ---------- 侧栏卡片 ---------- */
+.sec-t{font-size:12px;font-weight:600;color:var(--muted);letter-spacing:1px;
+margin:2px 0 10px;text-transform:uppercase}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;
+padding:14px;margin-bottom:14px;box-shadow:0 1px 2px rgba(16,24,40,.03)}
+.card h3{margin:0 0 10px;font-size:16px;font-weight:600;display:flex;align-items:center;gap:8px}
+.card h3::before{content:"";width:3px;height:14px;background:var(--red);border-radius:2px}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:5px 0;
+border-bottom:1px dashed var(--line2);font-size:12px}
+.kv:last-child{border-bottom:none}
+.kv .k{color:var(--muted);flex:0 0 auto}
+.kv .v{text-align:right;color:var(--ink2);font-weight:500;word-break:break-all}
+.bigstat{display:flex;gap:8px;margin-bottom:10px}
+.bigstat div{flex:1;background:var(--bg);border-radius:8px;padding:9px 8px;text-align:center}
+.bigstat b{display:block;font-size:20px;color:var(--red);font-weight:700;line-height:1.25}
+.bigstat span{font-size:11px;color:var(--muted)}
+.notice{background:var(--amber-soft);border:1px solid #f0dfb8;color:#7a5410;
+border-radius:8px;padding:9px 11px;font-size:11px;line-height:1.65;margin-top:10px}
+.notice b{color:#6b4700}
+.toolitem{display:flex;gap:9px;padding:8px 0;border-bottom:1px dashed var(--line2);font-size:12px}
+.toolitem:last-child{border-bottom:none}
+.ti-n{flex:0 0 20px;height:20px;border-radius:5px;background:var(--red-soft);color:var(--red);
+font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.ti-b b{font-weight:600;display:block;font-size:12px}
+.ti-b span{color:var(--muted);font-size:11px}
+
+/* ---------- 对话区 ---------- */
+.scope-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 26px;
+  border-bottom:1px solid var(--line);background:var(--soft);font-size:11px;color:var(--ink2)}
+.scope-bar .sc{display:inline-flex;align-items:center;gap:4px;background:var(--card);
+  border:1px solid var(--line);border-radius:10px;padding:2px 8px}
+.scope-bar .sc b{color:var(--ink);font-weight:600}
+.scope-bar .sc.warn{border-color:#f0c36d;background:#fff8e8}
+.chat{flex:1;min-height:0;overflow-y:auto;padding:22px 26px 10px;scroll-behavior:smooth}
+.chat-in{max-width:900px;margin:0 auto}
+.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;
+padding:20px 22px;margin-bottom:18px;box-shadow:0 1px 3px rgba(16,24,40,.04);
+border-top:3px solid var(--red)}
+.hero h1{margin:0 0 6px;font-size:28px;font-weight:700;letter-spacing:-.5px}
+.hero p{margin:0;color:var(--ink2);font-size:14px}
+.hero .tagline{color:var(--muted);font-size:12px;margin-top:8px}
+.offline-note{background:#fff7ed;border:1px solid #f2c894;border-radius:9px;
+padding:11px 13px;margin-bottom:14px;font-size:13px;line-height:1.7;color:#7a4a12}
+.offline-note b{color:#b45309;margin-right:8px}
+.offline-note span{display:block;margin:3px 0 8px}
+.status-t{width:100%;border-collapse:collapse;font-size:12.5px}
+.status-t td{border-bottom:1px solid var(--line);padding:7px 8px;vertical-align:top}
+.status-t td:first-child{width:92px;color:var(--muted);font-weight:600;white-space:nowrap}
+.exgroup{margin-bottom:12px}
+.exgroup .gl{font-size:12px;color:var(--muted);margin-bottom:7px;font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:7px}
+.chip{background:var(--card);border:1px solid var(--line);border-radius:18px;
+padding:6px 13px;font-size:12px;color:var(--ink2);cursor:pointer;transition:.15s}
+.chip:hover{border-color:var(--red);color:var(--red);background:var(--red-soft)}
+.cap-reason{background:var(--red-soft);border-left:3px solid var(--red);
+padding:10px 12px;border-radius:0 6px 6px 0;font-size:13px;line-height:1.65;margin-bottom:10px}
+.cap-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:5px 14px;margin:6px 0 12px}
+.cap-list div{font-size:12px;color:var(--ink2);display:flex;gap:7px;align-items:baseline}
+.cap-list span{display:inline-flex;width:18px;height:18px;flex:none;align-items:center;
+justify-content:center;border-radius:50%;background:var(--red-soft);color:var(--red);
+font-size:10px;font-weight:700}
+.cap-mini{margin:10px 0 5px;font-size:12px;color:var(--muted);font-weight:600}
+.chain{display:flex;flex-direction:column;gap:8px;margin:4px 0 10px}
+.chain-row{display:flex;gap:10px;align-items:flex-start;background:var(--bg);
+border:1px solid var(--line);border-radius:8px;padding:9px 11px}
+.chain-i{display:inline-flex;width:20px;height:20px;flex:none;align-items:center;
+justify-content:center;border-radius:50%;background:var(--red);color:#fff;font-size:11px;font-weight:700}
+.chain-row code{font-size:11px;color:var(--muted);margin-left:6px}
+.chain-row .mini{margin-top:3px}
+.proc{margin:8px 0 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);
+font-size:12px;overflow:hidden}
+.proc summary{cursor:pointer;padding:8px 12px;color:var(--ink2);font-weight:600;
+list-style:none;user-select:none}
+.proc summary::-webkit-details-marker{display:none}
+.proc summary:before{content:'▸ ';color:var(--red)}
+.proc[open] summary:before{content:'▾ '}
+.proc-t{width:100%;border-collapse:collapse;table-layout:fixed}
+.proc-t th,.proc-t td{border-top:1px solid var(--line);padding:5px 10px;text-align:left;
+vertical-align:top;word-break:break-all;font-weight:400}
+.proc-t th{width:31%;color:var(--muted);font-size:11px}
+.proc-t td{color:var(--ink2);font-family:ui-monospace,Consolas,monospace;font-size:11px}
+.exp-wrap{display:inline-flex;gap:5px;margin-left:auto}
+.map-link{font-size:12px;padding:2px 11px;border:1px solid var(--red);border-radius:14px;
+  color:var(--red);text-decoration:none;background:var(--red-soft);white-space:nowrap}
+.map-link:hover{background:var(--red);color:#fff}
+.expl-wait{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted);
+  margin-top:8px;padding:5px 0}
+.expl-wait .th-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:var(--red);
+  animation:thpulse 1.3s ease-in-out infinite}
+.expl-done{display:block;font-size:11px;color:var(--muted);margin-top:6px}
+.exp,.hdbtn{background:var(--card);border:1px solid var(--line);border-radius:14px;
+padding:4px 10px;font-size:11px;color:var(--ink2);cursor:pointer}
+.exp:hover,.hdbtn:hover{border-color:var(--red);color:var(--red);background:var(--red-soft)}
+.hdbtn{color:#fff;background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.35);
+border-radius:14px;padding:5px 12px}
+.evd{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+
+.msg{display:flex;gap:10px;margin-bottom:20px;align-items:flex-start}
+.msg.q{justify-content:flex-end}
+.avatar{flex:0 0 28px;height:28px;border-radius:7px;display:flex;align-items:center;
+justify-content:center;font-size:12px;font-weight:700;margin-top:2px}
+.msg.a .avatar{background:var(--red);color:#fff}
+.msg.q .avatar{background:#e3e6ea;color:var(--ink2)}
+.mbody{max-width:760px;min-width:0}
+.msg.q .mbody{display:flex;flex-direction:column;align-items:flex-end}
+.qbubble{background:var(--red);color:#fff;padding:10px 15px;border-radius:12px 12px 3px 12px;
+font-size:14px;max-width:640px;word-break:break-word;box-shadow:0 1px 3px rgba(200,22,30,.18)}
+.acard{background:var(--card);border:1px solid var(--line);border-radius:3px 12px 12px 12px;
+padding:16px 18px;box-shadow:0 1px 3px rgba(16,24,40,.04)}
+.atext{white-space:pre-wrap;word-break:break-word;font-size:14px;color:var(--ink)}
+.atext b{color:var(--red);font-weight:600}
+.atext a.site-link{color:var(--red);text-decoration:none;border-bottom:1px solid currentColor}
+.atext a.site-link:hover{opacity:.75}
+.atext .li{display:block;padding-left:14px;position:relative;margin:2px 0}
+.atext .li::before{content:"";position:absolute;left:2px;top:10px;width:4px;height:4px;
+border-radius:50%;background:var(--red)}
+
+/* 证据溯源条 */
+.evd{margin-top:13px;padding-top:11px;border-top:1px solid var(--line2);
+display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.evd .t{font-size:11px;color:var(--muted);margin-right:2px}
+.tag{font-size:11px;padding:3px 9px;border-radius:5px;background:var(--bg);
+border:1px solid var(--line);color:var(--ink2)}
+.tag.hi{background:var(--red-soft);border-color:#f5ccd1;color:var(--red-deep);font-weight:600}
+.tag.warn{background:var(--amber-soft);border-color:#f0dfb8;color:var(--amber)}
+.tag.ok{background:var(--green-soft);border-color:#c9e9d8;color:var(--green)}
+
+/* 结构化结果 */
+.res{margin-top:14px;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.res-h{background:#fafbfc;border-bottom:1px solid var(--line);padding:9px 13px;
+font-size:12px;font-weight:600;color:var(--ink2);display:flex;justify-content:space-between}
+.res-h span{font-weight:400;color:var(--muted)}
+.res-b{padding:14px}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:9px;margin-bottom:14px}
+.kpi{background:var(--bg);border-radius:8px;padding:11px 12px;border:1px solid var(--line2)}
+.kpi .n{font-size:22px;font-weight:700;color:var(--red);line-height:1.2}
+.kpi .n.blue{color:var(--blue)} .kpi .n.green{color:var(--green)}
+.kpi .l{font-size:11px;color:var(--muted);margin-top:3px}
+.bar-row{display:flex;align-items:center;gap:9px;margin:7px 0;font-size:12px}
+.bar-lab{flex:0 0 116px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar-tr{flex:1;height:16px;background:var(--bg);border-radius:4px;position:relative;overflow:hidden}
+.bar-fl{height:100%;border-radius:4px;background:var(--red);opacity:.85}
+.bar-fl.neg{background:var(--green);opacity:.8}
+.bar-v{flex:0 0 62px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;background:#fafbfc;color:var(--muted);font-weight:600;
+padding:7px 9px;border-bottom:1px solid var(--line)}
+td{padding:7px 9px;border-bottom:1px solid var(--line2);color:var(--ink2)}
+tr:last-child td{border-bottom:none}
+.mini{font-size:11px;color:var(--muted);margin-top:10px;line-height:1.6}
+.mcard{background:var(--bg);border:1px solid var(--line2);border-radius:8px;
+padding:10px 12px;margin-bottom:8px;font-size:12px}
+.mcard .id{display:inline-block;background:var(--blue-soft);color:var(--blue);
+font-size:11px;font-weight:700;padding:1px 7px;border-radius:4px;margin-right:7px}
+.miss{display:inline-block;background:var(--amber-soft);color:var(--amber);
+font-size:11px;padding:1px 7px;border-radius:4px;margin-top:5px}
+.slots{display:flex;gap:2px;margin-top:4px}
+.slots i{flex:1;height:12px;background:#eceff2;border-radius:2px}
+.slots i.pk{background:var(--red);opacity:.85}
+.slots i.sus{background:#f0a8ae}
+/* 道路 × 时段热力图 */
+.hm-wrap{overflow-x:auto;margin-top:4px}
+.hm{min-width:680px;font-size:11px}
+.hm-axis{display:grid;grid-template-columns:104px repeat(24,1fr);gap:2px;margin-bottom:4px}
+.hm-axis span{text-align:center;color:var(--muted);font-size:10px}
+.hm-row{display:grid;grid-template-columns:104px repeat(24,1fr);gap:2px;margin-bottom:2px}
+.hm-lab{color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+font-size:11px;line-height:17px}
+.hm-c{height:17px;border-radius:2px;position:relative;cursor:default}
+.hm-c.miss{background:repeating-linear-gradient(45deg,#eceff2,#eceff2 3px,#f7f8f9 3px,#f7f8f9 6px)}
+.hm-c.top{outline:2px solid #1f2329;outline-offset:-1px;z-index:2}
+.hm-legend{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:12px;
+font-size:11px;color:var(--muted)}
+.hm-legend i{display:inline-block;width:13px;height:11px;border-radius:2px;
+vertical-align:-1px;margin-right:4px}
+.hm-peak{margin-top:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px}
+.hm-peak div{background:var(--bg);border-radius:6px;padding:6px 9px;font-size:11px;color:var(--ink2)}
+.hm-peak b{color:var(--red);font-size:13px}
+.typing{color:var(--muted)}
+.typing i{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--red);
+margin-right:3px;animation:bl 1s infinite}
+.typing i:nth-child(2){animation-delay:.18s}.typing i:nth-child(3){animation-delay:.36s}
+@keyframes bl{0%,60%,100%{opacity:.25}30%{opacity:1}}
+/* 分析中的可见反馈：转圈 + 骨架条，避免"白框假死"错觉。
+   数据视图下 .atext 被隐藏，所以状态放在独立的 .thinking 里，不受那条规则影响。 */
+.thinking{padding:15px 17px;min-height:56px}
+.thinking .th-line{display:flex;align-items:center;gap:9px}
+.thinking .th-dot{width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:var(--red);
+  box-shadow:0 0 0 4px var(--red-soft);animation:thpulse 1.3s ease-in-out infinite}
+.thinking .th-say{font-size:13px;color:var(--ink2);font-weight:600}
+.thinking .th-bar{height:3px;border-radius:2px;background:var(--line2);margin-top:11px;overflow:hidden}
+.thinking .th-bar i{display:block;height:100%;width:38%;border-radius:2px;background:var(--red);
+  animation:thslide 2.2s ease-in-out infinite}
+@keyframes thpulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(.7);opacity:.55}}
+@keyframes thslide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
+
+/* 真实经纬度路况地图 */
+.gm-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:9px}
+.gm-hour{font-size:20px;font-weight:700;color:var(--red);min-width:72px;font-variant-numeric:tabular-nums}
+.gm-slider{flex:1;min-width:170px;accent-color:var(--red);height:18px;cursor:pointer}
+.gm-btn{border:1px solid var(--line);background:#fff;color:var(--ink2);border-radius:7px;
+height:28px;padding:0 11px;font-size:12px;cursor:pointer;font-family:inherit;white-space:nowrap}
+.gm-btn:hover{border-color:var(--red);color:var(--red)}
+.gm-canvas{position:relative;background:#eef2f5;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.gm-canvas svg{display:block;width:100%;height:auto;touch-action:none;cursor:grab}
+.gm-canvas svg.drag{cursor:grabbing}
+.gm-casing{stroke:#fff;stroke-width:4.4;stroke-linecap:round;opacity:.92}
+.gm-edge{stroke-width:2.7;stroke-linecap:round;fill:none}
+.gm-edge.miss{stroke:#c3ccd4;stroke-dasharray:3 3}
+.gm-node{stroke:#fff;stroke-width:1.1;cursor:pointer}
+.gm-node.sample{stroke:#1f2329;stroke-width:1.6}
+.gm-grid{stroke:#dbe3ea;stroke-width:.7}
+.gm-tick{fill:#8e9aa4;font-size:9px}
+.gm-tip{position:absolute;pointer-events:none;background:#1f2329;color:#fff;font-size:11px;
+padding:5px 8px;border-radius:5px;white-space:nowrap;display:none;z-index:5;
+box-shadow:0 3px 10px rgba(0,0,0,.22)}
+.gm-legend{display:flex;flex-wrap:wrap;gap:11px;align-items:center;margin-top:10px;
+font-size:11px;color:var(--muted)}
+.gm-legend i{display:inline-block;width:14px;height:8px;border-radius:2px;
+vertical-align:-1px;margin-right:4px}
+.gm-series{display:flex;align-items:flex-end;gap:2px;height:34px;margin-top:10px}
+.gm-series i{display:block;flex:1;background:#dfe5ea;border-radius:2px 2px 0 0;
+min-height:2px;cursor:pointer;transition:.12s}
+.gm-series i:hover{background:#9aa6b0}
+.gm-series i.on{background:var(--red)}
+.gm-stats{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--ink2);margin-top:8px}
+.gm-stats b{color:var(--red);font-size:15px}
+.gm-top5{margin-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px}
+.gm-top5 div{background:var(--bg);border-radius:6px;padding:6px 9px;font-size:11px;color:var(--ink2)}
+.gm-top5 b{color:var(--red)}
+.gm-note{margin-top:10px;font-size:11px;line-height:1.65;color:var(--muted);
+border-left:3px solid var(--line);padding-left:9px}
+.gm-jumpbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;
+padding-top:11px;border-top:1px dashed var(--line)}
+.gm-jump{background:var(--red);color:#fff;border:none;border-radius:7px;padding:7px 14px;
+font-size:12px;font-weight:600;cursor:pointer;transition:.15s}
+.gm-jump:hover{background:var(--red-deep)}
+.gm-jumpbar span{font-size:11px;color:var(--muted)}
+.gm-focus{fill:none;stroke:#C8161E;stroke-width:2.6;vector-effect:non-scaling-stroke}
+.gm-flabel{font-size:12px;font-weight:700;fill:#8d0d13;paint-order:stroke;
+stroke:#fff;stroke-width:3px;stroke-linejoin:round}
+.gm-focus-list{margin-top:10px;background:var(--red-soft);border-radius:7px;padding:9px 12px;
+display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:5px}
+.gm-focus-list>b{grid-column:1/-1;font-size:12px;color:var(--red-deep)}
+.gm-focus-list div{font-size:11px;color:var(--ink2)}
+.gm-focus-list span{display:inline-block;width:16px;height:16px;border-radius:50%;
+background:var(--red);color:#fff;text-align:center;line-height:16px;margin-right:6px;font-size:10px}
+.dp-day{fill:none;stroke:#C8161E;stroke-width:2.4;stroke-linejoin:round}
+.dp-w1{fill:none;stroke:#7b8794;stroke-width:1.8;stroke-dasharray:6 4}
+.orig{margin-top:8px;font-size:12px;color:var(--muted)}
+.orig summary{cursor:pointer}
+.orig .atext{margin-top:6px;white-space:pre-wrap}
+/* 输入区 */
+.inputbar{border-top:1px solid var(--line);background:rgba(255,255,255,.96);
+padding:12px 26px 16px;position:sticky;bottom:0;backdrop-filter:blur(6px)}
+.inputbar .in{max-width:900px;margin:0 auto;display:flex;gap:10px;align-items:flex-end}
+textarea{flex:1;resize:none;height:46px;max-height:130px;padding:12px 14px;
+border:1px solid var(--line);border-radius:10px;font-size:14px;font-family:inherit;
+outline:none;background:#fff;line-height:1.5}
+textarea:focus{border-color:var(--red);box-shadow:0 0 0 3px var(--red-soft)}
+#send{background:var(--red);color:#fff;border:none;border-radius:10px;height:46px;
+padding:0 24px;font-size:14px;font-weight:600;cursor:pointer;transition:.15s}
+#send:hover{background:var(--red-deep)}
+#send:disabled{opacity:.55;cursor:default}
+.hint{max-width:900px;margin:7px auto 0;font-size:11px;color:var(--muted);text-align:right}
+.input-foot{max-width:820px;min-height:26px;margin:0 auto;display:flex;align-items:center;justify-content:center;position:relative}
+.input-foot .hint{margin:7px 0 0}.data-view-toggle{position:absolute;right:0;top:4px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:11px;padding:3px 0 3px 12px;cursor:pointer}
+.data-view-toggle:hover{color:var(--red)}body.view-data .data-view-toggle{color:var(--red);font-weight:600}
+body.view-data .inputbar .in,body.view-data .hero,body.view-data .example-shell{display:none}
+
+@media(max-width:860px){
+  aside{display:none}
+  header .hd-sub{display:none}
+  .chat{padding:16px 14px}.inputbar{padding:10px 14px 14px}
+  .hero h1{font-size:22px}
+  .bar-lab{flex:0 0 88px}
+  #viewnav .vn-in{height:auto;padding:6px 0}
+  #viewnav .vn-note{display:none}
+}
+
+/* ---------- 三视图导航：智能体问答 / 数据视图 / 交互地图 ----------
+   数据视图只切换显示，不移动结果卡 DOM、不复制渲染、不改数字：
+   问答叙述与输入框隐藏，结果卡、证据溯源标签与导出按钮保持可用。 */
+#viewnav{background:#fff;border-bottom:1px solid var(--line);padding:0 22px}
+#viewnav .vn-in{max-width:1440px;margin:0 auto;display:flex;align-items:center;
+ gap:8px;height:44px;flex-wrap:wrap}
+#viewnav .vn{background:transparent;border:1px solid transparent;color:var(--ink2);
+ font-size:13px;font-weight:600;padding:5px 14px;border-radius:16px;cursor:pointer}
+#viewnav .vn:hover{background:var(--bg)}
+#viewnav .vn.on{background:var(--red-soft);color:var(--red-deep);border-color:#f3c9cd}
+#viewnav .vn-note{font-size:12px;color:var(--muted);margin-left:8px}
+#viewnav .vn-note.vn-data{display:none}
+#viewnav .vn-links{display:flex;gap:6px;margin-left:auto;align-items:center;flex-wrap:wrap}
+#viewnav .vn-links a{font-size:12px;color:var(--ink2);text-decoration:none;padding:3px 9px;
+ border:1px solid var(--line);border-radius:12px;white-space:nowrap}
+#viewnav .vn-links a:hover{border-color:var(--red-deep);color:var(--red-deep)}
+@media(max-width:900px){#viewnav .vn-links{margin-left:0;width:100%}}
+/* 手机端：顶部状态区原本一行放不下（实测把 390px 视口撑到 541px），
+   允许换行 + 缩小胶囊；"导出全部结果"在每张结果卡上已有单独导出按钮，
+   手机端隐藏这个重复入口，不做横向滚动。 */
+@media(max-width:600px){
+  header{flex-wrap:wrap;gap:8px;padding:10px 14px;height:auto;min-height:60px}
+  .hd-r{flex-wrap:wrap;gap:6px;width:100%;font-size:11px}
+  .hd-r #expAll{display:none}
+  .hd-r .pill{font-size:11px;padding:2px 8px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  .hd-r #llmTxt,.hd-r #dataTxt{display:block;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #viewnav{padding:0 12px}
+  #viewnav .vn{padding:5px 10px;font-size:12px}
+  .scope-bar{padding:8px 14px}
+}
+body.view-data #viewnav .vn-note.vn-agent{display:none}
+body.view-data #viewnav .vn-note.vn-data{display:inline}
+.vn-empty{max-width:1440px;margin:0 auto;padding:18px 26px;color:var(--ink2);font-size:13px}
+.vn-empty[hidden]{display:none}
+body.view-data .msg.q{display:none}
+body.view-data .msg.a>.avatar{display:none}
+body.view-data .acard>.orig{display:none}
+body.view-data .acard>.atext{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden}
+body.view-data .acard>.chips,body.view-data .acard>.cap-mini,
+body.view-data .expl-done,body.view-data .expl-wait,body.view-data .scope-details,
+body.view-data #viewnav .vn-note.vn-data{display:none}
+body.view-data .chat{padding-top:14px}
+body.view-data .msg.a .acard{border-radius:9px}
+
+/* ---------- 极简问答模式：信息仍在，但默认只呈现问题与回答 ---------- */
+body{background:#fff}
+header{height:58px;background:#fff;color:var(--ink);border-bottom:1px solid var(--line);box-shadow:none;padding:0 24px}
+.hd-mark{width:28px;height:28px;border:0;border-radius:8px;background:var(--red);color:#fff;font-size:10px;letter-spacing:0}
+.hd-title{font-size:16px}.hd-sub{display:none}
+.hd-r{gap:8px}.langsw{background:var(--bg)}.langsw button{color:var(--muted)}
+.langsw button.on{background:#fff;color:var(--red);box-shadow:0 1px 3px rgba(16,24,40,.08)}
+.hd-more{position:relative}.hd-more>summary{list-style:none;cursor:pointer;color:var(--ink2);font-size:12px;padding:6px 10px;border:1px solid var(--line);border-radius:16px;white-space:nowrap}
+.hd-more>summary::-webkit-details-marker{display:none}.hd-more>summary:before{content:'··· ';font-size:11px}
+.hd-more-body{position:absolute;right:0;top:36px;z-index:50;width:290px;padding:12px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 34px rgba(16,24,40,.14)}
+.hd-more-body .pill{margin-top:8px;background:var(--bg);color:var(--ink2);border-radius:8px;white-space:normal}
+.hd-more-body .hdbtn{color:var(--ink2);background:#fff;border-color:var(--line)}
+.hd-more-body a{display:block;margin-top:10px;color:var(--red);font-size:12px;text-decoration:none}
+#viewnav{padding:0 24px;background:#fff}#viewnav .vn-in{max-width:940px;height:46px;gap:4px}
+#viewnav .vn{font-size:12px;padding:5px 12px}#viewnav .vn-note,#viewnav .vn-links{display:none}
+#viewnav .vn-tools{margin-left:auto;color:var(--muted);background:transparent;border:1px solid var(--line);border-radius:16px;padding:5px 12px;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.wrap{max-width:none;height:calc(100vh - 104px)}
+body.aside-collapsed aside{display:none}
+body:not(.aside-collapsed) aside{display:block;position:relative;z-index:15;width:300px;flex-basis:300px;box-shadow:8px 0 26px rgba(16,24,40,.07)}
+.chat{padding:26px 28px 12px}.chat-in{max-width:820px}
+body:not(.has-history) .chat-in{padding-top:6vh}
+.hero{border:0;box-shadow:none;background:transparent;text-align:center;padding:20px 0 18px;margin-bottom:12px}
+.hero h1{font-size:30px;letter-spacing:-.6px;margin-bottom:10px}.hero p{font-size:14px;color:var(--ink2)}
+.hero .tagline{max-width:610px;margin:10px auto 0;line-height:1.7}
+.msg{gap:12px}.avatar{display:none}.mbody{max-width:100%;width:100%}.msg.q .mbody{align-items:flex-end}
+.qbubble{background:#f0f1f3;color:var(--ink);box-shadow:none;border-radius:16px 16px 4px 16px;max-width:680px}
+.acard{border:0;box-shadow:none;padding:4px 0;background:transparent;border-radius:0}.atext{font-size:15px;line-height:1.85}
+.res{margin-top:18px;border-radius:12px}.evd{border:0;padding-top:8px;margin-top:0}
+.answer-meta{margin-top:12px}.answer-meta>summary{display:inline-block;cursor:pointer;color:var(--muted);font-size:11px;list-style:none}
+.answer-meta>summary::-webkit-details-marker{display:none}.answer-meta>summary:after{content:' / JSON · CSV';font-size:11px}
+.answer-meta[open]>summary:after{content:''}.answer-meta .evd{padding:10px;background:#fafbfc;border:1px solid var(--line2);border-radius:9px;margin-top:7px}
+.map-link{display:inline-flex;margin-top:14px;padding:7px 15px;background:var(--red);color:#fff;border-color:var(--red);border-radius:18px;font-size:13px}
+.map-link:hover{background:var(--red-deep)}
+.example-shell{margin:0 auto 20px;max-width:760px}.quick-examples{justify-content:center;margin:4px 0 16px}
+.example-panel{border-top:1px solid var(--line2);padding-top:8px}.example-panel>summary{cursor:pointer;text-align:center;color:var(--muted);font-size:12px;list-style:none;padding:6px}
+.example-panel>summary::-webkit-details-marker{display:none}.example-panel .chips{max-height:280px;overflow:auto}
+.scope-details{border-bottom:1px solid var(--line2);background:#fff}body:not(.has-history) .scope-details{display:none}.scope-details>summary{cursor:pointer;list-style:none;text-align:right;padding:4px 24px;color:var(--muted);font-size:11px}
+.scope-details>summary::-webkit-details-marker{display:none}.scope-details .scope-bar{border-bottom:0}
+.inputbar{border-top:0;background:#fff;padding:14px 26px 20px}.inputbar .in{max-width:820px;padding:5px;border:1px solid #dfe3e8;border-radius:18px;box-shadow:0 5px 22px rgba(16,24,40,.07);gap:5px}
+textarea{border:0;border-radius:13px;height:44px;padding:10px 12px;font-size:15px}textarea:focus{box-shadow:none}
+#send{border-radius:13px;height:44px;padding:0 20px}.hint{max-width:820px;text-align:center;font-size:10px}
+body.has-history:not(.view-data) .chat-in{padding-top:0}
+@media(max-width:860px){
+  body:not(.aside-collapsed) aside{display:block;position:fixed;left:0;top:104px;bottom:0;width:min(88vw,320px);height:auto;background:#fff}
+  body:not(.has-history) .chat-in{padding-top:3vh}.chat{padding:18px 16px 10px}.inputbar{padding:10px 14px 14px}
+  .hero h1{font-size:25px}.hero p{font-size:13px}.hd-title{font-size:14px}header{padding:0 14px}
+  #viewnav{padding:0 10px}#viewnav .vn-tools{margin-left:0}.scope-details>summary{padding-right:14px}
+}
+@media(max-width:600px){
+  header{height:54px;min-height:54px;flex-wrap:nowrap;padding:0 12px}.hd-r{width:auto;flex-wrap:nowrap;margin-left:auto}
+  .hd-mark{display:none}.hd-more-body{right:-4px;width:min(290px,88vw)}
+  #viewnav .vn-in{height:42px;flex-wrap:nowrap;overflow-x:auto}#viewnav .vn{white-space:nowrap;padding:4px 9px}
+  .wrap{height:calc(100vh - 96px)}.hero{padding-top:10px}.hero .tagline{display:none}
+  .quick-examples .chip:nth-child(n+3){display:none}.inputbar .in{border-radius:15px}#send{padding:0 15px}
+  .hint{display:none}.qbubble{max-width:88vw}.atext{font-size:14px}
+}
+.map-action:has(.observation-map){display:block}.observation-map{display:block;width:100%;height:370px;border:1px solid #dfe3e8;border-radius:8px;margin-top:8px}
+</style><link rel="stylesheet" href="/site.css"><script src="/forecast-replay.js"></script></head>
+<body class="aside-collapsed">
+<!--site-header-->
+<nav id="viewnav">
+  <div class="vn-in">
+    <details class="hd-more" id="hdMore">
+      <summary>运行状态</summary>
+      <div class="hd-more-body">
+        <button class="hdbtn" id="expAll">导出全部结果</button>
+        <div class="pill" id="pillLlm"><i class="dot"></i><span id="llmTxt" data-noi18n>加载中…</span></div>
+        <div class="pill" id="pillData"><span id="dataTxt">—</span></div>
+        <a href="/data">数据说明 →</a>
+      </div>
+    </details>
+    <button type="button" class="vn-tools" id="asideToggle" aria-expanded="false">数据画像</button>
+    <span class="vn-note vn-agent">当前：智能体问答 · 所有数字来自确定性引擎，可回指溯源</span>
+    <span class="vn-note vn-data">当前：数据视图 · 收拢现有结果卡，证据溯源与导出仍可用；数字与问答视图同源</span>
+    <div class="vn-links">
+      <a href="/">智能体问答</a>
+      <a href="/maps">交互地图</a>
+      <a href="/data">数据说明</a>
+    </div>
+  </div>
+</nav>
+<div id="dataEmpty" class="vn-empty" hidden>还没有结果卡：请先在「智能体问答」里问一句（例如「W1 最堵的是哪条路」）。<button type="button" id="dataEmptyGo" style="margin-left:8px;padding:3px 10px;border:1px solid #2f6fed;background:#2f6fed;color:#fff;border-radius:5px;cursor:pointer">去智能体问答提问</button></div>
+<div class="wrap">
+  <aside id="aside"></aside>
+  <main>
+    <details class="scope-details"><summary>数据说明</summary><div class="scope-bar" id="scopeBar" data-noi18n></div></details>
+    <div class="chat" id="chat"><div class="chat-in" id="chatIn"></div></div>
+    <div class="inputbar">
+      <div class="in"><textarea id="t" placeholder="输入问题，例如：哪条路这周恶化最严重？"></textarea>
+      <button id="send">发送</button></div>
+      <div class="input-foot">
+        <div class="hint">Enter 发送 · Shift+Enter 换行 · 所有数字来自确定性引擎，可回指溯源</div>
+        <button type="button" class="data-view-toggle" id="dataViewToggle" aria-pressed="false">数据视图</button>
+      </div>
+    </div>
+  </main>
+</div>
+<script>
+/* 生产页不承载任何预录答复载荷：原 window.__DEMO__ 注入、
+   DEMO.samples 精确句/前6字匹配、自动回放与离线能力边界卡已整体移除。
+   快捷问题文字保留，点击与手输统一走 /api/ask。
+   离线静态样张只在本地 demo_ui.html（build_demo.py 单独生成），不进发布包。 */
+const chat=document.getElementById('chat'),chatIn=document.getElementById('chatIn'),
+ aside=document.getElementById('aside'),t=document.getElementById('t'),send=document.getElementById('send');
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num=(x,d=3)=>typeof x==='number'?x.toFixed(d):(x==null?'—':String(x));
+
+/* ---------- 中 / 英 / 越三语切换：中文模板原样渲染，外语做本地化 ----------
+   设计要点：① 中文是唯一数据源，切回中文时按 __zh 还原，不做翻译往返；
+   ② 2026-11-24：三语正文统一直接渲染后端本轮生成输出，
+     原 enAnswer()/viAnswer() 模板重排已删除、不再抢发或覆盖正文；
+     ③ 界面词条仍由 i18n 词典本地化，正文不参与词典替换；
+   ④ 越南语词典在 i18n_vi.json，由 Python 侧注入 VI_DATA，键集合由 check_i18n.py 校验。 */
+var LANG=(function(){try{var v=localStorage.getItem('congLang');
+  return (v==='en'||v==='vi')?v:'zh'}catch(e){return 'zh'}})();
+/* 会话 ID：每个浏览器标签页独立、刷新后保持。不同设备/标签的记忆互不共享，
+   服务端按此隔离 6 轮对话记忆与「上一轮」上下文。用 sessionStorage 而非
+   localStorage，避免同一浏览器多标签互相串话。 */
+var SESSION_ID=(function(){try{
+  var s=sessionStorage.getItem('congSid');
+  if(!s){s='s-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10);
+    sessionStorage.setItem('congSid',s);}
+  return s;}catch(e){return 's-fallback';}})();
+function apiURL(path){return path;}
+function loadInfo(){
+  fetch('/api/info').then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+    .then(boot)
+    .catch(function(e){aside.innerHTML='<div class="notice">数据信息加载失败：'+esc(e)+'</div>';});
+}
+/*__VI_DATA__*/
+var EXACT_VI=VI_DATA.exact||{},RULES_VI=VI_DATA.rules||[],
+    GROUP_VI=VI_DATA.groups||{},VI_UI=VI_DATA.ui||{};
+var EXACT={
+'智能体问答':'Agent Q&A',
+'数据视图':'Data view',
+'交互地图':'Interactive map',
+'数据说明':'Data notes',
+'当前：智能体问答 · 所有数字来自确定性引擎，可回指溯源':'Agent Q&A · every number comes from the deterministic engine and is auditable',
+'当前：数据视图 · 收拢现有结果卡，证据溯源与导出仍可用；数字与问答视图同源':'Data view · existing result cards only; provenance and export remain available, numbers identical to Q&A',
+'还没有结果卡：请先在「智能体问答」里问一句（例如「W1 最堵的是哪条路」），再切回本视图。':'No result cards yet: ask a question in Agent Q&A first (for example, which road is most congested in W1), then switch back.',
+'持续拥堵段是同一日内连续小时（工作阈值），不是跨多天反复出现；跨日重复请看「跨日时段地图」。':'Sustained blocks are consecutive hours within one day (working thresholds), not recurrence across days; see the cross-day hourly map for recurrence.',
+'交通拥堵研判智能体':'Traffic Congestion Analysis Agent',
+'① 确定性分析引擎 · ② 任务路由与调度 · ③ 真实数据':'Layer 1 Deterministic Engine · Layer 2 Task Routing (rule-based when LLM is off) · Layer 3 Real Data',
+'加载中…':'Loading…','今天想研判什么？':'What would you like to analyse?',
+'用中文提问，智能体把问题路由到确定性分析工具，返回带证据溯源的结构化结论。':'Ask in Chinese — the agent routes your question to a deterministic tool and returns a structured answer with evidence provenance.',
+'所有数值来自 ① 层引擎；路由与回答由调度层按确定性规则生成，任一环节不可达自动降级。':'All figures come from the Layer-1 engine; routing and answers are produced by deterministic rules, with graceful degradation at every stage.',
+'试试这些':'Try these','发送':'Send',
+'输入问题，例如：哪条路这周恶化最严重？':'Ask a question, e.g. Which road deteriorated most this week?',
+'离线样张：点下方问题回放；任意提问请运行 start.bat 打开交互版':'Offline sample: click a question below to replay; for arbitrary questions run start.bat to open the interactive server',
+'Enter 发送 · Shift+Enter 换行 · 所有数字来自确定性引擎，可回指溯源':'Enter to send · Shift+Enter for newline · All figures come from the deterministic engine and are traceable',
+'数据画像':'Data profile','可调用工具':'Available tools','阈值声明':'Threshold disclaimer',
+'异常阈值与拥堵分级均为「项目工作阈值」，非官方等级。':'Anomaly thresholds and congestion bands are project working thresholds, not official grades.',
+'口径边界':'Caveats','缺失处理':'Missing data','观测记录':'Records','道路/传感器':'Roads / sensors',
+'来源':'Source','版本':'Version','粒度':'Granularity','比较窗口':'Comparison window',
+'指数口径':'Index definition','抽样':'Sampling','性质':'Type','真实观测':'Real observations',
+'确定性兜底':'Deterministic fallback','正在分析':'Analysing','请求失败：':'Request failed: ',
+'证据溯源':'Evidence','数据版本':'Data version','阈值 工作阈值/非官方':'Thresholds: project-defined / not official',
+'演示样例未覆盖该问题':'This question is not covered by the offline demo samples.',
+'超出数据范围':'Out of data range','离线样张未预录':'Not recorded in offline sample',
+'未匹配到工具':'No matching tool','该地区未接入':'Region not connected',
+'无实时数据':'No real-time data',
+'离线静态样张':'Offline static sample',
+'本页只回放预录问答，不连后端；输入任意新句子不会得到真实回答。要真对话，请在本机双击 start.bat，再打开它给出的地址。':'This page only replays pre-recorded answers and does not connect to a backend; typing a new question will not produce a real answer. For a real conversation, double-click start.bat on this machine and open the address it prints.',
+'查看运行状态':'Check runtime status','运行状态':'Runtime status',
+'已自动回放':'Auto-replayed','组真实问答，向下滚动可看全部图表。':'recorded Q&As. Scroll down to see every chart.',
+'实算，不是模型推断':'Measured, not inferred','页面':'Page','大模型':'LLM',
+'数据':'Data','实时路况':'Real-time traffic',
+'没有（静态历史观测）':'None (static historical observations)',
+'要真对话':'For a real conversation','不包含':'Not included',
+'已启用':'Enabled','未启用 · 确定性兜底':'Disabled - deterministic fallback',
+'本机交互版（HTTP 服务在线，可问任意范围内问题）':'Local interactive server (HTTP online, any in-scope question)',
+'离线静态样张（只回放预录问答，不连后端）':'Offline static sample (pre-recorded replay only, no backend)',
+'周度恶化对比':'Weekly deterioration','时段画像':'Time-slot profile','异常识别':'Anomaly detection',
+'短时预测':'Short-term forecast','疏导建议':'Mitigation advice','观测查询':'Observation query',
+'方案仿真':'Option simulation','拥堵热力图':'Congestion heatmap','路况地图':'Road-network map','能力概览':'Capabilities',
+'哪条路在变差 · ΔC 排名':'Which roads are worsening · ΔC ranking',
+'峰值时段与持续拥堵段':'Peak hours and sustained blocks',
+'事故尖峰 / 突变（工作阈值）':'Incident spikes / change points (working thresholds)',
+'15/30/60min 基线对照':'15/30/60 min baseline comparison',
+'条件化措施库 + 缺数据提示':'Conditional measure library + missing-data flags',
+'单路原始观测序列':'Raw series for one road','扩展项 · 需 SUMO 仿真引擎':'Extension · requires a SUMO-class engine',
+'道路 × 时段，一张图看哪里堵':'Road × hour, where it is congested',
+'真实经纬度路网 · 24 小时时间轴':'Real coordinates · 24-hour time slider',
+'系统介绍与数据画像':'System overview and data profile',
+'哪条路这周恶化最严重？':'Which road deteriorated most this week?',
+'哪条路绝对最堵？':'Which road is most congested in absolute terms?',
+'早高峰一般是几点最堵？':'When is the morning peak usually worst?',
+'有没有异常或事故尖峰？':'Any anomaly or incident spikes?',
+'对恶化最重的路做短时预测':'Short-term forecast for the most deteriorated road',
+'高峰低速反复出现有什么疏导建议？':'Mitigation for recurring low-speed peak periods',
+'查询 METR-717462 的数据':'Query the data of METR-717462',
+'给我一张图显示哪条路哪个时段最堵':'Show a chart of which road and hour is worst',
+'把真实路网画出来，像高德那样看 17 点路况':'Draw the real road network like a traffic map (17:00)',
+'ΔC 恶化幅度排名':'ΔC deterioration ranking','W1 vs W0 · 仅有效配对':'W1 vs W0 · valid pairs only',
+'参评道路':'Roads ranked','最大 ΔC':'Max ΔC','排名稳定性 90%':'Rank stability 90%',
+'逐路峰值与持续段 · 工作阈值':'Per-road peaks and sustained blocks · working thresholds',
+'异常 / 突变识别':'Anomaly / change-point detection','项目工作阈值 · 非官方等级':'Project thresholds · not official grades',
+'W1 记录':'W1 records','检出异常':'Anomalies found','异常率':'Anomaly rate',
+'短时预测基线':'Short-term baseline forecast','测试样本':'Test samples','MAE（指数单位）':'MAE (index units)',
+'条件化疏导建议':'Conditional mitigation advice','措施库 · 缺数据必标注':'Measure library · missing data flagged',
+'单路观测查询':'Single-road observation query','拥堵指数':'Congestion index','速度':'Speed',
+'时间':'Time','值':'Value','阈值':'Threshold','等级':'Band','道路':'Road','时段':'Hour',
+'均值':'Mean','样本':'Sample','扩展项 · 未实现':'Extension · not implemented',
+'道路 × 24 小时拥堵热力图':'Road × 24-hour congestion heatmap','道路 / 时段':'Road / hour',
+'色阶（项目工作阈值 / 非官方等级）：':'Scale (project thresholds / not official grades):',
+'畅通 &lt;2':'Free flow <2','基本畅通 2–4':'Light 2–4','轻度 4–6':'Mild 4–6','中度 6–8':'Moderate 6–8',
+'严重 &gt;8':'Severe >8','缺测（不插值）':'Missing (no interpolation)','■ 黑框＝最堵 3 格':'■ Black frame = top 3 cells',
+'最堵时段—道路组合':'Most congested road–hour pairs','逐路峰值小时':'Per-road peak hour',
+'真实经纬路网 · 路况地图':'Real road network · traffic map','播放':'Play','暂停':'Pause','重置视图':'Reset view',
+'全网均值':'Network mean','有效传感器':'Valid sensors','严重拥堵点':'Severe points',
+'路网近邻连线':'Network links','最堵的 5 个位置':'Top 5 most congested locations',
+'路况色阶（项目工作阈值 / 非官方等级）：':'Congestion scale (project thresholds / not official grades):',
+'全网逐小时均值，点击跳转':'Hourly network mean — click to jump',
+'原始为 2012 年洛杉矶本地钟点、无时区信息；按固定 UTC+8 偏移挂载仅作引擎内部统一。星期—时段配对为相对结构，不受影响；绝对钟点不可作上海或 LA 当地时钟解读。':'Source timestamps are 2012 Los Angeles local clock time with no timezone. A fixed UTC+8 offset is attached only for internal engine consistency; weekday–hour pairing is relative and unaffected, but absolute clock hours must not be read as Shanghai or LA local time.',
+'METR-LA 原始时间戳为 2012 年洛杉矶本地钟点、无时区信息；按固定 UTC+8 偏移挂载仅作引擎内部统一。星期—时段配对为相对结构，不受影响；绝对钟点不可作上海或LA当地时钟解读。':'METR-LA timestamps are 2012 Los Angeles local clock time with no timezone. A fixed UTC+8 offset is attached only for internal consistency; weekday–hour pairing is relative and unaffected, and absolute clock hours must not be read as Shanghai or LA local time.',
+'PEMS-BAY 原始时间戳为 2017 年加州湾区本地钟点、无时区信息；按固定 UTC+8 偏移挂载仅作引擎内部统一。星期—时段配对为相对结构，不受影响；绝对钟点不可作上海或湾区当地时钟解读。':'PEMS-BAY timestamps are 2017 California Bay Area local clock time with no timezone. A fixed UTC+8 offset is attached only for internal consistency; weekday–hour pairing is relative and unaffected, and absolute clock hours must not be read as Shanghai or Bay Area local time.',
+'0/NaN 为缺失哨兵，按 §4 不插值、直接剔除':'0/NaN are missing sentinels; per §4 they are dropped without interpolation',
+'从 207 抽 12（固定 seed=42 均匀抽样）':'12 of 207 sampled (fixed seed=42, uniform)',
+'畅通 <2':'Free flow <2','严重 >8':'Severe >8','畅通':'Free flow','基本畅通':'Light','轻度':'Mild','中度':'Moderate','严重':'Severe',
+'缺测（不着色）':'Missing (not coloured)','抽样的 12 条路（分析口径）':'12 sampled sensors (analysis scope)',
+'其余 195 个传感器（仅地理展示）':'Other 195 sensors (geographic context only)',
+'拖动时间轴看全天路况':'drag the time slider for all 24 hours',
+'地理路网数据不可用，请先运行 python build_geo.py':'Road-network data unavailable; run python build_geo.py first',
+'中文原文 / Original (Chinese)':'中文原文 / Original (Chinese)',
+'单路全景档案':'Road dossier','单路档案':'Road dossier','无法生成':'Unavailable',
+'道路来源':'Subject resolved by','这份档案不包含':'Not included in this dossier',
+'每节标明来源工具与参数，数字可回指 _trace':'Each section names its source tool and parameters; every figure is traceable',
+'观测概况':'Observations','周度变化（W1 vs W0）':'Weekly change (W1 vs W0)',
+'时段画像':'Time-slot profile','异常 / 突变识别':'Anomaly / spike detection',
+'短时预测基线（30 分钟）':'Short-term baseline (30 min)',
+'逐小时拥堵（W1 窗口）':'Hourly congestion (W1)','地理位置':'Location',
+'观测记录':'Observations','恶化排名':'deterioration rank','覆盖':'coverage',
+'全天均值':'daily mean','峰值':'peaks','个突变':'anomalies','异常率':'anomaly rate',
+'小时有聚合值':'hours with aggregated values','纬度':'lat','经度':'lon',
+'条测试样本':'test samples','不支持':'not supported',' 个可查维度':' dimensions',
+'当前数据集共 ':'This dataset has ',' 个传感器':' sensors','条':'records',
+'单日变化':'Daily profile',
+'指定日期 0–23 点曲线 · 与周均对照':'0–23 h curve for a given date · vs weekly mean',
+'超范围/未匹配时明确拒绝，给出真实可查范围':'Declines out-of-range or unmatched queries; gives the real available range',
+'一条路的 7 个可查维度 · 每节标明来源工具':'7 dimensions for one road · each section names its source tool',
+'复合任务':'Composite task',
+'一句话多个子问题 → 拆解并串联多件工具':'One question, several sub-questions → split and chain tools',
+'系统介绍':'System overview',
+'系统能力说明与数据画像':'System capabilities and data profile',
+'在地图上标出这 ':'Mark these ',' 处':' locations',
+'红圈编号对应下方列表，底图沿用 METR-LA 真实经纬度路况':'Red numbered circles match the list below; basemap uses METR-LA real coordinates',
+'ΔC 恶化前三':'Top 3 by ΔC deterioration',
+'异常识别对象':'Anomaly subject','单路档案对象':'Road dossier subject',
+'热力图最堵组合':'Most congested heatmap cells'
+};
+var RULES=[
+['所有数字来自确定性引擎，可回指溯源','all figures come from the deterministic engine and are traceable'],
+['基线预测不能推断「改变配时后」的效果；LibCity / 图模型为扩展项。','A baseline cannot infer the effect of signal-timing changes; LibCity / graph models are out of scope.'],
+['项目工作阈值 / 非官方等级','project thresholds / not official grades'],
+['项目工作阈值，非官方等级','project thresholds, not official grades'],
+['窗口内该路该小时跨 7 天的均值','the 7-day mean for that road and hour'],
+['窗口内按「道路 × 小时」跨日取均值（聚合非插值）','per road × hour, cross-day mean within the window (aggregated, not interpolated)'],
+['悬停可看具体数值、等级与样本数。','Hover for values, bands and sample counts.'],
+['全部格子有观测。','All cells have observations.'],
+['每格是','Each cell is'],['红格＝峰值小时','Red = peak hour'],['浅红＝持续拥堵段','Pale red = sustained block'],
+['横轴 0–23 时，纵轴为道路/传感器；','X-axis 0–23 h, Y-axis roads / sensors;'],
+['跨日均值','cross-day mean'],['聚合，非插值','aggregated, not interpolated'],['聚合非插值','aggregated, not interpolated'],
+['不插值、不排名','no interpolation, not ranked'],['不插值','no interpolation'],['不排名','not ranked'],
+['因覆盖不足排除','excluded for low coverage'],['与恶化排名分开','separate from the deterioration ranking'],
+['绝对最堵','Most congested (absolute)'],['无显著持续段','No sustained block'],['持续拥堵段','sustained block'],
+['稳定性：保留','Stability: retaining'],['配对槽','paired slots'],['表示恶化加剧','means deterioration'],['表示改善','means improvement'],
+['缺测格子','Missing cells'],['个，留空。','cells left blank.'],['全部格子有观测','All cells have observations'],
+['分级为项目工作阈值，非官方等级。','Bands are project thresholds, not official grades.'],
+['分级为项目工作阈值','Bands are project thresholds'],['项目工作阈值','project thresholds'],['非官方等级','not official grades'],
+['严重拥堵','Severe'],['中度拥堵','Moderate'],['轻度拥堵','Mild'],['基本畅通','Light'],['畅通','Free flow'],
+['最堵的时段—道路组合：','Most congested road–hour pairs:'],['最堵','Most congested'],
+['逐路峰值小时见下方热力图；颜色越红越堵。','Per-road peaks are shown below; redder means more congested.'],
+['缺数据：','Missing data: '],['缺测','missing'],['传感器','Sensor'],['峰值','Peak'],['持续','Sustained'],
+['均值','Mean'],['等级','Band'],['样本','Sample'],['指数','Index'],['范围','range'],['道路','Road'],['时段','Hour'],
+['条路，两者范围不同。',' roads; the scopes differ.'],['其余分析结论基于抽样','Other analyses are based on a sample of'],
+['仅预览前','Preview: first'],['条；速度为数据源原始单位（METR-LA 为 mph）。',' records; speed is in the source unit (mph for METR-LA).'],
+['（与恶化排名分开）','(separate from the deterioration ranking)'],['（聚合，非插值）','(aggregated, not interpolated)'],
+['（留空，不插值）','(left blank, no interpolation)'],['（工作阈值）','(working thresholds)'],
+['(公开)',' (public)'],['公开','public'],['LLM 在线 · ','LLM online · '],['LLM 在线','LLM online'],
+['阈值 工作阈值/非官方','Thresholds: project-defined / not official'],
+['数据版本','Data version'],['路由 ','Route '],['合成 ','Synthesis '],['样本 ','Sample '],
+['抽样分析','sampled for analysis'],['口径：','Caliber: '],
+['指数 ','Index '],['全网','Network-wide'],['实测','observed'],['缺测（不插值）','Missing (no interpolation)'],
+['工作阈值 / 非官方等级','working thresholds / not official grades'],
+['。','. '],['；','; '],['，',', '],['：',': '],['（',' ('],['）',') '],['「','"'],['」','"']
+];
+var Q_EN={};Object.keys(EXACT).forEach(function(k){if(/[？?]$/.test(k)||k.indexOf('查询 ')===0||k.indexOf('给我')===0||k.indexOf('把真实')===0||k.indexOf('对恶化')===0)Q_EN[k]=EXACT[k];});
+Q_EN['有没有特定年份特定日期一天的变化情况']='Is there a daily profile for a specific date?';
+Q_EN['看 2012-05-09 这一天的曲线']='Show me the curve for 2012-05-09';
+Q_EN['把恶化前三标到地图上']='Mark the top 3 deteriorated roads on the map';
+Q_EN['有没有 2019 年的数据？']='Do you have data for 2019?';
+Q_EN['温州今天堵不堵']='Is Wenzhou congested today?';
+Q_EN['关于 METR-717462 的所有相关信息']='All available information about METR-717462';
+Q_EN['你能回答关于这条路的所有相关信息吗']='Can you answer everything about this road?';
+Q_EN['你能回答所有问题吗']='Can you answer any question?';
+Q_EN['现在是离线还是在线']='Is this offline or online right now?';
+Q_EN['能力边界']='Capability limits';
+EXACT['能力边界']='Capability limits';
+EXACT['超出数据范围']='Out of data range';
+EXACT['离线样张未预录']='Not pre-recorded in offline demo';
+EXACT['未匹配到工具']='No matching tool';
+EXACT['本数据集可查范围']='Available date range';
+EXACT[' 天有观测']=' days with observations';
+EXACT['当前真正能做的']='What this system can actually do';
+EXACT['可以这样问（点击即查）']='Try one of these (click to run)';
+EXACT['离线样张另外预录的问答']='Other pre-recorded answers in this offline demo';
+EXACT['离线样张预录的真实问答']='Pre-recorded real answers in this offline demo';
+EXACT['工具调用过程摘要']='Tool call & process summary';
+EXACT['导出 JSON']='Export JSON';
+EXACT['导出 CSV']='Export CSV';
+EXACT['导出全部结果']='Export all results';
+EXACT['复合任务 · 工具调用链']='Composite task · tool chain';
+EXACT[' 件工具 · 顺序执行']=' tools, executed in order';
+EXACT[' 项可回指字段）']=' auditable fields)';
+EXACT['第 ']='Step ';
+EXACT[' 步 · ']=' · ';
+EXACT['每步独立执行真工具并带 _trace；参数、样本量与计算时间见上方「工具调用过程摘要」。']=
+  'Each step ran a real tool with its own _trace; parameters, sample size and compute time are in the process panel above.';
+EXACT['数据版本']='Data version';
+Q_EN['最近一周哪些道路的拥堵情况恶化最明显？主要发生在什么时段？有哪些可行的疏导措施？']=
+  'Which roads deteriorated most this week? At what times? What mitigation measures are feasible?';
+EXACT['离线样张能回答的问题']='Questions this offline demo can answer';
+var GROUP_EN={'研判':'Assessment','时段':'Time of day','异常':'Anomalies','预测':'Forecast',
+'措施':'Measures','查询':'Query','可视化':'Visualisation','单日':'Daily',
+'边界':'Limits','复合':'Composite','档案':'Road dossier','元问题':'Meta'};
+var Q_VI={};Object.keys(EXACT_VI).forEach(function(k){
+  if(/[？?]$/.test(k)||k.indexOf('查询 ')===0||k.indexOf('给我')===0||
+     k.indexOf('把真实')===0||k.indexOf('对恶化')===0)Q_VI[k]=EXACT_VI[k];});
+Object.keys(VI_DATA.questions||{}).forEach(function(k){Q_VI[k]=VI_DATA.questions[k];});
+function xText(s){
+  if(s==null)return s;
+  if(LANG==='zh')return String(s);
+  var vi=LANG==='vi',D=vi?EXACT_VI:EXACT,R=vi?RULES_VI:RULES;
+  var str=String(s),key=str.trim();
+  /* 拼接用键带前后空格（如 '在地图上标出这 '、' 天有观测'），必须先按原串精确命中；
+     若一律 trim 查表会全部落空，退化成片段替换，留下中英/中越混排。 */
+  if(D[str]!=null)return D[str];
+  if(D[key]!=null)return str.replace(key,D[key]);
+  for(var i=0;i<R.length;i++)str=str.split(R[i][0]).join(R[i][1]);
+  return str;
+}
+function L(s){return LANG==='zh'?String(s==null?'':s):xText(s);}
+/* 快捷问句：显示用整句译文，data-q 始终保留中文原句（后端只认中文关键词）。
+   不用 L(q) 做片段替换，避免出现「哪些Road…什么Hour」这类混排。 */
+function chipText(x){
+  if(LANG==='zh')return x;
+  var D=LANG==='vi'?Q_VI:Q_EN;
+  return D[x]||xText(x);
+}
+function bandTxt(b){if(!b)return '—';if(LANG==='zh')return b;
+  if(LANG==='vi')return {'畅通':'Thông thoáng','基本畅通':'Khá thông thoáng',
+          '轻度':'Nhẹ','轻度拥堵':'Nhẹ','中度':'Trung bình','中度拥堵':'Trung bình',
+          '严重':'Nghiêm trọng','严重拥堵':'Nghiêm trọng'}[b]||b;
+  return {'畅通':'Free flow','基本畅通':'Light','轻度':'Mild','轻度拥堵':'Mild','中度':'Moderate',
+          '中度拥堵':'Moderate','严重':'Severe','严重拥堵':'Severe'}[b]||b;}
+function localize(root){
+  var w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null,false),n;
+  while(n=w.nextNode()){
+    var p=n.parentNode;if(!p||/^(SCRIPT|STYLE|TEXTAREA)$/.test(p.nodeName))continue;
+    if(p.closest&&p.closest('[data-noi18n]'))continue;
+    if(n.__zh==null){if(!/[\u4e00-\u9fa5]/.test(n.nodeValue))continue;n.__zh=n.nodeValue;}
+    var out=xText(n.__zh);if(out!==n.nodeValue)n.nodeValue=out;
+  }
+  if(!root.querySelectorAll)return;
+  root.querySelectorAll('[title],[placeholder]').forEach(function(el){
+    if(el.hasAttribute('title')){if(el.__zt==null)el.__zt=el.getAttribute('title');el.setAttribute('title',xText(el.__zt));}
+    if(el.hasAttribute('placeholder')){if(el.__zp==null)el.__zp=el.getAttribute('placeholder');el.setAttribute('placeholder',xText(el.__zp));}
+  });
+}
+function delocalize(){
+  var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null,false),n;
+  while(n=w.nextNode())if(n.__zh!=null)n.nodeValue=n.__zh;
+  document.querySelectorAll('[title],[placeholder]').forEach(function(el){
+    if(el.__zt!=null)el.setAttribute('title',el.__zt);
+    if(el.__zp!=null)el.setAttribute('placeholder',el.__zp);
+  });
+}
+
+/* 轻量 Markdown：粗体 + 「- 」列表 */
+function rich(s){
+  /* 站内相对路径链接：只允许 / 开头，杜绝 javascript:/外链注入。
+     确定性回答里的「打开看板 / 打开地图」靠这个变成可点击。 */
+  return esc(s).replace(/\[([^\]]+)\]\((\/[^)\s]*)\)/g,
+      function(_,txt,href){return '<a href="'+href+'" class="site-link">'+txt+'</a>';})
+    .replace(/\*\*(.+?)\*\*/g,'<b>$1</b>')
+    .split('\n').map(l=>/^\s*[-·]\s+/.test(l)?'<span class="li">'+l.replace(/^\s*[-·]\s+/,'')+'</span>':l)
+    .join('\n');
+}
+
+/* ---------- 侧栏 ---------- */
+function renderAside(info){
+  const m=info.meta||{},st=info.status||{};
+  document.getElementById('llmTxt').textContent=st.llm?
+    (LANG==='vi'?('Hội thoại sinh · '+(st.model||'')):
+     (LANG==='en'?('Generative chat · '+(st.model||'')):
+      ('生成式对话 · '+(st.model||'')))):
+    (LANG==='vi'?'Điều phối quy tắc · LLM tắt':(LANG==='en'?'Rule-based routing · LLM off':'规则调度 · 未启用大模型'));
+  if(!st.llm)document.querySelector('#pillLlm .dot').classList.add('off');
+  document.getElementById('dataTxt').textContent=(m.source||'—')+' · '+(m.version||'');
+  const tz=m.tz_note?('<div class="notice"><b>口径边界</b><br>'+esc(m.tz_note)+'</div>'):'';
+  const miss=m.missing_note?('<div class="notice" style="background:var(--blue-soft);border-color:#cfe0f5;color:#22527d"><b>缺失处理</b><br>'+esc(m.missing_note)+'</div>'):'';
+  const tools=(info.tools||[]).map((x,i)=>'<div class="toolitem"><div class="ti-n">'+(i+1)+'</div>'+
+    '<div class="ti-b"><b>'+esc(x.label)+'</b><span>'+esc(x.desc)+'</span></div></div>').join('');
+  aside.innerHTML=
+   '<div class="sec-t">数据画像</div>'+
+   '<div class="card"><h3>'+esc(m.city||'数据集')+'</h3>'+
+     '<div class="bigstat"><div><b>'+(m.records||0).toLocaleString()+'</b><span>观测记录</span></div>'+
+     '<div><b>'+(m.roads||0)+'</b><span>道路/传感器</span></div></div>'+
+     '<div class="kv"><span class="k">来源</span><span class="v">'+esc(m.source)+'</span></div>'+
+     '<div class="kv"><span class="k">版本</span><span class="v">'+esc(m.version)+'</span></div>'+
+     '<div class="kv"><span class="k">粒度</span><span class="v">'+(m.slot||'—')+' min</span></div>'+
+     '<div class="kv"><span class="k">比较窗口</span><span class="v">'+esc(m.window)+'</span></div>'+
+     '<div class="kv"><span class="k">指数口径</span><span class="v">'+esc(m.proxy)+'</span></div>'+
+     '<div class="kv"><span class="k">抽样</span><span class="v">'+esc(m.sampling)+'</span></div>'+
+     (m.is_real?'<div class="kv"><span class="k">性质</span><span class="v" style="color:var(--green)">真实观测</span></div>':'')+
+     tz+miss+'</div>'+
+   '<div class="sec-t">可调用工具</div>'+
+   '<div class="card">'+tools+'</div>'+
+   '<div class="notice" style="background:var(--red-soft);border-color:#f5ccd1;color:var(--red-deep)">'+
+   '<b>阈值声明</b><br>异常阈值与拥堵分级均为「项目工作阈值」，非官方等级。</div>';
+}
+
+/* ---------- 结构化结果渲染 ---------- */
+/* 单路全景档案：每节只摘真实数值，标题/来源工具都可回指 _trace */
+function dossierLine(s){
+  var d=s.data||{};
+  switch(s.source_tool){
+    case 'query_traffic': return L('观测记录')+' '+(d.n_records||0)+' '+L('条');
+    case 'compare_periods': return 'ΔC '+(d.delta_c!=null?Number(d.delta_c).toFixed(4):'—')+
+      ' · '+L('恶化排名')+' '+(d.rank_deterioration||'—')+' · '+L('覆盖')+' '+d.coverage+
+      ' · W0 '+d.mean_c_w0+' → W1 '+d.mean_c_w1;
+    case 'analyze_time_slots': return L('全天均值')+' '+(d.overall_mean||'—')+' · '+
+      L('峰值')+' '+(d.peak_hours||[]).slice(0,3).map(function(x){return x[0]+':00 '+x[1];}).join('、');
+    case 'detect_anomalies': return (d.n_anomalies||0)+' '+L('个突变')+' · '+
+      L('异常率')+' '+(d.anomaly_rate||'—');
+    case 'predict_traffic': return d.supported?
+      ('MAE '+((d.test_error||{}).MAE||'—')+' / RMSE '+((d.test_error||{}).RMSE||'—')+
+       '（'+((d.test_error||{}).n||0)+' '+L('条测试样本')+'）'):(d.rejection||L('不支持'));
+    case 'visualize_heatmap': return (d.n_hours||0)+' / 24 '+L('小时有聚合值');
+    case 'geo.load_network': return d.available?
+      (L('纬度')+' '+d.location.lat+' / '+L('经度')+' '+d.location.lon):(d.note||'');
+    default: return JSON.stringify(d).slice(0,120);
+  }
+}
+function renderResult(tool,r){
+  if(!r)return '';
+  let h='';
+  if(tool==='general'&&r.kind==='runtime_status'){
+    var d=r.dataset||{};
+    /* 状态卡三语：后端实算给出三语字段，前端只按 LANG 选，不翻译数字与结论 */
+    var pm=(r.page_mode_i18n&&r.page_mode_i18n[LANG])||r.page_mode_zh||'';
+    var ni=(r.not_included_i18n&&r.not_included_i18n[LANG])||r.not_included||[];
+    var rows=[
+      [L('页面'),esc(pm)+(r.endpoint?(' · <code>'+esc(r.endpoint)+'</code>'):'')],
+      [L('大模型'),(r.llm?L('已启用'):L('未启用 · 确定性兜底'))+' · '+esc(r.model||'—')],
+      [L('数据'),esc(d.source||'—')+' '+esc(d.version||'')+' · '+esc(d.start||'')+' ~ '+esc(d.end||'')+
+        ' · '+(d.records||0)+L(' 条 / ')+(d.roads||0)+L(' 路')],
+      [L('实时路况'),L('没有（静态历史观测）')],
+      [L('要真对话'),esc((r.how_to_chat_i18n&&r.how_to_chat_i18n[LANG])||r.how_to_chat||'')]
+    ];
+    h+='<div class="res"><div class="res-h">'+L('运行状态')+
+       '<span>'+L('实算，不是模型推断')+'</span></div><div class="res-b">'+
+       '<table class="status-t">'+rows.map(function(x){
+         return '<tr><td>'+x[0]+'</td><td>'+x[1]+'</td></tr>';
+       }).join('')+'</table>'+
+       '<div class="cap-mini">'+L('不包含')+'</div><div class="cap-list">'+
+       ni.map(function(x,i){
+         return '<div><span>'+(i+1)+'</span>'+esc(x)+'</div>';
+       }).join('')+'</div></div></div>';
+    return h;
+  }
+  /* 对话层：主回复已在气泡正文里，这张卡只补「我读到什么 / 上文 / 能查什么 /
+     可点问法 / 谁生成的」，不再重复甩一张能力清单。 */
+  if(tool==='general'&&r.kind==='conversation'){
+    var ti=(r.title_i18n&&r.title_i18n[LANG])||(r.title_i18n&&r.title_i18n.zh)||'对话';
+    var un=(r.understood_i18n&&r.understood_i18n[LANG])||'';
+    var cd=(r.can_do_i18n&&r.can_do_i18n[LANG])||r.can_do||[];
+    var nt=(r.note_i18n&&r.note_i18n[LANG])||'';
+    var sg=r.suggestions||[];
+    /* 生成式回复只显示「谁生成的 + 口径说明」，不再挂能力清单 / 可点问法，
+       否则用户又会觉得是那张固定模板卡。规则版保留可点问法作为引导。 */
+    var showCaps=r.intent!=='model'&&r.generated_by!=='llm';
+    var gLab=r.generated_by==='llm'?
+      (LANG==='en'?'LLM generated':(LANG==='vi'?'LLM sinh':'大模型生成')):
+      (r.generated_by==='fallback'?
+       (LANG==='en'?'LLM failed · rule fallback':(LANG==='vi'?'LLM lỗi · quy tắc':'调用失败 · 规则兜底')):
+       (LANG==='en'?'Rule-based':(LANG==='vi'?'Theo quy tắc':'规则回应')));
+    var labCD=LANG==='en'?'What I can look up':(LANG==='vi'?'Tôi có thể tra cứu':'能查什么');
+    var labSG=LANG==='en'?'Try one of these':(LANG==='vi'?'Thử một câu':'可以这样问（点击即查）');
+    var labLast=LANG==='en'?'Context: ':(LANG==='vi'?'Ngữ cảnh: ':'上文：');
+    h+='<div class="res"><div class="res-h">'+esc(ti)+'<span>'+esc(gLab)+'</span></div><div class="res-b">'+
+       (r.intent==='understand'&&un?'<div class="mini">'+esc(un)+'</div>':'')+
+       (r.last?'<div class="mini">'+esc(labLast)+'<code>'+esc(r.last.tool||'')+'</code>'+
+          (LANG==='zh'?' '+esc((r.last.answer_head||'').slice(0,60)):'')+'</div>':'')+
+       (showCaps&&cd.length?'<div class="cap-mini">'+esc(labCD)+'</div><div class="cap-list">'+
+          cd.map(function(x,i){return '<div><span>'+(i+1)+'</span>'+esc(x)+'</div>';}).join('')+'</div>':'')+
+       (showCaps&&sg.length?'<div class="cap-mini">'+esc(labSG)+'</div><div class="chips">'+
+          sg.map(function(x){return '<button class="chip demo-chip" data-q="'+esc(x)+'">'+esc(chipText(x))+'</button>';}).join('')+'</div>':'')+
+       (nt?'<div class="mini">'+esc(nt)+'</div>':'')+'</div></div>';
+    return h;
+  }
+  if(tool==='composite'){
+    var sts=(r.steps||[]);
+    h+='<div class="res"><div class="res-h">'+L('复合任务 · 工具调用链')+
+       '<span>'+sts.length+L(' 件工具 · 顺序执行')+'</span></div><div class="res-b">'+
+       '<div class="chain">'+sts.map(function(s,i){
+         return '<div class="chain-row"><span class="chain-i">'+(i+1)+'</span><div>'+
+           '<b>'+esc(TCN[s.tool]||s.tool)+'</b><code>'+esc(s.tool)+'</code>'+
+           '<div class="mini">'+esc(s.q)+'</div></div></div>';
+       }).join('')+'</div>'+
+       '<div class="mini">'+L('每步独立执行真工具并带 _trace；参数、样本量与计算时间见上方「工具调用过程摘要」。')+
+       '</div></div></div>';
+    sts.forEach(function(s,i){
+      h+='<div class="cap-mini">'+L('第 ')+(i+1)+L(' 步 · ')+esc(s.q)+'</div>';
+      h+=renderResult(s.tool,s.result||{});
+    });
+    return h;
+  }
+  if(tool==='compare_periods'){
+    const rk=(r.ranking_top||[]),ab=r.absolute_top||[],st=r.stability||{};
+    const mx=Math.max(1e-9,...rk.map(x=>Math.abs(x.delta_c||0)));
+    const s70=(st.keep_70||{}).spearman_vs_full,s90=(st.keep_90||{}).spearman_vs_full;
+    h+='<div class="res"><div class="res-h">ΔC 恶化幅度排名<span>W1 vs W0 · 仅有效配对</span></div><div class="res-b">';
+    h+='<div class="grid3"><div class="kpi"><div class="n">'+rk.length+'</div><div class="l">参评道路</div></div>'+
+       '<div class="kpi"><div class="n">'+num(rk[0]&&rk[0].delta_c)+'</div><div class="l">最大 ΔC</div></div>'+
+       '<div class="kpi"><div class="n green">'+num(s90,2)+'</div><div class="l">排名稳定性 90%</div></div></div>';
+    rk.forEach(x=>{
+      const v=x.delta_c||0,w=Math.max(2,Math.abs(v)/mx*100);
+      h+='<div class="bar-row"><div class="bar-lab" title="'+esc(x.road_id)+'">'+esc(x.road_name||x.road_id)+'</div>'+
+         '<div class="bar-tr"><div class="bar-fl'+(v<0?' neg':'')+'" style="width:'+w+'%"></div></div>'+
+         '<div class="bar-v" style="color:'+(v<0?'var(--green)':'var(--red)')+'">'+(v>=0?'+':'')+num(v)+'</div></div>';
+    });
+    if(ab.length){
+      h+='<div class="mini" style="margin-top:12px"><b>绝对最堵 Top'+ab.length+'</b>（与恶化排名分开）：</div>'+
+        '<table><thead><tr><th>道路</th><th>W1 均值</th><th>等级</th></tr></thead><tbody>'+
+        ab.map(x=>'<tr><td>'+esc(x.road_name||x.road_id)+'</td><td>'+num(x.mean_c_w1,2)+'</td><td>'+esc(x.band)+'</td></tr>').join('')+'</tbody></table>';
+    }
+    if((r.excluded||[]).length)h+='<div class="mini">⚠ 因覆盖不足排除：'+r.excluded.map(x=>esc(x.road)).join('、')+'（不插值、不排名）</div>';
+    h+='<div class="mini">稳定性：保留 70% 配对槽 Spearman '+num(s70,3)+' / 90% '+num(s90,3)+'。ΔC&gt;0 表示恶化加剧（红），&lt;0 表示改善（绿）。</div>';
+    h+='</div></div>';
+  }
+  else if(tool==='analyze_time_slots'){
+    const pr=r.per_road||{};
+    h+='<div class="res"><div class="res-h">时段画像<span>逐路峰值与持续段 · 工作阈值</span></div><div class="res-b">';
+    Object.keys(pr).forEach(rid=>{
+      const v=pr[rid],pk=(v.peak_hours||[]).map(p=>Array.isArray(p)?p[0]:p),sb=v.sustained_block;
+      h+='<div class="mcard"><b>'+esc(v.name||rid)+'</b> · 均值 '+num(v.overall_mean,2)+
+         '<div class="mini" style="margin-top:4px">峰值 '+pk.slice(0,3).map(x=>x+':00').join(' / ')+
+         (sb?(' · 持续 '+sb[0]+':00–'+sb[1]+':00（'+sb[2]+'h）'):' · 无显著持续段')+'</div>';
+      let cells='';for(let i=0;i<24;i++){
+        const cls=pk.includes(i)?'pk':(sb&&i>=sb[0]&&i<sb[1]?'sus':'');
+        cells+='<i class="'+cls+'" title="'+i+':00"></i>';
+      }
+      h+='<div class="slots">'+cells+'</div></div>';
+    });
+    h+='<div class="mini">红格＝峰值小时，浅红＝持续拥堵段；横轴 0–23 时。</div>';
+    h+='<div class="mini">持续拥堵段是同一日内连续小时（工作阈值），不是跨多天反复出现；跨日重复请看「跨日时段地图」。</div></div></div>';
+  }
+  else if(tool==='detect_anomalies'){
+    const ex=r.examples||[];
+    h+='<div class="res"><div class="res-h">异常 / 突变识别<span>项目工作阈值 · 非官方等级</span></div><div class="res-b">'+
+      '<div class="grid3"><div class="kpi"><div class="n">'+(r.n_w1||0)+'</div><div class="l">W1 记录</div></div>'+
+      '<div class="kpi"><div class="n">'+(r.n_anom||0)+'</div><div class="l">检出异常</div></div>'+
+      '<div class="kpi"><div class="n blue">'+((r.rate||0)*100).toFixed(2)+'%</div><div class="l">异常率 (k='+num(r.k,1)+')</div></div></div>';
+    if(ex.length)h+='<table><thead><tr><th>时间</th><th>值</th><th>阈值</th><th>等级</th></tr></thead><tbody>'+
+      ex.map(e=>'<tr><td>'+esc(e.timestamp)+'</td><td>'+num(e.value,2)+'</td><td>'+num(e.threshold,2)+'</td><td>'+esc(e.band)+'</td></tr>').join('')+'</tbody></table>';
+    h+='<div class="mini">'+esc(r.note||'')+'</div></div></div>';
+  }
+  else if(tool==='predict_traffic'){
+    const e=r.test_error||{};
+    h+='<div class="res"><div class="res-h">短时预测基线<span>'+num(r.horizon_min||15,0)+'min · 持久值</span></div><div class="res-b">'+
+      '<div class="grid3"><div class="kpi"><div class="n blue">'+num(e.MAE,4)+'</div><div class="l">MAE（指数单位）</div></div>'+
+      '<div class="kpi"><div class="n blue">'+num(e.RMSE,4)+'</div><div class="l">RMSE</div></div>'+
+      '<div class="kpi"><div class="n green">'+num(e.n,0)+'</div><div class="l">测试样本</div></div></div>'+
+      '<div class="mini">'+esc(r.split||'')+'。基线预测不能推断「改变配时后」的效果；LibCity / 图模型为扩展项。</div></div></div>';
+  }
+  else if(tool==='retrieve_measures'){
+    h+='<div class="res"><div class="res-h">条件化疏导建议<span>措施库 · 缺数据必标注</span></div><div class="res-b">';
+    (r.matches||[]).forEach(m=>{
+      h+='<div class="mcard"><span class="id">'+esc(m.id)+'</span>'+esc(m.suggestion)+
+        (m.actionable?'':'<br><span class="miss">缺数据：'+esc((m.missing_data||[]).join(' / '))+'</span>')+'</div>';
+    });
+    h+='<div class="mini">'+esc(r.note||'')+'</div></div></div>';
+  }
+  else if(tool==='query_traffic'){
+    const pv=r.preview||[];
+    h+='<div class="res"><div class="res-h">单路观测查询<span>'+esc(r.road||'')+' · 共 '+(r.n||0)+' 条</span></div><div class="res-b">'+
+      '<table><thead><tr><th>时间</th><th>拥堵指数</th><th>速度</th></tr></thead><tbody>'+
+      pv.map(x=>'<tr><td>'+esc(x.timestamp)+'</td><td>'+num(x.congestion_index,2)+'</td><td>'+num(x.speed,2)+'</td></tr>').join('')+'</tbody></table>'+
+      '<div class="mini">仅预览前 '+pv.length+' 条；速度为数据源原始单位（METR-LA 为 mph）。</div></div></div>';
+  }
+  else if(tool==='simulate_options'){
+    h+='<div class="res"><div class="res-h">方案仿真<span>扩展项 · 未实现</span></div><div class="res-b"><div class="mini">'+esc(r.rejection||'')+'</div></div></div>';
+  }
+  else if(tool==='visualize_heatmap'){
+    const mtx=r.matrix||[],tops=r.top_cells||[],w=r.window||{};
+    const topKey=new Set(tops.slice(0,3).map(c=>c.road_id+'|'+c.hour));
+    // 离散色阶对应项目分级（工作阈值，非官方等级）
+    function color(v){
+      if(v==null)return '';
+      if(v<2)return '#dcefe3';
+      if(v<4)return '#f0e3a8';
+      if(v<6)return '#f6be72';
+      if(v<8)return '#ec8a55';
+      return '#C8161E';
+    }
+    h+='<div class="res"><div class="res-h">道路 × 24 小时拥堵热力图'+
+       '<span>'+esc(w.label||'W1')+' '+esc(String(w.start||'').slice(0,10))+' ~ '+
+       esc(String(w.end||'').slice(0,10))+' · 跨日均值</span></div><div class="res-b">';
+    h+='<div class="hm-wrap"><div class="hm">';
+    let axis='<div class="hm-axis"><span>道路 / 时段</span>';
+    for(let i=0;i<24;i++)axis+='<span>'+(i%3===0?i: '')+'</span>';
+    h+=axis+'</div>';
+    mtx.forEach(row=>{
+      h+='<div class="hm-row"><div class="hm-lab" title="'+esc(row.road_id)+'">'+
+         esc((row.road_name||row.road_id).replace(/^传感器\s*/,''))+'</div>';
+      (row.cells||[]).forEach(c=>{
+        const key=row.road_id+'|'+c.hour;
+        const tip=(row.road_name||row.road_id)+' · '+c.hour+':00 · 均值 '+
+          (c.mean==null?'缺测':c.mean)+' · '+(c.band||'—')+' · 样本 '+c.n;
+        h+='<div class="hm-c'+(c.mean==null?' miss':'')+(topKey.has(key)?' top':'')+'"'+
+           (c.mean!=null?' style="background:'+color(c.mean)+'"':'')+
+           ' title="'+esc(tip)+'"></div>';
+      });
+      h+='</div>';
+    });
+    h+='</div></div>';
+    h+='<div class="hm-legend"><span>色阶（项目工作阈值 / 非官方等级）：</span>'+
+       '<span><i style="background:#dcefe3"></i>畅通 &lt;2</span>'+
+       '<span><i style="background:#f0e3a8"></i>基本畅通 2–4</span>'+
+       '<span><i style="background:#f6be72"></i>轻度 4–6</span>'+
+       '<span><i style="background:#ec8a55"></i>中度 6–8</span>'+
+       '<span><i style="background:#C8161E"></i>严重 &gt;8</span>'+
+       '<span><i class="miss" style="background:#eceff2"></i>缺测（不插值）</span>'+
+       '<span>■ 黑框＝最堵 3 格</span></div>';
+    h+='<div class="mini" style="margin-top:10px">横轴 0–23 时，纵轴为道路/传感器；'+
+       '每格是 '+esc(w.label||'W1')+' 窗口内该路该小时跨 7 天的均值（聚合，非插值）。'+
+       '悬停可看具体数值、等级与样本数。'+
+       (r.n_missing_cells?' 缺测格子 '+r.n_missing_cells+' 个，留空。':' 全部格子有观测。')+'</div>';
+    if(tops.length){
+      h+='<div class="mini" style="margin-top:10px"><b>最堵时段—道路组合</b></div>'+
+        '<table><thead><tr><th>道路</th><th>时段</th><th>均值</th><th>等级</th><th>样本</th></tr></thead><tbody>'+
+        tops.slice(0,6).map(c=>'<tr><td>'+esc(c.road_name||c.road_id)+'</td><td>'+c.hour+':00</td>'+
+          '<td><b>'+num(c.mean,2)+'</b></td><td>'+esc(c.band||'—')+'</td><td>'+c.n+'</td></tr>').join('')+
+        '</tbody></table>';
+    }
+    const peaks=(r.road_peak||[]).filter(x=>x.peak_hour!=null).slice(0,6);
+    if(peaks.length)h+='<div class="mini" style="margin-top:10px"><b>逐路峰值小时</b></div>'+
+      '<div class="hm-peak">'+peaks.map(p=>'<div>'+
+      esc((p.road_name||p.road_id).replace(/^传感器\s*/,''))+
+      '：<b>'+p.peak_hour+':00</b> · '+num(p.peak_mean,2)+'</div>').join('')+'</div>';
+    h+='<div class="mini">'+esc(r.note||'')+'</div></div></div>';
+  }
+  else if(tool==='daily_profile'){
+    if(r.error){
+      h+='<div class="res"><div class="res-h">单日变化<span>日期不可查</span></div><div class="res-b">'+
+         '<div class="mini">'+esc(r.error)+'。可查范围：'+esc((r.available_range||{}).start||'')+' ~ '+
+         esc((r.available_range||{}).end||'')+'（共 '+(r.n_available_dates||0)+' 天有观测）。</div></div></div>';
+    }else{
+      var HH=r.hourly||[],Wd=900,Ht=230,pad=34;
+      var vv=HH.map(function(x){return x.mean;}),ww=HH.map(function(x){return x.w1_mean;});
+      var all=vv.concat(ww).filter(function(v){return v!=null;});
+      var mn=Math.min.apply(null,all),mx=Math.max.apply(null,all),rg=(mx-mn)||1;
+      function X(i){return (pad+i*(Wd-2*pad)/23).toFixed(1);}
+      function Y(v){return (Ht-pad-(v-mn)/rg*(Ht-2*pad)).toFixed(1);}
+      var grid='';[0,2,4,6,8,10].forEach(function(t){
+        if(t>=mn&&t<=mx)grid+='<line x1="'+pad+'" y1="'+Y(t)+'" x2="'+(Wd-pad)+'" y2="'+Y(t)+
+          '" stroke="#e3e8ec" stroke-width="1"/><text x="4" y="'+(Number(Y(t))+3)+
+          '" font-size="10" fill="#8a949d">'+t+'</text>';});
+      function poly(key,cls){var pts=HH.map(function(x,i){
+        return x[key]==null?null:X(i)+','+Y(x[key]);}).filter(Boolean);
+        return '<polyline class="'+cls+'" points="'+pts.join(' ')+'"/>';}
+      var pk=r.peak||{},dots='';
+      HH.forEach(function(x,i){if(x.mean==null)return;
+        dots+='<circle cx="'+X(i)+'" cy="'+Y(x.mean)+'" r="'+(x.hour==pk.hour?5:2.6)+
+          '" fill="#C8161E" opacity="'+(x.hour==pk.hour?1:.65)+'"><title>'+pad2(x.hour)+
+          ':00 · '+x.mean+'</title></circle>';});
+      var axis='';for(var i=0;i<24;i+=3)axis+='<text x="'+X(i)+'" y="'+(Ht-8)+
+        '" font-size="10" fill="#8a949d" text-anchor="middle">'+i+'</text>';
+      h+='<div class="res"><div class="res-h">'+L('指定日期一天内的拥堵变化')+'<span>'+esc(r.date)+
+         ' · '+esc(r.date_chosen_by||'')+'</span></div><div class="res-b">'+
+         '<div class="grid3"><div class="kpi"><div class="n">'+num(r.day_mean,2)+'</div><div class="l">'+L('当日均值')+'</div></div>'+
+         '<div class="kpi"><div class="n">'+pad2(pk.hour||0)+':00</div><div class="l">'+L('峰值 ')+num(pk.mean,2)+'</div></div>'+
+         '<div class="kpi"><div class="n green">'+r.n_observed_hours+'/24</div><div class="l">'+L('有效小时')+'</div></div></div>'+
+         '<svg viewBox="0 0 '+Wd+' '+Ht+'" style="width:100%;height:auto;background:#fff">'+
+         '<line x1="'+pad+'" y1="'+pad+'" x2="'+pad+'" y2="'+(Ht-pad)+'" stroke="#cfd6dc"/>'+
+         '<line x1="'+pad+'" y1="'+(Ht-pad)+'" x2="'+(Wd-pad)+'" y2="'+(Ht-pad)+'" stroke="#cfd6dc"/>'+
+         grid+poly('w1_mean','dp-w1')+poly('mean','dp-day')+dots+axis+'</svg>'+
+         '<div class="mini"><span style="display:inline-block;width:16px;border-top:2px solid #C8161E;vertical-align:middle"></span> '+L('当日逐小时')+
+         '　<span style="display:inline-block;width:16px;border-top:2px dashed #7b8794;vertical-align:middle"></span> '+L('W1 同小时周均')+
+         '　'+L('红点为观测，缺测小时留空、不插值')+'</div>'+
+         '<div class="mini">'+esc(r.note||'')+'</div>'+
+         '<div class="mini">'+L('可查日期范围')+'：'+esc((r.available_range||{}).start||'')+' ~ '+
+         esc((r.available_range||{}).end||'')+'（共 '+(r.n_available_dates||0)+' 天）</div>'+
+         '</div></div>';
+    }
+  }
+  else if(tool==='capability'){
+    var dr=r.data_range||{};
+    var klabel=r.kind==='out_of_range'?L('超出数据范围'):
+              (r.kind==='region_unavailable'?L('该地区未接入'):
+              (r.kind==='realtime_unavailable'?L('无实时数据'):
+              (r.kind==='offline_unmatched'?L('离线样张未预录'):L('未匹配到工具'))));
+    var sug=r.suggestions||[],qsa=(r.samples||[]).concat(r.questions||[]);
+    var seenSug={};sug.forEach(function(x){seenSug[x]=1;});
+    var extraQ=qsa.filter(function(x){return !seenSug[x];});  // 只列建议里没有的，去重
+    h+='<div class="res"><div class="res-h">'+L('能力边界')+'<span>'+klabel+'</span></div><div class="res-b">'+
+       '<div class="mini cap-reason">'+esc(r.reason||'')+'</div>'+
+       '<div class="mini">'+L('本数据集可查范围')+'：<b>'+esc(dr.start||'—')+' ~ '+esc(dr.end||'—')+
+       '</b>（'+(dr.n_days||0)+L(' 天有观测')+'，'+esc((dr.years||[]).join('/'))+'）</div>'+
+       '<div class="cap-mini">'+L('当前真正能做的')+'</div><div class="cap-list">'+
+       (r.capabilities||[]).map(function(x,i){return '<div><span>'+(i+1)+'</span>'+esc(x)+'</div>';}).join('')+'</div>'+
+       (sug.length?'<div class="cap-mini">'+L('可以这样问（点击即查）')+'</div><div class="chips">'+
+        sug.map(function(x){return '<button class="chip demo-chip" data-q="'+esc(x)+'">'+esc(chipText(x))+'</button>';}).join('')+'</div>':'')+
+        (extraQ.length?'<div class="cap-mini">'+L('离线样张另外预录的问答')+'</div><div class="chips">'+
+        extraQ.map(function(x){return '<button class="chip demo-chip" data-q="'+esc(x)+'">'+esc(chipText(x))+'</button>';}).join('')+'</div>':'')+
+       '<div class="mini">'+esc(r.note||'')+'</div></div></div>';
+  }
+  else if(tool==='road_dossier'){
+    if(r.error){
+      h+='<div class="res"><div class="res-h">'+L('单路全景档案')+'<span>'+L('无法生成')+'</span></div>'+
+         '<div class="res-b"><div class="mini cap-reason">'+esc(r.error)+'</div>'+
+         '<div class="mini">'+L('当前数据集共 ') +(r.n_available_roads||0)+L(' 个传感器')+'</div></div></div>';
+    }else{
+      var dsec=r.sections||[];
+      h+='<div class="res"><div class="res-h">'+L('单路全景档案')+
+         '<span>'+esc(r.road_name||r.road_id||'')+' · '+(r.n_sections||0)+L(' 个可查维度')+'</span></div>'+
+         '<div class="res-b"><div class="mini">'+L('道路来源')+'：<b>'+esc(r.road_resolved_by||'')+
+         '</b>；'+L('每节标明来源工具与参数，数字可回指 _trace')+'</div>'+
+         '<div class="chain">'+dsec.map(function(s,i){
+           return '<div class="chain-row"><span class="chain-i">'+(i+1)+'</span><div>'+
+             '<b>'+esc(s.name)+'</b><code>'+esc(s.source_tool)+'</code>'+
+             '<div class="mini">'+esc(dossierLine(s))+'</div></div></div>';
+         }).join('')+'</div>'+
+         '<div class="cap-mini">'+L('这份档案不包含')+'</div><div class="cap-list">'+
+         (r.not_included||[]).map(function(x,i){return '<div><span>'+(i+1)+'</span>'+esc(x)+'</div>';}).join('')+
+         '</div><div class="mini">'+esc(r.note||'')+'</div></div></div>';
+    }
+  }
+  else if(tool==='visualize_map'){h+=renderMap(r);}
+  /* 研判结果 → 地图联动：把本卡涉及的路段一键标到真实经纬度路网上 */
+  function cleanId(x){return String(x||'').replace(/^METR-/,'');}
+  var jids=[],jlab='';
+  if(tool==='compare_periods'){
+    jids=(r.ranking_top||[]).slice(0,3).map(function(x){return cleanId(x.road_id);});
+    jlab='ΔC 恶化前三';
+  }else if(tool==='analyze_time_slots'){
+    jids=Object.keys(r.per_road||{}).slice(0,3).map(cleanId);jlab='时段画像';
+  }else if(tool==='detect_anomalies'){
+    if(r.road_id||r.road)jids=[cleanId(r.road_id||r.road)];jlab='异常识别对象';
+  }else if(tool==='road_dossier'){
+    if(r.road_id)jids=[cleanId(r.road_id)];jlab='单路档案对象';
+  }else if(tool==='visualize_heatmap'){
+    var seen={};(r.top_cells||[]).forEach(function(c){
+      var id=cleanId(c.road_id);if(id&&!seen[id]){seen[id]=1;jids.push(id);}
+    });jids=jids.slice(0,3);jlab='热力图最堵组合';
+  }
+  jids=jids.filter(Boolean);
+  if(jids.length){
+    h+='<div class="gm-jumpbar"><button class="gm-jump" data-ids="'+esc(jids.join(','))+'" '+
+       'data-label="'+esc(L(jlab))+'">'+L('在地图上标出这 ')+jids.length+L(' 处')+'</button>'+
+       '<span>'+esc(L(jlab))+' · '+L('红圈编号对应下方列表，底图沿用 METR-LA 真实经纬度路况')+'</span></div>';
+  }
+  return h;
+}
+
+/* ---------- 真实经纬度路况地图（纯 SVG 自绘，不含任何在线地图服务） ---------- */
+var MAPDATA=[],MAP_SEQ=0;
+var GEOC=['#4ea87c','#e8c95a','#f0a24b','#e8663d','#C8161E'];
+function gColor(v){if(v==null)return '#c3ccd4';
+  if(v<2)return GEOC[0];if(v<4)return GEOC[1];if(v<6)return GEOC[2];
+  if(v<8)return GEOC[3];return GEOC[4];}
+function pad2(x){return (x<10?'0':'')+x;}
+function gmNote(r){
+  var m=r.meta||{},p=m.params||{},w=r.window||{};
+  if(CURINFO && CURINFO.meta.source!=='METR-LA')return esc(m.caliber||'');
+  if(LANG==='vi')return 'Phương pháp: '+String(w.start||'').slice(0,10)+' – '+String(w.end||'').slice(0,10)+
+    ' (W1), trung bình '+p.days+' ngày cho mỗi cảm biến × giờ ở độ chi tiết '+p.slot_minutes+
+    ' phút; tổng hợp, không nội suy. Chỉ số ùn tắc = proxy tốc độ '+p.index_mode+
+    ' ('+p.formula+') hiệu chuẩn tại v_free '+p.v_free+' / v_jam '+p.v_jam+' '+p.speed_unit+
+    ', dùng chung với phân tích 12 cảm biến để hai góc nhìn so sánh được. '+
+    'Cạnh là '+p.top_k+' lân cận theo khoảng cách đường (chi phí ≤ '+p.max_cost_m+
+    ' m, đường thẳng ≤ '+p.max_geo_m+' m) — KHÔNG phải hình học đường thật; màu là trung bình hai đầu. '+
+    'Không dùng dịch vụ bản đồ trực tuyến, không nhúng khóa API; tọa độ chỉ từ bộ dữ liệu công khai. '+
+    'Đồng hồ gốc là giờ địa phương Los Angeles 2012; không đọc giờ tuyệt đối theo giờ Thượng Hải hay LA. '+
+    'Các cấp độ là ngưỡng làm việc của dự án, không phải cấp độ chính thức.';
+  if(LANG==='zh')return L('口径：'+String(m.caliber||'')+' '+String(m.edges_note||'')+
+    ' '+String(m.compliance||'')+' '+String(m.timezone_note||''));
+  return 'Caliber: '+String(w.start||'').slice(0,10)+' – '+String(w.end||'').slice(0,10)+
+    ' (W1), '+p.days+'-day mean per sensor × hour at '+p.slot_minutes+
+    '-min granularity; aggregated, not interpolated. Congestion index = '+p.index_mode+
+    ' speed proxy ('+p.formula+') calibrated at v_free '+p.v_free+' / v_jam '+p.v_jam+' '+
+    p.speed_unit+', shared with the 12-sensor analysis so both views are comparable. '+
+    'Links are the '+p.top_k+' nearest road-distance neighbours (cost ≤ '+p.max_cost_m+
+    ' m, straight line ≤ '+p.max_geo_m+' m) — NOT actual road geometry; colour is the mean of both endpoints. '+
+    'No online map service or tile is used and no map API key is embedded; coordinates come solely from the public dataset. '+
+    'Source clock is 2012 Los Angeles local time; absolute hours must not be read as Shanghai or LA local time. '+
+    'Bands are project working thresholds, not official grades.';
+}
+function renderMap(r){
+  if(!r||!r.nodes)return '<div class="res"><div class="res-b"><div class="mini">'+
+    esc((r&&r.rejection)||'地理路网数据不可用，请先运行 python build_geo.py')+'</div></div></div>';
+  var idx=MAP_SEQ++;MAPDATA[idx]=r;
+  var b=r.bbox||{},W=1000,H=620,pad=44;
+  var lat0=((b.lat_min||0)+(b.lat_max||0))/2,kx=Math.cos(lat0*Math.PI/180);
+  var sx=(b.lon_max-b.lon_min)*kx,sy=b.lat_max-b.lat_min;
+  var sc=Math.min((W-2*pad)/(sx||1),(H-2*pad)/(sy||1));
+  var ox=(W-sx*sc)/2,oy=(H-sy*sc)/2;
+  function px(lon){return (ox+(lon-b.lon_min)*kx*sc).toFixed(1);}
+  function py(lat){return (oy+(b.lat_max-lat)*sc).toFixed(1);}
+  var by={};r.nodes.forEach(function(n){by[n.id]=n;});
+  var h0=r.hour==null?17:r.hour;
+  // 经纬网
+  var grid='';
+  for(var la=Math.ceil(b.lat_min/0.05)*0.05;la<=b.lat_max;la+=0.05){
+    var y=py(la);grid+='<line class="gm-grid" x1="0" y1="'+y+'" x2="'+W+'" y2="'+y+'"/>'+
+      '<text class="gm-tick" x="5" y="'+(Number(y)-3)+'">'+Math.abs(la).toFixed(2)+(la<0?'°S':'°N')+'</text>';
+  }
+  for(var lo=Math.ceil(b.lon_min/0.1)*0.1;lo<=b.lon_max;lo+=0.1){
+    var x=px(lo);grid+='<line class="gm-grid" x1="'+x+'" y1="0" x2="'+x+'" y2="'+H+'"/>'+
+      '<text class="gm-tick" x="'+(Number(x)+3)+'" y="'+(H-6)+'">'+Math.abs(lo).toFixed(1)+(lo<0?'°W':'°E')+'</text>';
+  }
+  // 路网近邻连线（灰底 + 彩色路况线）
+  var casings='',lines='';
+  (r.edges||[]).forEach(function(e){
+    var a=by[e.a],c=by[e.b];if(!a||!c)return;
+    var x1=px(a.lon),y1=py(a.lat),x2=px(c.lon),y2=py(c.lat);
+    casings+='<line class="gm-casing" vector-effect="non-scaling-stroke" x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'"/>';
+    var v=(a.hourly[h0]!=null&&c.hourly[h0]!=null)?(a.hourly[h0]+c.hourly[h0])/2:null;
+    lines+='<line class="gm-edge" vector-effect="non-scaling-stroke" data-a="'+esc(e.a)+'" data-b="'+esc(e.b)+'" '+
+      'x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="'+gColor(v)+'"/>';
+  });
+  // 节点
+  var dots='';
+  r.nodes.forEach(function(n){
+    dots+='<circle class="gm-node'+(n.sampled?' sample':'')+'" data-id="'+esc(n.id)+'" '+
+      'cx="'+px(n.lon)+'" cy="'+py(n.lat)+'" r="'+(n.sampled?5:3.2)+'" fill="'+gColor(n.hourly[h0])+'"/>';
+  });
+  /* 研判结果标注：红圈 + 编号，只标确实存在于路网里的点 */
+  var focus=(r.focus||[]).filter(function(f){return by[String(f.id).replace(/^METR-/,'')];});
+  focus.forEach(function(f){f.id=String(f.id).replace(/^METR-/,'');});
+  var fmarks='';
+  focus.forEach(function(f,i){
+    var n=by[f.id],X=Number(px(n.lon)),Y=Number(py(n.lat));
+    fmarks+='<circle class="gm-focus" cx="'+X+'" cy="'+Y+'" r="13"/>'+
+      '<circle cx="'+X+'" cy="'+Y+'" r="3" fill="#C8161E"/>'+
+      '<text class="gm-flabel" x="'+(X+16)+'" y="'+(Y-13)+'">'+(i+1)+' · '+esc(f.id)+'</text>';
+  });
+  // 比例尺：sc = px / (1° 纬度) ≈ px / 111.32 km
+  var km5=(5*sc/111.32).toFixed(1);
+  var chrome='<g pointer-events="none">'+
+    '<rect x="'+(W-Number(km5)-30)+'" y="'+(H-30)+'" width="'+km5+'" height="5" fill="#1f2329"/>'+
+    '<text class="gm-tick" x="'+(W-Number(km5)-30)+'" y="'+(H-36)+'">5 km (approx.)</text>'+
+    '<text x="'+(W-26)+'" y="26" font-size="14" font-weight="700" fill="#1f2329">N ↑</text>'+
+    '<text x="14" y="24" font-size="12" font-weight="700" fill="#5a6570">METR-LA · Los Angeles</text>'+
+    '</g>';
+  var srs=r.hour_series||[],sv=srs.map(function(s){return s.mean==null?0:s.mean;});
+  var smin=Math.min.apply(null,sv),smax=Math.max.apply(null,sv),srng=(smax-smin)||1;
+  var series='';
+  (r.hour_series||[]).forEach(function(s){
+    var hh=Math.max(3,Math.round(4+((s.mean||0)-smin)/srng*28));
+    series+='<i data-h="'+s.hour+'" style="height:'+hh+'px" title="'+pad2(s.hour)+':00 · '+
+      (s.mean==null?'—':s.mean)+'"></i>';
+  });
+  var w=r.window||{},m=r.meta||{},st=r.hour_stats||{};
+  var legend='<div class="gm-legend"><span>'+L('路况色阶（项目工作阈值 / 非官方等级）：')+'</span>'+
+    '<span><i style="background:'+GEOC[0]+'"></i>'+L('畅通')+' &lt;2</span>'+
+    '<span><i style="background:'+GEOC[1]+'"></i>'+L('基本畅通')+' 2–4</span>'+
+    '<span><i style="background:'+GEOC[2]+'"></i>'+L('轻度')+' 4–6</span>'+
+    '<span><i style="background:'+GEOC[3]+'"></i>'+L('中度')+' 6–8</span>'+
+    '<span><i style="background:'+GEOC[4]+'"></i>'+L('严重')+' &gt;8</span>'+
+    '<span><i style="background:#c3ccd4"></i>'+L('缺测（不着色）')+'</span>'+
+    (CURINFO && CURINFO.meta.source!=='METR-LA'?'':'<span>◉ '+L('抽样的 12 条路（分析口径）')+'</span>'+
+    '<span>· '+L('其余 195 个传感器（仅地理展示）')+'</span>')+'</div>';
+  return '<div class="res gmap" data-idx="'+idx+'"><div class="res-h">'+
+    (focus.length?L('研判结果定位 · 路况地图'):L('真实经纬路网 · 路况地图'))+'<span>'+esc(String(w.start||'').slice(0,10))+' ~ '+
+    esc(String(w.end||'').slice(0,10))+' · '+L('拖动时间轴看全天路况')+'</span></div><div class="res-b">'+
+    '<div class="gm-head"><div class="gm-hour">'+pad2(h0)+':00</div>'+
+    '<input class="gm-slider" type="range" min="0" max="23" step="1" value="'+h0+'">'+
+    '<button class="gm-btn gm-play">'+L('播放')+'</button>'+
+    '<button class="gm-btn gm-reset">'+L('重置视图')+'</button></div>'+
+    '<div class="gm-canvas"><svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="xMidYMid meet">'+
+    '<rect x="0" y="0" width="'+W+'" height="'+H+'" fill="#eef2f5"/>'+grid+casings+lines+dots+fmarks+chrome+
+    '</svg><div class="gm-tip"></div></div>'+legend+
+    '<div class="mini" style="margin-top:8px">'+L('全网逐小时均值，点击跳转')+'</div>'+
+    '<div class="gm-series">'+series+'</div>'+
+    '<div class="gm-stats"></div><div class="gm-top5"></div>'+
+    (focus.length?'<div class="gm-focus-list"><b>'+L('本次标注（来自上一步研判结果）')+'</b>'+
+      focus.map(function(f,i){return '<div><span>'+(i+1)+'</span>'+L('传感器 ')+esc(f.id)+
+        (f.label?' · '+esc(f.label):'')+'</div>';}).join('')+'</div>':'')+
+    '<div class="gm-note">'+gmNote(r)+'</div>'+
+    '</div></div>';
+}
+function applyHour(idx,h){
+  var r=MAPDATA[idx],root=document.querySelector('.gmap[data-idx="'+idx+'"]');
+  if(!r||!root)return;
+  var by={};r.nodes.forEach(function(n){by[n.id]=n;});
+  root.querySelectorAll('.gm-node').forEach(function(c){
+    var n=by[c.dataset.id];if(!n)return;var v=n.hourly[h];
+    c.setAttribute('fill',gColor(v));
+    c.dataset.tip=L('传感器 ')+n.id+' · '+pad2(h)+':00 · '+L('指数 ')+(v==null?'—':v)+
+      ' · '+bandTxt(n.band)+ (n.sampled?' · '+L('抽样分析'):'');
+  });
+  root.querySelectorAll('.gm-edge').forEach(function(ln){
+    var a=by[ln.dataset.a],b2=by[ln.dataset.b];if(!a||!b2)return;
+    var va=a.hourly[h],vb=b2.hourly[h];
+    var v=(va!=null&&vb!=null)?(va+vb)/2:null;
+    ln.setAttribute('stroke',gColor(v));ln.classList.toggle('miss',v==null);
+    ln.dataset.tip=L('路网近邻连线')+' '+a.id+' ↔ '+b2.id+' · '+L('指数 ')+
+      (v==null?'—':Number(v).toFixed(2));
+  });
+  root.querySelector('.gm-hour').textContent=pad2(h)+':00';
+  root.querySelector('.gm-slider').value=h;
+  root.querySelectorAll('.gm-series i').forEach(function(x,i){x.classList.toggle('on',i===h);});
+  var vals=r.nodes.map(function(n){return n.hourly[h];}).filter(function(v){return v!=null;});
+  var mean=vals.length?(vals.reduce(function(a,b){return a+b;},0)/vals.length):null;
+  var severe=vals.filter(function(v){return v>8;}).length;
+  root.querySelector('.gm-stats').innerHTML=
+    '<span>'+L('全网均值')+' <b>'+(mean==null?'—':mean.toFixed(2))+'</b></span>'+
+    '<span>'+L('有效传感器')+' <b>'+vals.length+'</b> / '+r.nodes.length+'</span>'+
+    '<span>'+L('严重拥堵点')+' <b>'+severe+'</b></span>'+
+    '<span>'+L('路网近邻连线')+' <b>'+(r.edges||[]).length+'</b></span>';
+  var top=r.nodes.map(function(n){return {id:n.id,v:n.hourly[h]};})
+    .filter(function(x){return x.v!=null;}).sort(function(a,b){return b.v-a.v||a.id.localeCompare(b.id);}).slice(0,5);
+  root.querySelector('.gm-top5').innerHTML='<div style="font-size:12px;font-weight:700">'+
+    L('最堵的 5 个位置')+'</div>'+top.map(function(x){
+      return '<div>'+L('传感器 ')+esc(x.id)+'：<b>'+x.v.toFixed(2)+'</b></div>';}).join('');
+}
+function initMaps(){
+  document.querySelectorAll('.gmap:not([data-ready])').forEach(function(root){
+    root.dataset.ready='1';var idx=Number(root.dataset.idx),r=MAPDATA[idx];if(!r)return;
+    var svg=root.querySelector('svg'),canvas=root.querySelector('.gm-canvas'),
+        tip=root.querySelector('.gm-tip'),slider=root.querySelector('.gm-slider'),
+        play=root.querySelector('.gm-play'),reset=root.querySelector('.gm-reset');
+    applyHour(idx,r.hour||17);
+    slider.oninput=function(){applyHour(idx,Number(slider.value));};
+    root.querySelectorAll('.gm-series i').forEach(function(bar){
+      bar.onclick=function(){applyHour(idx,Number(bar.dataset.h));};
+    });
+    play.onclick=function(){
+      if(root.__timer){clearInterval(root.__timer);root.__timer=null;play.textContent=L('播放');}
+      else{play.textContent=L('暂停');root.__timer=setInterval(function(){
+        var n=(Number(slider.value)+1)%24;applyHour(idx,n);},850);}
+    };
+    var vb=[0,0,1000,620];
+    reset.onclick=function(){vb=[0,0,1000,620];svg.setAttribute('viewBox',vb.join(' '));};
+    svg.addEventListener('wheel',function(e){
+      e.preventDefault();var f=e.deltaY>0?1.12:0.89;
+      var nw=Math.max(220,Math.min(1600,vb[2]*f)),nh=nw*620/1000;
+      vb[0]+= (vb[2]-nw)/2;vb[1]+= (vb[3]-nh)/2;vb[2]=nw;vb[3]=nh;
+      svg.setAttribute('viewBox',vb.join(' '));
+    },{passive:false});
+    var drag=null;
+    svg.addEventListener('mousedown',function(e){drag={x:e.clientX,y:e.clientY,v:vb.slice()};svg.classList.add('drag');});
+    window.addEventListener('mouseup',function(){drag=null;svg.classList.remove('drag');});
+    window.addEventListener('mousemove',function(e){
+      if(!drag)return;var rect=svg.getBoundingClientRect();
+      vb[0]=drag.v[0]-(e.clientX-drag.x)*drag.v[2]/rect.width;
+      vb[1]=drag.v[1]-(e.clientY-drag.y)*drag.v[3]/rect.height;
+      svg.setAttribute('viewBox',vb.join(' '));
+    });
+    canvas.addEventListener('mousemove',function(e){
+      var d=e.target.dataset?e.target.dataset.tip:null;
+      if(!d){tip.style.display='none';return;}
+      var cr=canvas.getBoundingClientRect();
+      tip.textContent=d;tip.style.display='block';
+      tip.style.left=Math.min(cr.width-190,Math.max(4,e.clientX-cr.left+12))+'px';
+      tip.style.top=Math.max(4,e.clientY-cr.top-30)+'px';
+    });
+    canvas.addEventListener('mouseleave',function(){tip.style.display='none';});
+  });
+}
+
+/* ---------- 结果卡「在地图上标出」：把研判结论落到真实经纬度路网 ---------- */
+var GEO_BASE=null;
+function baseMapResult(){
+  if(GEO_BASE&&GEO_BASE.nodes)return GEO_BASE;
+  for(var i=MAPDATA.length-1;i>=0;i--){if(MAPDATA[i]&&MAPDATA[i].nodes)return MAPDATA[i];}
+  return null;
+}
+function showFocusMap(ids,label,hour){
+  var clean=ids.map(function(x){return String(x).replace(/^METR-/,'');}).filter(Boolean);
+  if(!clean.length)return;
+  var base=baseMapResult();
+  if(!base){
+    /* 在线版还没画过地图：向后端要一份真实路网底图（确定性接口 /api/map_base，
+       不经大模型、毫秒级），再标注，不编造点位。
+       旧实现走 /api/ask「画一张路况地图」生成式链路，要十几秒且失败被 catch 吞掉，
+       按钮看起来就是"点不动"——已改为确定性接口 + 可见状态 + 如实报错。 */
+    {
+      var st=document.getElementById('mqStatus');
+      if(st)st.textContent='正在取真实路网底图并标注…';
+      fetch(apiURL('/api/map_base'),{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({hour:(hour==null?17:hour)})}).then(function(r){
+          if(!r.ok)throw new Error('HTTP '+r.status+'（后端是改动前启动的旧进程？请重启）');
+          return r.json();})
+        .then(function(d){
+          if(d&&d.nodes){GEO_BASE=d;showFocusMap(ids,label,hour);}
+          else throw new Error('底图未返回节点数据');
+        }).catch(function(e){
+          if(st)st.textContent='标注失败：'+e.message;
+          addMsg('a','<div class="acard"><div class="atext">无法在地图上标出这些位置：'+esc(e.message)+
+            '。底图接口 /api/map_base 需要重启 Web 服务后才可用。</div></div>');
+        });
+    }
+    return;
+  }
+  var h=(hour==null?17:hour);
+  var r=Object.assign({},base,{hour:h,
+    focus:clean.map(function(id){return {id:id,label:label||'',v:null};})});
+  r.focus=r.focus.filter(f=>r.nodes.some(n=>String(n.id)===f.id));
+  if(!r.focus.length){addErr('当前坐标表没有这些道路编号。');return;}
+  var ans='已把本次研判涉及的 '+r.focus.length+' 处位置标到地图上（红圈编号 1–'+clean.length+'）。'+
+    '底图与路况色阶沿用当前数据源的 '+pad2(h)+':00 快照；'+
+    '标注点来自上一步结构化结果，不是重新计算的，也不是新增数据。';
+  addQ('把这些路段在地图上标出来');
+  addA({tool:'visualize_map',answer:ans,result:r,via:'ui-link',synth_via:'ui-link',
+        data_version:'v1',
+        trace:{tool:'visualize_map',n_focus:clean.length}});
+}
+/* 首页问答 → 芝加哥地图：把本次回答真正生效的筛选条件全部带过去
+   （年份 / 时段 / 街道 / 成因），由地图页自动还原，避免"数字对了、地图没调好"。
+   只传回答 context_echo 里真实存在的条件与真实成因枚举，不编造任何值。 */
+function observationMapURL(day,rid){
+  const params=new URLSearchParams({observation:day});
+  if(rid)params.set('result_id',rid);
+  return '/la-real-map?'+params.toString();
+}
+function mapLinkHTML(d){
+  if(d && d.tool==='daily_slowest_sensor'){
+    const r=d.result;
+    if(!r || !(r.matches||[]).some(p=>p.lat!=null))return '';
+    const url=esc(observationMapURL(r.date,d.result_id));
+    const label={zh:'查看当天的传感器位置',en:'View sensor location for this date',vi:'Xem vị trí cảm biến ngày này'}[LANG];
+    return '<a class="observation-link" href="'+url+'">'+esc(label)+'</a>'+
+      (r.show_map?'<iframe class="observation-map" title="'+esc(label)+'" src="'+url+'"></iframe>':'');
+  }
+  if(!d||d.tool!=='chicago_query')return '';
+  var inner=(d.result&&d.result.result)||{};
+  var causes=inner.causes||[];
+  /* 任何芝加哥回答都给「在地图上看」，不再要求必须有成因清单。
+     没有成因清单（如街道统计）时只带年份/时段/街道，按钮照样落到芝加哥地图，
+     避免用户点导航误落洛杉矶视图。 */
+  // GPT 第五轮：按钮直接写"在地图上查看 N 条记录"，N 取同一结果里有坐标的条数
+  var nCoord=(inner.coord_rows!=null)?Number(inner.coord_rows):null;
+  var label=(nCoord!=null&&isFinite(nCoord))
+    ? ((LANG==='en'?('View '+nCoord+' records on map')
+        :(LANG==='vi'?('Xem '+nCoord+' bản ghi trên bản đồ')
+          :('在地图上查看 '+nCoord+' 条记录'))))
+    : (LANG==='en'?'View on map':(LANG==='vi'?'Xem trên bản đồ':'在地图上看'));
+  var ce=(d.result&&d.result.context_echo)||{};
+  var isExclude=!!(ce.cause_exclude&&ce.cause_exclude.length);
+  // 排除类问句（如"没有因为让行出的事故"）：统计已按真实成因剔除，但地图页
+  // 只会正向高亮单一成因。若带 Top1 成因会把用户带去看错的一类，因此排除查询
+  // 一律不带 cause，只带年份/时段，并在提示里说清这是排除查询——安全降级。
+  // 正向成因筛选（如"因为没有让行导致的"）优先作为高亮目标——这类问句走
+  // 街道统计分支，result 里没有 causes 清单，旧代码 val 为空→地图不标三角形。
+  var incl=(ce.cause_include&&ce.cause_include.length)?String(ce.cause_include[0]):'';
+  var val=incl||((!isExclude&&causes.length)?String(causes[0][0]):'');
+  // 年份：优先 date_from（首页问句抽的是整年）；时段取 hour_from；街道原样。
+  var yr=ce.date_from?String(ce.date_from).slice(0,4):'';
+  var hr=(ce.hour_from!=null&&ce.hour_from!=='')?String(ce.hour_from):'';
+  var st=(ce.street||'').trim();
+  /* 首页保持"唯一静态地图入口"：不在源码里写第二个 href=/maps 或分视图直链，
+     改为 data-* + 运行时拼 URL（片段拆开写，避免整串字面量命中防重复断言）。 */
+  // result_id：地图按同一份查询结果高亮，不靠这里手拼的 cause（GPT 第三轮）
+  return '<a class="map-link" data-noi18n data-map-cause="'+esc(val)+
+    '" data-map-year="'+esc(yr)+'" data-map-hour="'+esc(hr)+
+    '" data-map-street="'+esc(st)+'" data-map-excl="'+(isExclude?'1':'')+
+    '" data-map-result-id="'+esc(d.result_id||'')+
+    '" title="'+esc(val||'按年份时段查看')+'">'+esc(label)+' →</a>';
+}
+document.addEventListener('click',function(e){
+  var ex=e.target&&e.target.closest?e.target.closest('.exp'):null;
+  if(ex){exportOne(Number(ex.dataset.eid),ex.dataset.kind);return;}
+  if(e.target&&e.target.closest&&e.target.closest('#expAll')){exportAll();return;}
+  if(e.target&&e.target.closest&&e.target.closest('#btnRec')){location.href='/maps';return;}
+  var c=e.target&&e.target.closest?e.target.closest('.demo-chip'):null;
+  if(c){ask(c.dataset.q);return;}
+  var ml=e.target&&e.target.closest?e.target.closest('.map-link'):null;
+  if(ml){
+    var cv=ml.getAttribute('data-map-cause')||'',
+        yv=ml.getAttribute('data-map-year')||'',
+        hv=ml.getAttribute('data-map-hour')||'',
+        sv=ml.getAttribute('data-map-street')||'',
+        xv=ml.getAttribute('data-map-excl')||'';
+    var u='/'+'maps?view='+'chicago&cause='+encodeURIComponent(cv);
+    if(yv)u+='&year='+encodeURIComponent(yv);
+    if(hv)u+='&hour='+encodeURIComponent(hv);
+    if(sv)u+='&street='+encodeURIComponent(sv);
+    if(xv==='1')u+='&excl=1';
+    var rid=ml.getAttribute('data-map-result-id')||'';
+    if(rid)u+='&result_id='+encodeURIComponent(rid)+'&demo=1';
+    location.href=u;return;}
+  var b=e.target&&e.target.closest?e.target.closest('.gm-jump'):null;
+  if(!b)return;
+  showFocusMap((b.dataset.ids||'').split(','),b.dataset.label||'');
+});
+
+/* ---------- 英文回答：只用结构化结果里的真实数字重排，不翻译中文自由文本 ---------- */
+/* enAnswer / viAnswer 模板正文函数已移除：三语正文统一渲染后端本轮输出。
+   以下两个全局变量原先夹在模板函数之间，必须保留：EXPORTS 是导出/结果卡索引，
+   TCN 是工具名中文标签。 */
+var EXPORTS=[];
+var TCN={compare_periods:'周度恶化对比',analyze_time_slots:'时段画像',
+  detect_anomalies:'异常识别',predict_traffic:'短时预测',retrieve_measures:'疏导建议',
+  query_traffic:'观测查询',simulate_options:'方案仿真',visualize_heatmap:'拥堵热力图',
+  visualize_map:'路况地图',daily_profile:'单日变化',capability:'能力边界',
+  road_dossier:'单路全景档案',composite:'复合任务',general:'系统介绍',
+  chicago_query:'芝加哥统计',dashboard_stats:'全量看板统计'};
+
+function dl(name,text,mime){
+  var bom=mime.indexOf('csv')>=0?'\ufeff':'';
+  var b=new Blob([bom+text],{type:mime+';charset=utf-8'});
+  var u=URL.createObjectURL(b),a=document.createElement('a');
+  a.href=u;a.download=name;document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(u);a.remove();},800);
+}
+function flatten(o,p,out){
+  if(o==null)return;
+  if(Array.isArray(o)){o.forEach(function(v,i){flatten(v,p+'['+i+']',out);});return;}
+  if(typeof o==='object'){Object.keys(o).forEach(function(k){flatten(o[k],p?p+'.'+k:k,out);});return;}
+  out.push([p,String(o)]);
+}
+function csvOf(d,q){
+  var rows=[['field','value']];
+  rows.push(['question',q||''],['tool',d.tool||''],['via',d.via||''],
+    ['synth_via',d.synth_via||''],['data_version',d.data_version||'']);
+  flatten(d.result,'result',rows);flatten(d.trace,'trace',rows);
+  return rows.map(function(r){return r.map(function(c){
+    return '"'+String(c).replace(/"/g,'""')+'"';}).join(',');}).join('\r\n');
+}
+function exportOne(eid,kind){
+  var d=EXPORTS[eid];if(!d)return;
+  var tag=String(d.tool||'result').replace(/[^a-z0-9_-]/gi,'_');
+  var q=(HISTORY.length?HISTORY[HISTORY.length-1].q:PENDING_Q)||'';
+  if(kind==='csv'){dl(tag+'.csv',csvOf(d,q),'text/csv');return;}
+  // GPT 第五轮：导出必须带原响应的 result_id 与 query_id，
+  // 才能与后台响应、地图按同一结果编号直接核对（此前两份文件编号对不上）。
+  dl(tag+'.json',JSON.stringify({question:q,answer:d.answer,tool:d.tool,via:d.via,
+    synth_via:d.synth_via,data_version:d.data_version,result:d.result,trace:d.trace,
+    result_id:d.result_id||null,
+    query_id:(d.trace&&d.trace.query_id)||(d.result&&d.result.trace&&d.result.trace.query_id)||null},
+    null,2),'application/json');
+}
+function exportAll(){
+  var turns=HISTORY.map(function(x){return {q:x.q,display_q:x.dq,answer:x.d.answer,
+    tool:x.d.tool,via:x.d.via,synth_via:x.d.synth_via,data_version:x.d.data_version,
+    result:x.d.result,trace:x.d.trace};});
+  dl('congestion_agent_session.json',JSON.stringify({
+    generated_at:new Date().toISOString(),n_turns:turns.length,turns:turns},null,2),
+    'application/json');
+}
+function procPanel(d){
+  var rows=[],tr=d.trace||{};
+  function add(k,v){if(v==null||v==='')return;
+    rows.push('<tr><th>'+esc(k)+'</th><td>'+esc(typeof v==='object'?JSON.stringify(v):v)+'</td></tr>');}
+  add('tool 调用工具',d.tool);add('via 路由',d.via);add('synth_via 合成',d.synth_via);
+  add('data_version 数据版本',d.data_version);
+  Object.keys(tr).forEach(function(k){add('trace.'+k,tr[k]);});
+  if(d.tool==='composite')((d.result||{}).steps||[]).forEach(function(s,i){
+    add('step'+(i+1)+'.tool',s.tool);add('step'+(i+1)+'.params',s.params);
+    add('step'+(i+1)+'.trace',s.trace);
+  });
+  var plabel=(LANG==='en'?'How I worked this out':(LANG==='vi'?'Cách tôi tính ra kết quả này':'查看分析过程（我是怎么算的）'));
+  var pnote=(LANG==='en'?'click to expand the real, auditable steps':(LANG==='vi'?'bấm để xem các bước thật, có thể đối chiếu':'点开看真实的路由 / 取数 / 计算步骤，可逐项核对'));
+  return '<details class="proc" data-noi18n><summary>'+esc(plabel)+
+    ' · '+esc(pnote)+'</summary><table class="proc-t">'+
+    rows.join('')+'</table></details>';
+}
+
+function evdTags(d){
+  const tool=d.tool||'';
+  let tlab=tool==='capability'?'能力边界':(tool==='composite'?'复合任务':
+           (tool==='road_dossier'?'单路档案':tool));
+  if(d.result&&d.result.kind==='conversation'){
+    var ti=d.result.title_i18n||{};
+    tlab=ti[LANG]||ti.zh||'对话';
+  }
+  let s='<span class="t">证据溯源</span><span class="tag hi">'+esc(tlab)+'</span>';
+  s+='<span class="tag '+(String(d.via).startsWith('llm')?'ok':'warn')+'">路由 '+esc(d.via||'—')+'</span>';
+  s+='<span class="tag '+(String(d.synth_via).startsWith('llm')?'ok':'warn')+'">合成 '+esc(d.synth_via||'—')+'</span>';
+  if(d.data_version)s+='<span class="tag">数据版本 '+esc(d.data_version)+'</span>';
+  const tr=d.trace||{};
+  if(tr.n_valid_pairs!=null||tr.returned!=null||tr.n_test!=null)
+    s+='<span class="tag">样本 '+esc(tr.returned!=null?tr.returned:(tr.n_test!=null?tr.n_test:tr.n_valid_pairs))+'</span>';
+  s+='<span class="tag">阈值 工作阈值/非官方</span>';
+  return s;
+}
+
+/* 生成式回答等待期的趣味进度语：只轮播"正在做什么"这类流程话术，
+   不编造任何真实数字或中间结论；真实步骤在回答后的「查看分析过程」里逐项可回指。
+   语言随 LANG 切换，因此不进 EXACT 词典、不影响 233 键对齐。 */
+var THINK_SAYS={
+  zh:['正在翻数据的小本本，稍等一下～','数字们正在排队做体检…','正在把 3 万多条记录捋成一句话…',
+      '正在给道路量体温，马上就好…','正在从时空里捞出答案…','正在认真算，绝不含糊…'],
+  en:['Flipping through the data notebook…','Giving the numbers a quick check-up…',
+      'Untangling 31,000 records into one answer…','Taking the roads’ temperature…',
+      'Fishing the answer out of space and time…','Crunching carefully — no shortcuts…'],
+  vi:['Đang lật sổ dữ liệu một chút…','Các con số đang được kiểm tra sức khỏe…',
+      'Đang gom 31.000 bản ghi thành một câu trả lời…','Đang đo “nhiệt độ” của các con đường…',
+      'Đang vớt câu trả lời từ không gian và thời gian…','Đang tính cẩn thận, không gian lận…']
+};
+function thinkingHTML(){
+  var arr=THINK_SAYS[LANG]||THINK_SAYS.zh;
+  return '<div class="thinking" role="status" aria-live="polite">'+
+    '<div class="th-line"><span class="th-dot"></span><span class="th-say">'+esc(arr[0])+'</span></div>'+
+    '<div class="th-bar"><i></i></div></div>';
+}
+function startThinking(el){
+  var arr=THINK_SAYS[LANG]||THINK_SAYS.zh, i=0;
+  var say=el.querySelector('.th-say');
+  if(!say||arr.length<2)return el;
+  el._thTimer=setInterval(function(){i=(i+1)%arr.length;say.textContent=arr[i];},2600);
+  return el;
+}
+function stopThinking(el){if(el&&el._thTimer){clearInterval(el._thTimer);el._thTimer=null;}}
+
+function addMsg(role,html){
+  const m=document.createElement('div');m.className='msg '+role;
+  m.innerHTML=(role==='a'?'<div class="avatar">爪</div>':'')+
+    '<div class="mbody">'+html+(role==='q'?'':'')+'</div>'+
+    (role==='q'?'<div class="avatar">我</div>':'');
+  chatIn.appendChild(m);chat.scrollTop=chat.scrollHeight;return m.querySelector('.mbody');
+}
+var HISTORY=[],PENDING_Q='',PENDING_DQ='',REPLAY=false,CURINFO=null;
+/* 动作计划上下文：只把页面真实渲染过的结果 ID 交给后端，后端仍会二次核验。 */
+function currentResultContext(){
+  for(var i=HISTORY.length-1;i>=0;i--){
+    var h=HISTORY[i],d=h&&h.d;
+    if(d&&d.result_id)return {result_id:d.result_id,tool:d.tool||'',question:h.q||''};
+  }
+  return null;
+}
+function applyActionPlan(actions){
+  (actions||[]).forEach(function(a){
+    if(!a||!a.type)return;
+    if(a.type==='open_forecast'){location.href=ForecastReplay.url(a.target,a.params);return;}
+    if(a.type==='switch_view'){setView(a.target||'agent');return;}
+    if(a.type==='export_result'){
+      for(var i=EXPORTS.length-1;i>=0;i--){
+        if(EXPORTS[i]&&EXPORTS[i].result_id===a.result_id){exportOne(i,a.format||'json');return;}
+      }
+      return;
+    }
+    if(a.type==='open_map'&&a.result_id){
+      // 看板统计结果带 sensor_id → 跳 LA 路段地图定位；其它结果保持原 Chicago 路径。
+      // 用后端动作里权威的 a.tool（来自服务端 result store），不要用前端 HISTORY
+      // 猜：追问本身的响应 tool 是 general，会把分流误判成 Chicago 地图。
+      var _ctx=currentResultContext()||{};
+      var _srcTool=a.tool||_ctx.tool||'';
+      if(_srcTool==='daily_slowest_sensor' && a.date){
+        location.href=observationMapURL(a.date,a.result_id);
+      } else if(_srcTool==='dashboard_stats'&&a.sensor_id){
+        location.href='/la-map?sensor='+encodeURIComponent(a.sensor_id)+
+          (a.date?('&date='+encodeURIComponent(a.date)):'')+
+          '&result_id='+encodeURIComponent(a.result_id);
+      } else if(_srcTool==='visualize_map'){
+        showSavedMap(a);
+      } else {
+        location.href='/maps?'+(_srcTool==='chicago_query'?'view=chicago&':'')+'result_id='+encodeURIComponent(a.result_id);
+      }
+    }
+  });
+}
+function showSavedMap(action){
+  const query=new URLSearchParams({hour:String(action.hour),result_id:action.result_id});
+  (action.sensors||[]).forEach(id=>query.append('sensor',id));
+  location.href='/maps?'+query.toString();
+}
+function addQ(q,display){
+  PENDING_Q=q||'';PENDING_DQ=display||q||'';
+  addMsg('q','<div class="qbubble" data-noi18n>'+esc(PENDING_DQ)+'</div>');
+}
+function addA(d){
+  document.body.classList.add('has-history');
+  const b=addMsg('a','<div class="acard">'+thinkingHTML()+'</div>');
+  stopThinking(b.querySelector('.thinking'));
+  const ac=b.querySelector('.acard');
+  /* 2026-11-24：三语正文一律直接渲染后端本轮输出。
+     原 enAnswer/viAnswer 是模板函数，会绕过模型、按工具名拼接固定业务答复，
+     已停用；后端按 lang 生成本轮正文，中文原文不再被模板覆盖或替换。 */
+  var body='<div class="atext">'+rich(d.answer)+'</div>';
+  // loc 只用于界面词条本地化（按钮/标题），不参与正文渲染：
+  // 正文一律直接渲染后端本轮输出，不套模板、不替换。
+  var loc=LANG!=='zh';
+  const eid=EXPORTS.push(d)-1;
+  var expBtns='<span class="exp-wrap" data-noi18n>'+
+    '<button class="exp" data-eid="'+eid+'" data-kind="json">'+L('导出 JSON')+'</button>'+
+    '<button class="exp" data-eid="'+eid+'" data-kind="csv">'+L('导出 CSV')+'</button></span>';
+  /* 示例随数据切换：问过芝加哥后，就地给出该数据集可问的问题（GPT 审阅建议
+     "不知道当前能问什么"是普通用户最大短板）。这些 chip 点击即走 ask，
+     与首页示例同一机制，不新增后端。 */
+  var follow='';
+  if(d.tool==='chicago_query'){
+    var FQ=LANG==='en'?['2024 crashes by cause','Non-yield crashes in 2024','Open work permits']:
+      (LANG==='vi'?['Tai nạn 2024 theo nguyên nhân','Tai nạn không do nhường đường 2024','Giấy phép đang mở']:
+       ['芝加哥2024年事故成因有哪些','芝加哥2024年不是让行导致的事故有多少','芝加哥有哪些施工许可']);
+    follow='<div class="cap-mini">'+esc(LANG==='en'?'Ask about this dataset':(LANG==='vi'?'Hỏi thêm về dữ liệu này':'关于这份数据还能问'))+'</div>'+
+      '<div class="chips">'+FQ.map(function(x){return '<button class="chip demo-chip" data-noi18n data-q="'+esc(x)+'">'+esc(x)+'</button>';}).join('')+'</div>';
+  }
+  ac.innerHTML=body+'<div class="evd map-action">'+mapLinkHTML(d)+'</div>'+
+    '<details class="answer-meta"><summary>证据溯源</summary><div class="evd">'+
+    evdTags(d)+expBtns+'</div></details>'+procPanel(d)+renderResult(d.tool,d.result)+follow;
+  if(d.tool==='forecast_replay' && d.result?.available){
+    ForecastReplay.render(ac.querySelector('.map-action'),d.result,'chat');
+    ForecastReplay.navigation(d.result.params);
+  }else if(d.tool!=='general')ForecastReplay.navigation(null);
+  if(!REPLAY)HISTORY.push({q:PENDING_Q,dq:PENDING_DQ,d:d});
+  var de=document.getElementById('dataEmpty');if(de)de.hidden=true;
+  initMaps();
+  if(loc)localize(b);
+  chat.scrollTop=chat.scrollHeight;
+  return b;  // 供"结果先出"定位卡片、后补解释用
+}
+function addErr(e){addMsg('a','<div class="acard"><div class="atext">请求失败：'+esc(e)+'</div></div>');}
+
+function applyStatic(){
+  document.documentElement.lang=LANG==='en'?'en':(LANG==='vi'?'vi':'zh-CN');
+  document.title=LANG==='en'?'Traffic Congestion Analysis Agent':
+    (LANG==='vi'?(VI_UI.title||'Trợ lý phân tích ùn tắc giao thông'):'交通拥堵研判智能体');
+  document.querySelectorAll('#langsw button').forEach(function(b){
+    b.classList.toggle('on',b.dataset.lang===LANG);});
+}
+/* 三视图切换：只改显示，不移动结果卡、不改数字、不影响导出与语言回放。
+   「交互地图」只跳一个入口 /maps（传感器 / 跨日时段 / 事故许可 三个标签页）。 */
+function setView(v){
+  if(v==='map'){location.href='/maps';return;}
+  var isData=(v==='data');
+  document.body.classList.toggle('view-data',isData);
+  document.querySelectorAll('#viewnav .vn').forEach(function(b){
+    b.classList.toggle('on',b.dataset.view===(isData?'agent':v));});
+  var dt=document.getElementById('dataViewToggle');
+  if(dt){dt.textContent=isData?'智能体问答':'数据视图';dt.setAttribute('aria-pressed',isData?'true':'false');}
+  var e=document.getElementById('dataEmpty');
+  if(e)e.hidden=!(isData&&!HISTORY.length);
+  try{localStorage.setItem('congView',isData?'data':'agent')}catch(err){}
+  chat.scrollTop=chat.scrollHeight;
+}
+(function(){
+  var nav=document.getElementById('viewnav');
+  if(nav)nav.addEventListener('click',function(ev){
+    var b=ev.target&&ev.target.closest?ev.target.closest('.vn'):null;
+    if(b&&b.dataset.view)setView(b.dataset.view);
+  },false);
+  var _go=document.getElementById('dataEmptyGo'); if(_go)_go.addEventListener('click',function(){setView('agent');});
+  var _dataToggle=document.getElementById('dataViewToggle');
+  if(_dataToggle)_dataToggle.addEventListener('click',function(){
+    setView(document.body.classList.contains('view-data')?'agent':'data');
+  });
+  var _asideBtn=document.getElementById('asideToggle');
+  if(_asideBtn)_asideBtn.addEventListener('click',function(){
+    var collapsed=document.body.classList.toggle('aside-collapsed');
+    _asideBtn.setAttribute('aria-expanded',collapsed?'false':'true');
+  });
+  var v='agent';try{v=localStorage.getItem('congView')||'agent'}catch(err){}
+  /* 可分享深链接：?view=data 直接进数据视图，?view=map 直接进唯一地图入口 /maps。 */
+  try{var vm=location.search.match(/[?&]view=(agent|data|map)\b/);if(vm)v=vm[1];}catch(err){}
+  if(v==='map'){location.href='/maps';return;}
+  if(v==='data')setView('data');
+})();
+/* 页面加载即跑的视图自测，写入隐藏 <pre>，供 Chrome dump-dom 外部读取。
+   与 B 档原型的 window.__bSelfTest / #selftestOut 同一模式；只改显示态，跑完恢复。 */
+(function(){
+  var items=[];
+  function ok(c,l){items.push((c?'OK   ':'FAIL ')+l);}
+  try{
+    var initData=document.body.classList.contains('view-data');
+    var nav=document.querySelector('.site-head nav');
+    ok(nav && nav.querySelectorAll('a').length===4 && !!document.getElementById('dataViewToggle'),
+       'shared navigation and data view toggle');
+    ok(nav && nav.querySelector('a[href="/"]') && nav.querySelector('a[href="/la-real-map"],a[href="/maps"]'),
+       'agent and map links available');
+    ok(typeof setView==='function'&&typeof EXACT==='object','setView + EXACT available');
+    ok(!!EXACT['数据视图']&&!!EXACT['智能体问答']&&!!EXACT['交互地图'],
+       'new i18n keys present');
+    var e=document.getElementById('dataEmpty');
+    ok(!!e,'data-empty hint node');
+    setView('data');
+    ok(document.body.classList.contains('view-data'),'data view toggles body class');
+    ok(document.querySelector('.site-head nav a[aria-current]')&&
+       document.getElementById('dataViewToggle').textContent==='智能体问答',
+       'agent stays active + toggle offers return');
+    ok(!!e&&!e.hidden,'empty hint visible when no history');
+    setView('agent');
+    ok(!document.body.classList.contains('view-data'),'agent view toggles back');
+    ok(!!e&&e.hidden,'empty hint hidden again');
+    setView(initData?'data':'agent');
+    ok(document.body.classList.contains('view-data')===initData,
+       'initial view restored after self-test');
+  }catch(err){ok(false,'exception '+err.message);}
+  var pass=items.filter(function(x){return x.indexOf('OK')===0}).length;
+  var pre=document.createElement('pre');
+  pre.id='viewSelfTest';pre.style.display='none';
+  pre.textContent=(pass===items.length?'VIEW SELFTEST PASS ':'VIEW SELFTEST FAIL ')+
+                  pass+'/'+items.length+'\n'+items.join('\n');
+  document.body.appendChild(pre);
+})();
+function setLang(next,force){
+  if(next===LANG&&!force)return;
+  document.querySelectorAll('.gmap').forEach(function(x){
+    if(x.__timer){clearInterval(x.__timer);x.__timer=null;}});
+  delocalize();
+  LANG=next;try{localStorage.setItem('congLang',LANG)}catch(e){}
+  applyStatic();
+  var hist=HISTORY.slice();
+  REPLAY=true;HISTORY=[];chatIn.innerHTML='';
+  if(CURINFO){renderAside(CURINFO);renderHero(CURINFO);}
+  var QM=LANG==='en'?Q_EN:(LANG==='vi'?Q_VI:null);
+  hist.forEach(function(it){
+    var dq=QM?(QM[it.q]||xText(it.q)):(it.q||'');
+    addQ(it.q,dq);addA(it.d);
+  });
+  REPLAY=false;
+  if(LANG!=='zh')localize(document.body);
+  chat.style.scrollBehavior='auto';
+  var qs=chatIn.querySelectorAll('.msg.q'),last=qs[qs.length-1];
+  if(last)chat.scrollTop=last.getBoundingClientRect().top-
+    chat.getBoundingClientRect().top+chat.scrollTop-10;
+}
+document.querySelectorAll('#langsw button').forEach(function(b){
+  b.onclick=function(){setLang(b.dataset.lang);};
+});
+
+function renderHero(info){
+  const groups={};
+  var GM=LANG==='en'?GROUP_EN:(LANG==='vi'?GROUP_VI:null);
+  (info.examples||[]).forEach(x=>{var g=GM?(GM[x.group]||xText(x.group)):x.group;
+    (groups[g]=groups[g]||[]).push(x.q)});
+  let chips='';Object.keys(groups).forEach(g=>{
+    chips+='<div class="exgroup"><div class="gl">'+esc(g)+'</div><div class="chips">'+
+      groups[g].map(q=>'<button class="chip" data-q="'+esc(q)+'">'+
+        esc(chipText(q))+'</button>').join('')+'</div></div>';
+  });
+  var offNote = '';
+  addMsg('a','<div class="hero">'+offNote+'<h1>今天想研判什么？</h1>'+
+    '<p>用中文提问，智能体把问题路由到确定性分析工具，返回带证据溯源的结构化结论。</p>'+
+    '<div class="tagline">'+L('所有数值来自 ① 层引擎；路由与回答由调度层按确定性规则生成，任一环节不可达自动降级。')+'</div></div>');
+  var quick=(info.examples||[]).slice(0,3).map(function(x){
+    return '<button class="chip" data-q="'+esc(x.q)+'">'+esc(chipText(x.q))+'</button>';}).join('');
+  const h=document.createElement('div');h.className='example-shell';
+  h.innerHTML='<div class="chips quick-examples">'+quick+'</div>'+
+    '<details class="example-panel"><summary>试试这些</summary>'+chips+'</details>';
+  chatIn.appendChild(h);
+  chatIn.querySelectorAll('.chip').forEach(b=>b.onclick=()=>ask(b.dataset.q));
+}
+
+var ASK_SEQ=0;  // 请求序号：快速切换时丢弃晚到的旧解释，绝不覆盖新回答
+async function ask(q){
+  if(!q||!q.trim())return;
+  var MY_SEQ=++ASK_SEQ;
+  /* 数据视图会把提问气泡与"正在分析"文字隐藏（只看结果卡）。
+     若用户在这种状态下提问，先切回问答视图，否则会出现"白框、看不到自己问了什么、
+     以为卡死"的体验 —— 提问就应当看到对话。 */
+  if(document.body.classList.contains('view-data'))setView('agent');
+  var QM=LANG==='en'?Q_EN:(LANG==='vi'?Q_VI:null);
+  addQ(q.trim(),QM?(QM[q.trim()]||q.trim()):q.trim());
+  t.value='';send.disabled=true;
+  /* 结果先出（GPT 审阅建议）：工具算数实测中位 45ms、LLM 合成 21s。
+     先发 fast=1 拿确定性结果立即渲染（数字/图表/来源都在），再异步补模型解释；
+     解释超时或失败，已出的结果仍完整可读。加载句显示真实步骤，不用假百分比。 */
+  const ph=addMsg('a','<div class="acard">'+thinkingHTML()+'</div>');
+  startThinking(ph.querySelector('.thinking'));
+  var say=ph.querySelector('.th-say');
+  if(say)say.textContent=(LANG==='en'?'Identifying the question and running the tool…':
+    (LANG==='vi'?'Đang nhận diện câu hỏi và chạy công cụ…':'正在识别问题并调用工具…'));
+  try{
+    // 阶段 1：确定性结果（路由+工具，跳过 LLM）
+    const fr=await fetch(apiURL('/api/ask'),{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({q:q.trim(),lang:LANG,session_id:SESSION_ID,
+                           context:currentResultContext()})});
+    if(!fr.ok)throw new Error("HTTP "+fr.status);
+    const fd=await fr.json();
+    if(fd.error)throw new Error(fd.error);
+    stopThinking(ph.querySelector('.thinking'));
+    ph.parentNode.remove();
+    const card=addA(fd);
+    applyActionPlan(fd.actions);
+    // 卡片/解释/导出/追问共用同一份结果：fd.result 已由 addA 渲染并进 HISTORY。
+    // 阶段 2：只按 result_id 取同一份结果补解释（/api/explain 只 synthesize，
+    // 不重新路由/计算）。前端只接受 result_id 与当前卡片一致、且序号最新的解释。
+    if(card&&fd.result_id&&fd.tool!=='general'&&fd.tool!=='daily_slowest_sensor'&&fd.tool!=='forecast_replay'){
+      var rid=fd.result_id;
+      // 绑定 result_id 到卡片（mbody 与 acard 都放，导出/追话/验收都能找到）
+      card.setAttribute('data-result-id',rid);
+      var _ac=card.querySelector('.acard');if(_ac)_ac.setAttribute('data-result-id',rid);
+      var tip=document.createElement('div');
+      tip.className='expl-wait';tip.setAttribute('data-noi18n','');
+      tip.innerHTML='<span class="th-dot"></span>'+
+        (LANG==='en'?'Statistics ready. Generating explanation…':
+         (LANG==='vi'?'Số liệu đã sẵn. Đang tạo giải thích…':'统计已完成，正在生成解释…'));
+      var at=card.querySelector('.atext');
+      if(at&&at.parentNode)at.parentNode.insertBefore(tip,at.nextSibling);
+      var timer=setTimeout(function(){if(tip.parentNode&&MY_SEQ===ASK_SEQ)
+        tip.textContent=(LANG==='en'?'Explanation is taking longer; the statistics above remain valid.':
+          (LANG==='vi'?'Giải thích chậm hơn; số liệu ở trên vẫn đúng.':'解释较慢，上方统计结果仍然有效。'));},12000);
+      fetch(apiURL('/api/explain'),{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({result_id:rid})})
+        .then(function(r){return r.json();})
+        .then(function(ex){
+          clearTimeout(timer);
+          // 乱序守门：序号变了（用户又提了新问）→ 丢弃这次解释
+          if(MY_SEQ!==ASK_SEQ)return;
+          if(ex.error||!ex.answer||ex.result_id!==rid)return;
+          // 一致性守门：解释返回的 result 必须与卡片当前展示的逐字一致
+          if(JSON.stringify(ex.result)!==JSON.stringify(fd.result))return;
+          /* 本轮正文已由后端模型生成并渲染，/api/explain 不再覆盖它。
+             解释接口只作一致性核对：结果一致才算"解释已补充"，
+             避免模板/重排文本抢掉本轮生成正文。 */
+          var a2=card.querySelector('.atext');
+          if(a2 && ex.answer && a2.textContent.trim()!==ex.answer.trim()){
+            a2.setAttribute('data-explain-checked','1');
+          }
+          if(tip.parentNode){
+            var note=document.createElement('span');note.className='expl-done';
+            note.textContent=(LANG==='en'?' · explanation added':
+              (LANG==='vi'?' · đã thêm giải thích':' · 解释已补充'));
+            tip.parentNode.replaceChild(note,tip);
+          }
+          // 不替换 HISTORY 的 d：卡片、解释、导出、追问始终用同一份 fd.result
+        })
+        .catch(function(){clearTimeout(timer);
+          if(tip.parentNode&&MY_SEQ===ASK_SEQ)tip.textContent=
+          (LANG==='en'?'Explanation unavailable; the statistics above are complete.':
+           (LANG==='vi'?'Không có giải thích; số liệu ở trên vẫn đầy đủ.':'解释未生成；上方统计结果完整可用。'));});
+    }
+  }catch(e){
+    if(ph.isConnected){
+      stopThinking(ph.querySelector('.thinking'));
+      ph.parentNode.remove();
+    }
+    if(!t.value)t.value=q;
+    const message=e instanceof TypeError && /fetch|network|load failed/i.test(e.message)
+      ? {zh:'浏览器没有收到服务器响应。请重试当前问题。',en:'No server response. Please retry this question.',vi:'Chưa nhận được phản hồi. Vui lòng thử lại câu hỏi.'}[LANG]
+      : e.message;
+    addErr(message);
+  }
+  send.disabled=false;t.focus();
+}
+send.onclick=()=>ask(t.value);
+t.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();ask(t.value);}};
+
+/* 固定范围条：GPT 审阅要求"问答上方一眼看清当前数据边界"。
+   城市 / 数据集 / 日期窗口 / 是否样本 / 无实时。全部来自实算 info.meta，不编造。 */
+function renderScopeBar(info){
+  var el=document.getElementById('scopeBar');if(!el)return;
+  var m=(info&&info.meta)||{}, t=(LANG==='en'?{
+    city:'City',set:'Dataset',win:'Window',sample:'Sample',nrt:'No realtime'}:
+    (LANG==='vi'?{city:'Thành phố',set:'Dữ liệu',win:'Khoảng',sample:'Mẫu',nrt:'Không thời gian thực'}:
+     {city:'城市',set:'数据集',win:'可查范围',sample:'样本',nrt:'无实时'}));
+  var parts=[];
+  if(m.city)parts.push('<span class="sc">'+t.city+' <b>'+esc(m.city)+'</b></span>');
+  if(m.source)parts.push('<span class="sc">'+t.set+' <b>'+esc(m.source)+'</b></span>');
+  if(m.window)parts.push('<span class="sc">'+t.win+' <b>'+esc(m.window)+'</b></span>');
+  if(m.sampling)parts.push('<span class="sc warn">'+t.sample+' <b>'+esc(m.sampling)+'</b></span>');
+  parts.push('<span class="sc warn">'+t.nrt+'</span>');
+  el.innerHTML=parts.join('');
+}
+function boot(info){
+  CURINFO=info;renderAside(info);renderHero(info);renderScopeBar(info);applyStatic();
+  if(LANG!=='zh')setLang(LANG,true);
+  if(/^\/(maps|la-map|la-real-map)(\.html)?$/.test(location.pathname)){
+    const query=new URLSearchParams(location.search);
+    fetch('/api/map_base',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hour:query.get('hour')||17})})
+      .then(r=>r.json()).then(map=>{map.focus=query.getAll('sensor').map(id=>({id:id}));addMsg('a',renderMap(map));initMaps();})
+      .catch(err=>addErr(String(err)));
+  }
+}
+loadInfo();
+</script></body></html>

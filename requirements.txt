@@ -1,0 +1,5 @@
+# 核心 Web 服务 / 分析引擎的全部第三方依赖，其余均为 Python 标准库。
+# 报告与 PPT 生成（python-docx / python-pptx）、二维码（qrcode）只在本地工具里用，
+# 部署 HTTP 服务时不需要。
+h5py>=3.8
+numpy>=1.24
