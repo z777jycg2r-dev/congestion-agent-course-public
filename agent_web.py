@@ -929,8 +929,13 @@ class Handler(BaseHTTPRequestHandler):
                     else _read_static_binary(_DATA_PAGE))
             self._send(200, page, "text/html; charset=utf-8")
             return
+        if self.agent.ds.source != "METR-LA" and u.path == "/api/dashboard":
+            from engine.analytics import daily_profile
+            profile = daily_profile(self.agent.ds)
+            self._send(200, {key: profile.get(key) for key in ("date", "hourly")})
+            return
         if (self.agent.ds.source != "METR-LA" and
-                u.path in ("/api/dashboard", "/api/dashboard_daily", "/api/la_observed_speed")):
+                u.path in ("/api/dashboard_daily", "/api/la_observed_speed")):
             self._send(404, {"error": "当前数据源未提供该统计"})
             return
         if u.path == "/forecast-replay.js":

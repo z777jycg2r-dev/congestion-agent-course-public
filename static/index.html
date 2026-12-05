@@ -1298,7 +1298,7 @@ function initMaps(){
     var svg=root.querySelector('svg'),canvas=root.querySelector('.gm-canvas'),
         tip=root.querySelector('.gm-tip'),slider=root.querySelector('.gm-slider'),
         play=root.querySelector('.gm-play'),reset=root.querySelector('.gm-reset');
-    applyHour(idx,r.hour||17);
+    applyHour(idx,r.hour ?? 17);
     slider.oninput=function(){applyHour(idx,Number(slider.value));};
     root.querySelectorAll('.gm-series i').forEach(function(bar){
       bar.onclick=function(){applyHour(idx,Number(bar.dataset.h));};
@@ -1762,10 +1762,14 @@ function setView(v){
                   pass+'/'+items.length+'\n'+items.join('\n');
   document.body.appendChild(pre);
 })();
+const mapRoute=/^\/(maps|la-map|la-real-map)(\.html)?$/.test(location.pathname);
+let routeMap=null;
 function setLang(next,force){
   if(next===LANG&&!force)return;
   document.querySelectorAll('.gmap').forEach(function(x){
     if(x.__timer){clearInterval(x.__timer);x.__timer=null;}});
+  const mapSlider=mapRoute && chatIn.querySelector('.gm-slider');
+  if(routeMap && mapSlider)routeMap.hour=Number(mapSlider.value);
   delocalize();
   LANG=next;try{localStorage.setItem('congLang',LANG)}catch(e){}
   applyStatic();
@@ -1789,6 +1793,13 @@ document.querySelectorAll('#langsw button').forEach(function(b){
 });
 
 function renderHero(info){
+  if(mapRoute){
+    if(routeMap){
+      addMsg('a',renderMap(routeMap));
+      initMaps();
+    }
+    return;
+  }
   const groups={};
   var GM=LANG==='en'?GROUP_EN:(LANG==='vi'?GROUP_VI:null);
   (info.examples||[]).forEach(x=>{var g=GM?(GM[x.group]||xText(x.group)):x.group;
@@ -1925,10 +1936,15 @@ function renderScopeBar(info){
 function boot(info){
   CURINFO=info;renderAside(info);renderHero(info);renderScopeBar(info);applyStatic();
   if(LANG!=='zh')setLang(LANG,true);
-  if(/^\/(maps|la-map|la-real-map)(\.html)?$/.test(location.pathname)){
+  if(mapRoute){
     const query=new URLSearchParams(location.search);
     fetch('/api/map_base',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hour:query.get('hour')||17})})
-      .then(r=>r.json()).then(map=>{map.focus=query.getAll('sensor').map(id=>({id:id}));addMsg('a',renderMap(map));initMaps();})
+      .then(r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json();})
+      .then(map=>{
+        map.focus=query.getAll('sensor').map(id=>({id:id}));
+        routeMap=map;
+        renderHero(info);
+      })
       .catch(err=>addErr(String(err)));
   }
 }

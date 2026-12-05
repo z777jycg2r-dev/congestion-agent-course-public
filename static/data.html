@@ -1,26 +1,65 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>数据说明</title>
 <link rel="stylesheet" href="/site.css"><style>
 *{box-sizing:border-box}body{margin:0;background:#f6f7f9;color:#182431;font:15px/1.65 system-ui,sans-serif}main{max-width:850px;margin:32px auto;padding:0 16px}section{background:white;border:1px solid #dfe3e8;border-radius:12px;padding:18px 22px;margin-bottom:16px}h1{font-size:22px}h2{font-size:16px;margin:0}pre{white-space:pre-wrap;font:inherit}code{overflow-wrap:anywhere}
-</style></head><body><!--site-header--><main><h1 id="title"></h1><section><h2 id="current"></h2><pre id="facts" aria-live="polite"></pre></section><section><h2 id="add"></h2><p id="fields"></p><code>road_id, road_name, timestamp, congestion_index[, speed, congestion_mileage]</code><p id="extra"></p></section></main>
+
+#hours{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.25rem 1rem}
+#hours li{display:grid;grid-template-columns:3.2rem 1fr 3rem;align-items:center;gap:.35rem;font-variant-numeric:tabular-nums}#hours meter{width:100%}
+</style></head><body><!--site-header--><main><h1 id="title"></h1><section><h2 id="current"></h2><pre id="facts" aria-live="polite"></pre></section><section id="profile" hidden><h2 id="hourTitle"></h2><p id="hourNote"></p><ol id="hours"></ol></section><section id="connect"><h2 id="add"></h2><p id="fields"></p><code>road_id, road_name, timestamp, congestion_index[, speed, congestion_mileage]</code><p id="extra"></p></section></main>
 <script>
 const copy={
  zh:['数据说明','当前问答数据','接入其他地区','CSV 或 JSON 需要道路编号、名称、带时区的时间戳和口径一致的拥堵指数。速度和拥堵里程可选。','地图定位还需道路或传感器坐标。分析天气影响需要可按地点和时间关联的天气观测及对照时段。','记录','道路','分钟','读取数据失败'],
  en:['Data guide','Active analysis dataset','Connect another region','Supply a CSV or JSON with road ID, name, timestamp with timezone and a consistently defined congestion index. Speed and congested distance are optional.','Map locations need coordinates. Weather analysis requires matching observations by place and time and comparison periods.','records','roads','minutes','Could not load data'],
  vi:['Dữ liệu','Dữ liệu đang phân tích','Kết nối khu vực khác','CSV hoặc JSON cần mã đường, tên, thời gian có múi giờ và chỉ số ùn tắc thống nhất. Tốc độ và chiều dài ùn tắc là tùy chọn.','Định vị cần tọa độ. Phân tích thời tiết cần quan sát khớp theo vị trí và thời gian cùng giai đoạn đối chứng.','bản ghi','tuyến đường','phút','Không tải được dữ liệu']
 };
-let info=null, failed=false;
+const path=location.pathname.replace(/\.html$/,'');
+const dashboard=path==='/dashboard';
+const mapPage=['/maps','/la-map','/la-real-map'].includes(path);
+const views={
+ zh:['分析看板','交互地图','当前数据缺少地图点位。请用道路编号关联经纬度后再打开地图。','逐小时平均拥堵指数','观测记录最多的一天 · UTC+8 · 缺测显示为 —'],
+ en:['Dashboard','Sensor map','Map coordinates are missing. Link latitude and longitude to each road ID to display points.','Mean congestion index by hour','Day with the most observations · UTC+8 · gaps shown as —'],
+ vi:['Bảng phân tích','Bản đồ','Thiếu tọa độ. Hãy liên kết kinh độ và vĩ độ với mã đường để hiển thị các điểm.','Chỉ số ùn tắc trung bình theo giờ','Ngày có nhiều quan sát nhất · UTC+8 · giờ thiếu hiển thị —']
+};
+let info=null, failed=false, profile=null, profileFailed=false;
 function render(lang){
  const t=copy[lang]||copy.zh;
  document.documentElement.lang=lang==='zh'?'zh-CN':lang;
- document.title=t[0];
+ const v=views[lang]||views.zh;
  ['title','current','add','fields','extra'].forEach((id,i)=>document.getElementById(id).textContent=t[i]);
  document.getElementById('facts').textContent=info?
    [info.city+' · '+info.source, info.records+' '+t[5]+' · '+info.roads+' '+t[6]+' · '+info.slot+' '+t[7],info.date_from+' — '+info.date_to].join('\n'):
    (failed?t[8]:'…');
+ document.title=dashboard?v[0]:mapPage?v[1]:t[0];
+ document.getElementById('title').textContent=document.title;
+ if(mapPage)document.getElementById('extra').textContent=v[2];
+ document.getElementById('profile').hidden=!dashboard;
+ document.getElementById('connect').hidden=dashboard;
+ if(dashboard){
+   document.getElementById('hourTitle').textContent=v[3];
+   const note=document.getElementById('hourNote'), hours=document.getElementById('hours');
+   hours.replaceChildren();
+   note.textContent=profileFailed?t[8]:'…';
+   if(profile){
+     note.textContent=profile.date+' · '+v[4];
+     const max=Math.max(1,...profile.hourly.map(row=>row.mean??0));
+     for(const {hour,mean} of profile.hourly){
+       const li=document.createElement('li'),label=document.createElement('span'),value=document.createElement('span');
+       label.textContent=String(hour).padStart(2,'0')+':00';
+       const bar=document.createElement(mean==null?'span':'meter');
+       if(mean!=null){bar.max=max;bar.value=mean;bar.setAttribute('aria-label',label.textContent);}
+       value.textContent=mean==null?'—':mean.toFixed(2);
+       li.append(label,bar,value);hours.append(li);
+     }
+   }
+ }
  document.querySelectorAll('#langsw button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.lang===lang)));
 }
 let lang=localStorage.getItem('congLang')||'zh';
 document.querySelectorAll('#langsw button').forEach(b=>b.onclick=()=>{lang=b.dataset.lang;localStorage.setItem('congLang',lang);render(lang)});
 render(lang);
+if(dashboard){
+ fetch('/api/dashboard').then(r=>{if(!r.ok)throw Error();return r.json()})
+   .then(v=>{if(!Array.isArray(v.hourly))throw Error();profile=v;render(lang)})
+   .catch(()=>{profileFailed=true;render(lang)});
+}
 fetch('/api/info').then(r=>{if(!r.ok)throw Error();return r.json()}).then(v=>{info=v.meta;render(lang)}).catch(()=>{failed=true;render(lang)});
 </script></body></html>
