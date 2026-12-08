@@ -36,7 +36,7 @@ from engine.adapters import from_csv, from_metr_la, validate_csv, from_mapped_js
 from engine.llm_client import SJTUClient
 from engine.agent import TrafficAgent, TOOL_CATALOG
 import engine.action_plan as _action_plan
-from engine import hourly_speed, replay
+from engine import hourly_speed, replay, direct_queries
 
 
 TOOL_LABELS = {
@@ -1232,6 +1232,7 @@ class Handler(BaseHTTPRequestHandler):
             lang = payload.get("lang")
             if lang not in ("zh", "en", "vi"):
                 lang = "zh"
+            lang = direct_queries.language(q, lang)
             fast = payload.get("fast") is True
             # 会话 ID 由前端按标签页生成并持久化；不传则 agent 用 default，
             # 老客户端与回归脚本行为不变。
@@ -1256,6 +1257,31 @@ class Handler(BaseHTTPRequestHandler):
             return
         # 结构化动作链：只处理“对上一份真实结果做操作/复述”的追问。
         # 没有可信结果时不猜、不拿当前查询冒充上一份结果。
+        # Explicit multilingual references to a stored map result. Never infer a
+        # new date or hour from a request to open the previous result.
+        if direct_queries.is_map_followup(q):
+            ctx = trusted_context or _latest_result_for_session(session_id)
+            entry = (ctx or {}).get("entry") or {}
+            stored = entry.get("res") or {}
+            action = None
+            tool = entry.get("tool")
+            if ctx and entry.get("session_id") == session_id:
+                if tool == "daily_slowest_sensor" and stored.get("available") and any(
+                        point.get("lat") is not None for point in stored.get("matches", [])):
+                    action = {"type":"open_map", "tool":tool, "result_id":ctx["result_id"],
+                              "date":stored["date"]}
+                elif tool == "dashboard_stats" and stored.get("sensor_id") and stored.get("date_from") == stored.get("date_to"):
+                    action = {"type":"open_map", "tool":tool, "result_id":ctx["result_id"],
+                              "sensor_id":str(stored["sensor_id"]), "date":stored["date_from"]}
+            messages = {"en": ("Opening the same stored result on the map.", "Ask for a sensor on a specific historical date first, so I can open the correct map result."),
+                        "vi": ("Đang mở đúng kết quả đã lưu trên bản đồ.", "Hãy truy vấn cảm biến vào một ngày cụ thể trước để mở đúng kết quả trên bản đồ."),
+                        "zh": ("正在打开同一份地图结果。", "请先查询具体日期的传感器结果。")}
+            self._send(200, {"tool":"general", "via":"action-plan", "synth_via":"deterministic",
+                "answer":messages[lang][0 if action else 1], "actions":[action] if action else [],
+                "result_id":ctx["result_id"] if action else None,
+                "result":{"kind":"action_plan" if action else "action_clarify", "needs_user":not bool(action)},
+                "trace":{"tool":"action_plan", "query_executed":False}})
+            return
         new_query = self.agent.sensor_hour_date(q)
         if trusted_context and trusted_context.get("tool")==replay.TOOL and not replay.matches(q):
             target = "map" if re.search(r"地图|map|bản đồ",q,re.I) else "dashboard" if re.search(r"看板|仪表盘|dashboard",q,re.I) else None
