@@ -967,6 +967,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(503, {"error": "dashboard data unavailable"})
             else:
                 self._send(200, b, "application/json; charset=utf-8")
+        elif u.path == "/api/la_map_daily":
+            from engine import map_daily
+            day = (parse_qs(u.query).get("date") or [""])[0]
+            try:
+                self._send(200, map_daily.query(self.agent.ds, day))
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
+            except (OSError, KeyError):
+                self._send(503, {"error": "Daily map data unavailable"})
         elif u.path == "/api/la_observed_speed":
             # 新增只读数据：W1 窗口 207 路 × 24 小时实测观测速度（非指数），
             # 供 /la-map 点击圆点时显示「该时段观测速度」。不改任何既有路由。
