@@ -855,6 +855,9 @@ def _read_static_binary(path):
         return None
 
 
+from engine import upload_service
+
+
 class Handler(BaseHTTPRequestHandler):
     agent = None
     llm = None
@@ -979,7 +982,14 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path in ("/", "/index.html"):
             self._send(200, _render_index(), "text/html; charset=utf-8")
         elif u.path == "/api/info":
-            self._send(200, build_info(Handler.agent, Handler.llm))
+            if self.headers.get("X-Dataset-ID"):
+                try:
+                    agent = upload_service.resolve(self.headers.get("X-Dataset-ID"), self.headers.get("X-Dataset-Token"))
+                    self._send(200, build_info(agent, agent.llm))
+                except upload_service.UploadError as exc:
+                    self._send(exc.status, exc.payload)
+            else:
+                self._send(200, build_info(Handler.agent, Handler.llm))
         elif u.path in ("/recurrence", "/recurrence.html"):
             rp = _render_recurrence_page()
             if rp is None:
@@ -1195,6 +1205,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path == "/api/upload":
+            try:
+                result = upload_service.receive(self.headers, self.rfile)
+            except upload_service.UploadError as exc:
+                self.close_connection = True
+                self._send(exc.status, exc.payload)
+                return
+            self._send(201, result)
+            return
         if u.path == "/api/map_result":
             self._handle_map_result()
             return
@@ -1229,6 +1248,19 @@ class Handler(BaseHTTPRequestHandler):
             session_id = payload.get("session_id")
             if session_id is not None:
                 session_id = str(session_id)[:128]
+            if "dataset_id" in payload:
+                if not q.strip():
+                    self._send(400, {"error": "请输入问题"})
+                    return
+                try:
+                    agent = upload_service.resolve(payload["dataset_id"], self.headers.get("X-Dataset-Token"))
+                except upload_service.UploadError as exc:
+                    self._send(exc.status, exc.payload)
+                    return
+                answer = agent.answer(q, lang=lang, fast=fast, session_id=session_id)
+                answer.update(dataset_id=agent.ds.version, data_version=agent.ds.version)
+                self._send(200, answer)
+                return
             trusted_context = _trusted_context(payload.get("context"))
             # 前端可能只带 session_id 而漏传 context.result_id；同一会话里
             # 服务端确实存过结果时回退到最近一次，避免追问被误判成"没有结果"。

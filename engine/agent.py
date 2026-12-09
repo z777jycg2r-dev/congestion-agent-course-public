@@ -2495,6 +2495,8 @@ class TrafficAgent:
 
     def _chicago_scope_facts(self):
         """读取当前 Chicago 数据目录，只用于能力说明，不触发事故/许可统计。"""
+        if self.ds.source == "uploaded_csv":
+            return {"available": False}
         if _map_query is None or os.environ.get("ENABLE_CHICAGO_QUERY") != "1":
             return {"available": False}
         try:

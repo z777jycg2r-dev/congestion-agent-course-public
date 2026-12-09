@@ -32,3 +32,11 @@ python agent_web.py --data json --feed https://example.org/traffic.json --city �
 ## 可选的历史数据
 
 本包只包含源码。使用洛杉矶真实数据、预测精度及地图图层时，需自行取得有权使用的 METR-LA、点位、按原实验格式生成的预测结果与地图数据。可选的地图快照位置为 data/la_map_snapshot.json，结构与原 LA 地图的 DATA 对象相同。实验入口位于 experiments/speed_replay 和 experiments/day_ahead_volume，实验还使用 scikit-learn、matplotlib，流量实验另用 pandas。未提供回放文件时，界面无法展示对应的历史预测和精度。
+
+## 上传自己的 CSV 后提问
+
+从首页选择 UTF-8 CSV。必填表头为 road_id、road_name、timestamp、congestion_index，可选 speed 和 congestion_mileage。时间使用 ISO 8601，无时区时间按 UTC+8 解释，本版分析槽宽为 15 分钟。空白可选数值作为缺失值，清洗报告提供丢弃行的原始行号和原因。
+
+上传成功后当前标签页自动选用这份数据。刷新可继续提问，选择“切回默认数据”可恢复原来的数据源。上传数据使用独立的确定性分析引擎；日期覆盖和可用计算取决于实际观测。无需长轮询。上传副本与问答记忆保存在服务进程内，部署时使用单 worker，重启后需重新上传。每个进程最多保留五份数据（含正在上传的预留名额），单份上限 10 MiB、十万条记录。
+
+接口 POST /api/upload 接收 multipart 字段 file。使用响应中的 dataset_id 查询时，在 POST /api/ask 的 JSON 中传 dataset_id，在 X-Dataset-Token 请求头中传回 access_token。访问令牌只应交给数据拥有者。此版本面向可信使用者共享的单进程服务；开放注册、用户配额和跨进程存储仍需由部署方提供。
