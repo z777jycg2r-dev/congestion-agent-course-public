@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 
 from engine.llm_client import SJTUClient
 from engine.plan import split_subquestions
-from engine import hourly_speed, replay
+from engine import hourly_speed, replay, direct_queries
 from engine.tools import (analyze_time_slots_tool, capability_tool, compare_periods,
                           daily_profile_tool, detect_anomalies_tool, predict_traffic,
                           query_traffic, retrieve_measures, road_dossier_tool,
@@ -3286,6 +3286,10 @@ class TrafficAgent:
         return None
 
     def _answer_impl(self, question, _composite=True, lang=None):
+        lang = direct_queries.language(question, lang or "zh")
+        direct = direct_queries.answer(self, question, lang)
+        if direct is not None:
+            return direct
         sig = self._signals(question)
         last = self._last_get() or {}
         prior = (last.get("result") or {}).get("params", {}) if last.get("tool") == replay.TOOL else {}

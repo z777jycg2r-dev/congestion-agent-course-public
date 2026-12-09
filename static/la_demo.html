@@ -83,6 +83,10 @@ body{display:flex;flex-direction:column;height:100dvh}.sensor-card{position:abso
 <div class="wrap">
   <div class="panel">
     <div class="tools">
+      <span id="dateControls" data-noi18n hidden style="align-items:center;gap:6px;flex-wrap:wrap">
+        <label><span id="dateLabel">Date</span> <input type="date" id="mapDate" min="2012-03-01" max="2012-06-27"></label>
+        <button type="button" id="weeklyMap">Weekly average (W1)</button>
+      </span>
       <label>时段 <input type="range" id="hour" min="0" max="23" value="17" step="1"><span class="hourbox" id="hourbox">17:00</span></label>
       <button id="play">▶ 自动回放</button>
       <label><input type="checkbox" id="showedges"> 近邻连线</label>
@@ -103,6 +107,7 @@ body{display:flex;flex-direction:column;height:100dvh}.sensor-card{position:abso
 
       <div id="map"></div>
     </div>
+    <div class="status" id="mapPeriod" data-noi18n hidden aria-live="polite"></div>
     <div class="status" id="status">当前模式：离线街道快照 + 传感器叠加（零网络请求）。</div>
     <div class="legend" id="legend"></div>
   </div>
@@ -119,7 +124,7 @@ body{display:flex;flex-direction:column;height:100dvh}.sensor-card{position:abso
       <input type="search" id="sensorId" required placeholder="ID"><button type="submit" aria-label="定位 / Locate">⌖</button><output id="locateStatus" aria-live="polite"></output>
     </form>
     <details class="card"><summary><span class="ui-zh">询问当前数据</span><span class="ui-en">Ask about the data</span><span class="ui-vi">Hỏi về dữ liệu</span></summary>
-      <form id="mapAsk"><input id="mapQuestion" aria-label="问题 / Question" required><button type="submit">↵</button></form><p id="mapAnswer" aria-live="polite"></p></details>
+      <form id="mapAsk"><input id="mapQuestion" aria-label="问题 / Question" required><button type="submit">↵</button></form><p id="mapAnswer" aria-live="polite"></p><p id="mapDailyAskNote" data-noi18n hidden></p></details>
     <details class="card"><summary><span class="ui-zh">数据口径</span><span class="ui-en">Data notes</span><span class="ui-vi">Phạm vi dữ liệu</span></summary><dl class="kv" id="sensorNotes"></dl><p id="boundary"></p></details>
   </aside>
 </div>
@@ -410,11 +415,65 @@ canvas.addEventListener('dblclick', function(e){
 // ---- 新增：该时段「观测速度」（实测值，非拥堵指数）----
 // 数据来自 /api/la_observed_speed（从原始 HDF5 独立复算的 W1 七天逐小时均速）。
 // 只读、不改变既有指数/连线/聚类/底图；缺测时显示「未取得」，不补 0。
-var OBS = null;
-if(!DAY_RESULT && !forecastMode)fetch('/api/la_observed_speed', {cache:'no-store'})
-  .then(function(r){ return r.json(); })
-  .then(function(d){ OBS = d; if(selected !== null) select(selected); })
-  .catch(function(){ OBS = {error:'unavailable'}; });
+var OBS = null, WEEK_OBS = null, activeDate = null, mapRequest = 0, mapLoading = false;
+var WEEK_INDEX = DATA.nodes.map(n=>n.v.slice());
+var periodMessage = null;
+function mapWords(){
+  const l=document.documentElement.lang.split('-')[0];
+  return ({en:{date:'Date',week:'Weekly average (W1)',period:'W1 weekly average · May 7–13, 2012',daily:'Single day',clock:'Raw clock; timezone and speed unit unverified',loading:'Loading daily data',error:'Could not load date; previous map retained',dailySpeed:'Mean of valid 5-minute speeds in the selected hour on this date; mph assumed, unit unverified.',dailyIndex:'Mean of valid 15-minute proxy indices; fixed W1 calibration',off:'Map Q&A is available in weekly mode only. Switch to W1 to ask questions.'},
+    zh:{date:'日期',week:'W1 周平均',period:'W1 周平均 · 2012-05-07 至 2012-05-13',daily:'单日',clock:'原始钟面；时区和速度单位未核实',loading:'正在加载单日数据',error:'日期加载失败；保留原地图',dailySpeed:'所选日期小时内有效5分钟速度均值，单位暂按mph处理。',dailyIndex:'有效15分钟代理指数均值；固定W1标定',off:'地图问答仅在周平均模式可用。'},
+    vi:{date:'Ngày',week:'Trung bình tuần W1',period:'Trung bình W1 · 07–13/05/2012',daily:'Một ngày',clock:'Giờ gốc; chưa xác minh múi giờ và đơn vị tốc độ',loading:'Đang tải dữ liệu ngày',error:'Không tải được ngày; giữ bản đồ trước đó',dailySpeed:'Trung bình tốc độ 5 phút hợp lệ trong giờ đã chọn; tạm dùng mph, chưa xác minh đơn vị.',dailyIndex:'Trung bình chỉ số 15 phút hợp lệ; cùng chuẩn W1',off:'Hỏi đáp trên bản đồ chỉ khả dụng ở chế độ tuần W1.'}})[l] || {};
+}
+function renderMapPeriod(){
+  if(DAY_RESULT || forecastMode)return;
+  const w=mapWords();
+  const assign=(id,v)=>{const e=document.getElementById(id);if(e.textContent!==v)e.textContent=v;};
+  assign('dateLabel',w.date||'Date'); assign('weeklyMap',w.week||'Weekly average (W1)');
+  assign('mapPeriod',(activeDate?(w.daily||'Single day')+' · '+activeDate:(w.period||'W1 weekly average'))+' · '+(w.clock||'Raw clock')+(activeDate?' · '+w.dailyIndex:'')+(periodMessage?' · '+(w[periodMessage]||periodMessage):''));
+  const scope=document.getElementById('indexScope');
+  if(scope){const v=activeDate?w.dailyIndex:(w.period||'W1 weekly average');if(scope.textContent!==v)scope.textContent=v;}
+  const ask=document.getElementById('mapAsk');
+  ask.querySelectorAll('input,button').forEach(e=>e.disabled=!!activeDate||mapLoading);
+  const hint=document.getElementById('mapDailyAskNote');
+  if(hint){hint.hidden=!activeDate; if(hint.textContent!==w.off)hint.textContent=w.off;}
+}
+async function setMapDate(day){
+  if(DAY_RESULT || forecastMode)return;
+  const request=++mapRequest;
+  const input=document.getElementById('mapDate');
+  if(!day){
+    activeDate=null; mapLoading=false; periodMessage=null; OBS=WEEK_OBS;
+    DATA.nodes.forEach((n,i)=>n.v=WEEK_INDEX[i].slice()); input.value='';
+    setStatus('Los Angeles · METR-LA · 2012');
+    refresh(); renderBoundary(); renderMapPeriod(); return;
+  }
+  mapLoading=true; periodMessage='loading'; renderMapPeriod();
+  try{
+    const r=await fetch('/api/la_map_daily?date='+encodeURIComponent(day),{cache:'no-store'});
+    if(!r.ok)throw Error(r.status);
+    const d=await r.json();
+    if(request!==mapRequest)return;
+    if(d.date!==day || !d.by_sensor)throw Error('Invalid data');
+    DATA.nodes.forEach(n=>n.v=Array.from({length:24},(_,h)=>d.by_sensor[String(n.id)]?.[String(h)]?.index??null));
+    activeDate=day; OBS=d; input.value=day; periodMessage=null;
+    document.getElementById('mapAnswer').textContent='';
+    setStatus('Los Angeles · METR-LA · 2012');
+  }catch(e){
+    if(request!==mapRequest)return;
+    input.value=activeDate||''; periodMessage='error';
+  }finally{
+    if(request===mapRequest){mapLoading=false;refresh();renderBoundary();renderMapPeriod();}
+  }
+}
+if(!DAY_RESULT && !forecastMode){
+  document.getElementById('dateControls').hidden=false;
+  document.getElementById('dateControls').style.display='inline-flex';
+  document.getElementById('mapPeriod').hidden=false;
+  document.getElementById('mapDate').addEventListener('change',e=>setMapDate(e.target.value));
+  document.getElementById('weeklyMap').addEventListener('click',()=>setMapDate(null));
+  fetch('/api/la_observed_speed',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error(r.status);return r.json();})
+    .then(d=>{WEEK_OBS=d;if(!activeDate){OBS=d;if(selected!==null)select(selected);}}).catch(()=>{});
+}
 function obsAt(sid, h){
   if(!OBS || !OBS.by_sensor) return null;
   var per = OBS.by_sensor[String(sid)];
@@ -422,6 +481,7 @@ function obsAt(sid, h){
 }
 function fmt(v, d){ return (v===null||v===undefined) ? '未取得' : Number(v).toFixed(d===undefined?3:d); }
 function repeatAt(i){
+  if(activeDate)return null;
   try { return DATA.repeat[hour][i]; } catch(e){ return null; }
 }
 function select(i){
@@ -447,7 +507,8 @@ function select(i){
     }
   }
   const replayParams={...(forecastMode?forecastQuery:{}),forecast:'speed',sensor:String(n.id)};
-  ForecastReplay.load(document.getElementById('mapForecast'),replayParams,forecastMode?'map':'compact');
+  document.getElementById('mapForecast').hidden=!!activeDate;
+  if(!activeDate)ForecastReplay.load(document.getElementById('mapForecast'),replayParams,forecastMode?'map':'compact');
   if(forecastMode){
     ForecastReplay.navigation(replayParams);
     history.replaceState(null,'',ForecastReplay.url('map',replayParams));
@@ -467,10 +528,10 @@ function select(i){
     draw();
     return;
   }
-  fillList('detail',[[words[0],road?road.name:'—'],[words[1],String(hour).padStart(2,'0')+':00'],
+  fillList('detail',[[words[0],road?road.name:'—'],[words[1],(activeDate?activeDate+' ':'')+String(hour).padStart(2,'0')+':00'],
     [words[2],o && o.mean!=null?fmt(o.mean,2)+' mph':'—'],[words[3],v==null?'—':fmt(v,3)],[words[4],words[5]]]);
-  fillList('sensorNotes',[[words[6],n.lat+', '+n.lon],[words[7],o?o.n:'—'],
-    [words[8],r && r[3]>=0 && r[3]!=null?r[3]:'—'],[words[9],words[10]]]);
+  fillList('sensorNotes',[[words[6],n.lat+', '+n.lon],[words[7],o?o.n+(activeDate?' / 12':' / 84'):'—'],
+    ...(activeDate?[]:[[words[8],r && r[3]>=0 && r[3]!=null?r[3]:'—']]),[words[9],activeDate?mapWords().dailySpeed:words[10]]]);
   for(const btn of document.querySelectorAll('#top5 button'))btn.setAttribute('aria-pressed',String(Number(btn.dataset.i)===selected));
   if(streetMap)streetMap.highlight();
   draw();
@@ -499,6 +560,7 @@ function refresh(){
   if(streetMap)streetMap.refresh();
   document.getElementById('hourbox').textContent = String(hour).padStart(2,'0') + ':00';
   top5();
+  renderMapPeriod();
   if(selected !== null) select(selected);
   draw();
 }
@@ -522,7 +584,7 @@ document.getElementById('play').addEventListener('click',function(){
 document.getElementById('legend').innerHTML = BANDS.map(function(b,i){
   var lo = i===0?0:BANDS[i-1].max, hi = i===BANDS.length-1?'∞':b.max;
   return '<span><i class="dot" style="background:'+b.c+'"></i>'+b.name+' '+lo+'–'+hi+'</span>';
-}).join('') + '<span style="margin-left:auto">指数为 W1 窗口跨 7 天均值 · 项目工作阈值</span>' +
+}).join('') + '<span id="indexScope" data-noi18n style="margin-left:auto">W1 weekly average</span>' +
   '<span style="width:100%;color:#8a93a0">道路与路名：'+DATA.roadMeta.attribution+'（ODbL · 离线 z12 快照 · 运行时零网络请求）</span>';
 
 var m = DATA.meta;
@@ -539,6 +601,7 @@ function renderBoundary(){
     vi:{w:'Cửa sổ',d:'ngày',tz:'ngày theo đồng hồ gốc, <b>múi giờ chưa xác minh</b>; không đọc thành giờ địa phương',
         cal:'Tiêu chí',edge:'Liên kết',tz2:'Múi giờ',ledger:'Sổ',comp:'Tuân thủ',road:'Ảnh chụp đường',tile:'Ô bản đồ'}
   }[lg];
+  if(activeDate){document.getElementById('boundary').textContent=activeDate+' · '+mapWords().dailyIndex+' · '+mapWords().clock+' · '+DATA.roadMeta.attribution;return;}
   document.getElementById('boundary').innerHTML =
     B.w+'：'+m.window.label+' '+String(m.window.start).slice(0,10)+' ~ '+String(m.window.end).slice(0,10)
       +'（'+m.window.days+' '+B.d+'）· '+B.tz+'<br>'+
@@ -653,12 +716,13 @@ resetView(); resize(); refresh(); updateZoomLabel(); renderBoundary();
   if(dt && !/^\d{4}-\d{2}-\d{2}$/.test(dt))dt=null;
   if(dt2 && !/^\d{4}-\d{2}-\d{2}$/.test(dt2))dt2=null;
   LINK_DATE=dt||null; LINK_DATE_TO=dt2||null;
+  if(dt && (!dt2 || dt2===dt)){setMapDate(dt);}
   var picked=null;
   if(sid){for(var k=0;k<DATA.nodes.length;k++){if(DATA.nodes[k].id===String(sid)){picked=k;break}}}
   if(picked===null)return;
   view.lon=DATA.nodes[picked].lon;view.lat=DATA.nodes[picked].lat;syncProj();roadKey='';
   select(picked);
-  if(dt){
+  if(dt && dt2 && dt2!==dt){
     var w1=('2012-05-07'<=dt&&dt<='2012-05-13');
     var extra=dt2?(' ~ '+dt2):'';
     var lg2=(window.__mapI18n&&window.__mapI18n.getLang)?window.__mapI18n.getLang():'zh';
@@ -1182,6 +1246,7 @@ resetView(); resize(); refresh(); updateZoomLabel(); renderBoundary();
   function applyAll(){
     document.documentElement.setAttribute('lang', cur === 'zh' ? 'zh-CN' : cur);
     updateDrawerLabel();
+    renderMapPeriod();
     applyHtml();
     walk(document.body || document.documentElement);
     // 详情面板的行按语言在 select() 里直接生成，静态词典覆盖不到。
