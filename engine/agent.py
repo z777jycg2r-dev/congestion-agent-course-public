@@ -3284,6 +3284,22 @@ class TrafficAgent:
         return None
 
     def _answer_impl(self, question, _composite=True, lang=None):
+        from engine import volume_compute
+        if volume_compute.COUNTS.search(question):
+            try:
+                answer, result = volume_compute.answer(question, self.llm)
+            except ValueError as exc:
+                return {"tool": "general", "answer": str(exc), "result": {}, "params": {},
+                        "via": "volume-input", "synth_via": "deterministic", "trace": {}}
+            except (OSError, RuntimeError):
+                return {"tool": "general", "answer": "计算服务未能完成请求，请检查服务配置或改用本地公式。",
+                        "result": {}, "params": {}, "via": "volume-service", "trace": {}}
+            tool = "volume_forecast"
+            trace = {"tool": tool, "data_source": "user_counts", "path": result["path"]}
+            self._fire_exec(result, tool, question)
+            return {"tool": tool, "answer": answer, "result": result, "params": {},
+                    "route": {"tool": tool, "params": {}}, "via": "volume-compute",
+                    "synth_via": "deterministic", "trace": trace}
         sig = self._signals(question)
         last = self._last_get() or {}
         prior = (last.get("result") or {}).get("params", {}) if last.get("tool") == replay.TOOL else {}
