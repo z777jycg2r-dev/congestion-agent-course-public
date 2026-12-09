@@ -421,6 +421,7 @@ body.has-history:not(.view-data) .chat-in{padding-top:0}
   .hint{display:none}.qbubble{max-width:88vw}.atext{font-size:14px}
 }
 .map-action:has(.observation-map){display:block}.observation-map{display:block;width:100%;height:370px;border:1px solid #dfe3e8;border-radius:8px;margin-top:8px}
+.upload-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;margin-bottom:6px}.upload-controls input{max-width:200px}
 </style><link rel="stylesheet" href="/site.css"><script src="/forecast-replay.js"></script></head>
 <body class="aside-collapsed">
 <!--site-header-->
@@ -452,6 +453,11 @@ body.has-history:not(.view-data) .chat-in{padding-top:0}
     <details class="scope-details"><summary>数据说明</summary><div class="scope-bar" id="scopeBar" data-noi18n></div></details>
     <div class="chat" id="chat"><div class="chat-in" id="chatIn"></div></div>
     <div class="inputbar">
+      <div class="upload-controls">
+        <label>上传 CSV <input type="file" id="csvUpload" accept=".csv,text/csv"></label>
+        <span id="uploadStatus" role="status"></span>
+        <button type="button" id="defaultDataset" hidden>切回默认数据</button>
+      </div>
       <div class="in"><textarea id="t" placeholder="输入问题，例如：哪条路这周恶化最严重？"></textarea>
       <button id="send">发送</button></div>
       <div class="input-foot">
@@ -488,8 +494,51 @@ var SESSION_ID=(function(){try{
     sessionStorage.setItem('congSid',s);}
   return s;}catch(e){return 's-fallback';}})();
 function apiURL(path){return path;}
+const datasetKey = 'traffic.uploadedDataset';
+let selectedDataset = JSON.parse(sessionStorage.getItem(datasetKey) || 'null');
+const uploadInput = document.getElementById('csvUpload');
+const uploadStatus = document.getElementById('uploadStatus');
+const defaultButton = document.getElementById('defaultDataset');
+if (selectedDataset) {
+  uploadStatus.textContent = selectedDataset.label;
+  defaultButton.hidden = false;
+}
+defaultButton.onclick = () => {
+  sessionStorage.removeItem(datasetKey);
+  location.reload();
+};
+uploadInput.onchange = async () => {
+  const file = uploadInput.files[0];
+  if (!file) return;
+  uploadInput.disabled = true;
+  uploadStatus.textContent = '正在上传并清洗…';
+  try {
+    const body = new FormData();
+    body.append('file', file);
+    const response = await fetch('/api/upload', {method:'POST', body});
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || '上传失败');
+    const report = data.report;
+    const label = file.name + ' · 接收 ' + report.rows_accepted + ' 行，丢弃 ' + report.rows_dropped + ' 行';
+    sessionStorage.setItem(datasetKey, JSON.stringify({
+      id:data.dataset_id, token:data.access_token, label
+    }));
+    if (report.errors.length) {
+      const details = report.errors.slice(0, 10).map(e => '第 '+e.line+' 行：'+e.reason);
+      alert(label+'\n'+details.join('\n'));
+    }
+    location.reload();
+  } catch (err) {
+    uploadStatus.textContent = (selectedDataset ? selectedDataset.label+' · ' : '') + err.message;
+    uploadInput.value = '';
+    uploadInput.disabled = false;
+  }
+};
+function datasetHeaders(){
+  return selectedDataset ? {'X-Dataset-ID':selectedDataset.id,'X-Dataset-Token':selectedDataset.token} : {};
+}
 function loadInfo(){
-  fetch('/api/info').then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+  fetch('/api/info',{headers:datasetHeaders()}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
     .then(boot)
     .catch(function(e){aside.innerHTML='<div class="notice">数据信息加载失败：'+esc(e)+'</div>';});
 }
@@ -1665,6 +1714,21 @@ function addA(d){
     follow='<div class="cap-mini">'+esc(LANG==='en'?'Ask about this dataset':(LANG==='vi'?'Hỏi thêm về dữ liệu này':'关于这份数据还能问'))+'</div>'+
       '<div class="chips">'+FQ.map(function(x){return '<button class="chip demo-chip" data-noi18n data-q="'+esc(x)+'">'+esc(x)+'</button>';}).join('')+'</div>';
   }
+  if(d.dataset_id){
+    ac.replaceChildren();
+    const answer=document.createElement('div');
+    answer.className='atext';
+    answer.textContent=d.answer;
+    const details=document.createElement('details');
+    const summary=document.createElement('summary');
+    summary.textContent='查看本次计算结果';
+    const data=document.createElement('pre');
+    data.textContent=JSON.stringify(d.result,null,2);
+    details.append(summary,data);
+    ac.append(answer,details);
+    if(!REPLAY)HISTORY.push({q:PENDING_Q,dq:PENDING_DQ,d:d});
+    return b;
+  }
   ac.innerHTML=body+'<div class="evd map-action">'+mapLinkHTML(d)+'</div>'+
     '<details class="answer-meta"><summary>证据溯源</summary><div class="evd">'+
     evdTags(d)+expBtns+'</div></details>'+procPanel(d)+renderResult(d.tool,d.result)+follow;
@@ -1690,7 +1754,7 @@ function applyStatic(){
 }
 /* 三视图切换：只改显示，不移动结果卡、不改数字、不影响导出与语言回放。
    「交互地图」只跳一个入口 /maps（传感器 / 跨日时段 / 事故许可 三个标签页）。 */
-function setView(v){
+function setView(v,persist=true){
   if(v==='map'){location.href='/maps';return;}
   var isData=(v==='data');
   document.body.classList.toggle('view-data',isData);
@@ -1700,7 +1764,7 @@ function setView(v){
   if(dt){dt.textContent=isData?'智能体问答':'数据视图';dt.setAttribute('aria-pressed',isData?'true':'false');}
   var e=document.getElementById('dataEmpty');
   if(e)e.hidden=!(isData&&!HISTORY.length);
-  try{localStorage.setItem('congView',isData?'data':'agent')}catch(err){}
+  try{if(persist)localStorage.setItem('congView',isData?'data':'agent')}catch(err){}
   chat.scrollTop=chat.scrollHeight;
 }
 (function(){
@@ -1742,16 +1806,16 @@ function setView(v){
        'new i18n keys present');
     var e=document.getElementById('dataEmpty');
     ok(!!e,'data-empty hint node');
-    setView('data');
+    setView('data',false);
     ok(document.body.classList.contains('view-data'),'data view toggles body class');
     ok(document.querySelector('.site-head nav a[aria-current]')&&
        document.getElementById('dataViewToggle').textContent==='智能体问答',
        'agent stays active + toggle offers return');
     ok(!!e&&!e.hidden,'empty hint visible when no history');
-    setView('agent');
+    setView('agent',false);
     ok(!document.body.classList.contains('view-data'),'agent view toggles back');
     ok(!!e&&e.hidden,'empty hint hidden again');
-    setView(initData?'data':'agent');
+    setView(initData?'data':'agent',false);
     ok(document.body.classList.contains('view-data')===initData,
        'initial view restored after self-test');
   }catch(err){ok(false,'exception '+err.message);}
@@ -1843,11 +1907,11 @@ async function ask(q){
     (LANG==='vi'?'Đang nhận diện câu hỏi và chạy công cụ…':'正在识别问题并调用工具…'));
   try{
     // 阶段 1：确定性结果（路由+工具，跳过 LLM）
-    const fr=await fetch(apiURL('/api/ask'),{method:'POST',headers:{'Content-Type':'application/json'},
+    const fr=await fetch(apiURL('/api/ask'),{method:'POST',headers:{'Content-Type':'application/json',...datasetHeaders()},
       body:JSON.stringify({q:q.trim(),lang:LANG,session_id:SESSION_ID,
-                           context:currentResultContext()})});
-    if(!fr.ok)throw new Error("HTTP "+fr.status);
+                           ...(selectedDataset ? {dataset_id:selectedDataset.id} : {}),context:currentResultContext()})});
     const fd=await fr.json();
+    if(!fr.ok)throw new Error(fd.error || "HTTP "+fr.status);
     if(fd.error)throw new Error(fd.error);
     stopThinking(ph.querySelector('.thinking'));
     ph.parentNode.remove();

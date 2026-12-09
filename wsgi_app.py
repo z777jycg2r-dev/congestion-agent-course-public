@@ -265,8 +265,7 @@ class _Bridge:
         raw_path = environ.get("PATH_INFO", "/") or "/"
         qs = environ.get("QUERY_STRING") or ""
         self.path = raw_path + (("?" + qs) if qs else "")
-        n = int(environ.get("CONTENT_LENGTH") or 0)
-        self.rfile = _io.BytesIO(environ["wsgi.input"].read(n) if n > 0 else b"{}")
+        self.rfile = environ["wsgi.input"]
         self.headers = _Headers(environ)
         self.wfile = _io.BytesIO()
         self._status = "200 OK"
