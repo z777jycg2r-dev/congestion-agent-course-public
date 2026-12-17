@@ -1505,7 +1505,7 @@ class TrafficAgent:
             return self._cmp_cache
         if tool == "analyze_time_slots":
             rids = params.get("road_ids")
-            return analyze_time_slots_tool(self.ds, road_ids=rids)
+            return analyze_time_slots_tool(self.ds, road_ids=rids, hour_range=params.get("hour_range"))
         if tool == "detect_anomalies":
             rid = self._resolve_road(params.get("road_id") or params.get("road_hint"))
             return detect_anomalies_tool(self.ds, rid, k=float(params.get("k", 3.5)))
@@ -2257,24 +2257,37 @@ class TrafficAgent:
 
     def synthesize(self, question, tool, res, lang="zh"):
         trimmed = self._trim(tool, res)
+
+        def fallback_text(original):
+            if lang == "en":
+                return "An English explanation is unavailable. See the structured results for the computed values."
+            if lang == "vi":
+                return "Chưa có phần diễn giải tiếng Việt. Hãy xem số liệu trong kết quả phân tích."
+            return original
+
+        def valid_answer(text, baseline, key_numbers):
+            if lang in ("en", "vi") and direct_queries.language(text, default="en") != lang:
+                return False
+            return bool(text) and self._synth_numbers_ok(baseline, text, key_numbers)
+
         if getattr(self._local, "fast_mode", False):
             # 结果先出：数字/图表/来源已由工具算好，用确定性摘要立即返回，
             # 不调 LLM（实测合成中位 21s，工具仅 45ms）。标记 synth_via
             # 供前端区分"先出的结果"与"后补的解释"。
-            return self._format_basic(question, tool, res), trimmed, "deterministic-fast"
+            return fallback_text(self._format_basic(question, tool, res)), trimmed, "deterministic-fast"
         if tool == "dashboard_stats":
             # 2026-11-24 22:1x：正文也由模型基于同一份结构化结果生成，
             # 数字/日期/链接仍由程序提供。模型只组织语言，不改数。
             # 关键数字逐项校验；失败回退确定性正文并如实标注未生成。
             _zh = self._dashboard_answer(question, res)
             if self.llm is None or res.get("error"):
-                return _zh, trimmed, "deterministic"
+                return fallback_text(_zh), trimmed, "deterministic" if lang == "zh" else "fallback(localized-status)"
         elif tool == "chicago_query":
             # 芝加哥旁路：答案由 map_query 从真实 CSV 当场算出，一字不改直接用，
             # 绝不交给 LLM 改写（避免数字被润色错）。
             _zh = str(res.get("answer") or "未能从芝加哥数据得到答案。")
             if lang == "zh" or self.llm is None:
-                return _zh, trimmed, "deterministic"
+                return fallback_text(_zh), trimmed, "deterministic" if lang == "zh" else "fallback(localized-status)"
         else:
             _zh = None
         if self.llm is not None:
@@ -2288,32 +2301,36 @@ class TrafficAgent:
                 for _synth_try in range(2):
                     ans = (self.llm.chat(_synth_msgs, temperature=0.3,
                                          max_tokens=900, timeout=45) or "").strip()
-                    if ans and self._synth_numbers_ok(_zh, ans, _kn):
+                    if valid_answer(ans, _zh, _kn):
                         break
-                    if _synth_try == 0 and tool == "dashboard_stats":
+                    if _synth_try == 0:
                         # 首轮空返回或漏数字：追加一次明确指令重试，不换数据。
                         _synth_msgs = list(_synth_msgs) + [
                             {"role": "user", "content":
-                             "请重答：必须逐字列出结果里的每个日期、均速、"
-                             "有效观测数和覆盖率，数字不得改动或省略。"}]
-                if ans and self._synth_numbers_ok(_zh, ans, _kn):
+                             "Try again in the specified target language. Preserve the required tool values."}]
+                if valid_answer(ans, _zh, _kn):
                     # 约束披露与看板链接由程序附，不让模型改写或漏写。
                     if tool == "dashboard_stats" and not res.get("error"):
                         from engine import day_constraints as _dcs
                         rkd = res.get("ranked_days") or []
                         _actual = ("、".join(x["date"] for x in rkd) if rkd else
                                    "%s ~ %s" % (res.get("date_from"), res.get("date_to")))
-                        ans += ("\n\n**用户要求**：%s。\n**实际计算范围**：%s。\n"
+                        if lang == "zh":
+                            ans += ("\n\n**用户要求**：%s。\n**实际计算范围**：%s。\n"
                                 "（两栏由程序按原句与实际结果生成，未交由模型改写。）") % (
                             _dcs.describe_requirements(question), _actual)
+                        else:
+                            scope = {"en": "Analysis window", "vi": "Khoảng thời gian phân tích"}[lang]
+                            ans += f"\n\n**{scope}**: {_actual.replace('、', ', ')}"
                         db = (res.get("links") or {}).get("dashboard")
                         if db:
-                            ans += "\n\n[打开看板查看](%s)" % db
+                            label = {"en": "Open dashboard", "vi": "Mở dashboard", "zh": "打开看板查看"}[lang]
+                            ans += f"\n\n[{label}]({db})"
                     return ans, trimmed, "llm"
-                return (_zh or ans), trimmed, "fallback(number-check)"
+                return fallback_text(_zh or self._format_basic(question, tool, res)), trimmed, "fallback(output-check)"
             except Exception as e:
-                return self._format_basic(question, tool, res), trimmed, f"fallback({type(e).__name__})"
-        return self._format_basic(question, tool, res), trimmed, "fallback(no-llm)"
+                return fallback_text(self._format_basic(question, tool, res)), trimmed, f"fallback({type(e).__name__})"
+        return fallback_text(self._format_basic(question, tool, res)), trimmed, "fallback(no-llm)"
 
     # ---------- 复合问句：一次规划多件工具 ----------
     def _answer_composite(self, question, parts):
@@ -2785,7 +2802,7 @@ class TrafficAgent:
         }
         return ans, res
 
-    def _intent_clarify_answer(self, question, error, plan=None):
+    def _intent_clarify_answer(self, question, error, plan=None, *, lang="zh"):
         """模型理解失败/歧义时，明确说没把握，不退回容易误执行的关键词路由。"""
         error = error or {"code": "unresolved_intent"}
         # 服务层故障：不是用户没说清楚，不要求改问法，也不回显含密钥的原始异常。
@@ -2804,6 +2821,10 @@ class TrafficAgent:
                    "本轮不执行任何查询、也不会编数字来凑答案。"
                    "后台已按类别记录（不含密钥），可据此区分限流、余额、鉴权与超时。" %
                    fault_hint)
+            if lang == "en":
+                ans = "The planning service is temporarily unavailable. Please retry the same question."
+            elif lang == "vi":
+                ans = "Dịch vụ phân tích câu hỏi tạm thời chưa khả dụng. Hãy thử lại cùng câu hỏi."
             res = {"kind": "intent_clarify", "needs_user": True,
                    "error": {"code": "planner_unavailable",
                              "message": "模型理解服务暂时不可用，请稍后重试同一句",
@@ -2832,6 +2853,10 @@ class TrafficAgent:
                "为避免拿错数据，本轮不执行任何查询、也不给出业务答案；"
                "请把对象或动作说具体一点，或原句重试一次。" %
                (question or "", why, extra))
+        if lang == "en":
+            ans = "I couldn't identify a supported analysis. Which location, time period, and measure are you asking about?"
+        elif lang == "vi":
+            ans = "Tôi chưa xác định được phân tích phù hợp. Bạn muốn xem vị trí, khoảng thời gian và chỉ số nào?"
         res = {"kind": "intent_clarify", "needs_user": True,
                "error": error,
                "question": question, "plan": plan,
@@ -3451,7 +3476,7 @@ class TrafficAgent:
                 question,
                 {"code": "unsupported_condition",
                  "message": "这句话里的筛选条件在当前数据里没有对应字段，不能拿相近字段代替"},
-                None)
+                None, lang=lang)
             route = {"tool": "general", "params": {}, "road_hint": None,
                      "rationale": "信号守门：用户条件无对应数据字段",
                      "via": "deterministic-guard"}
@@ -3561,7 +3586,7 @@ class TrafficAgent:
                 # 2026-11-24：模型可用但规划失败（限流/超时/无效输出/低置信）
                 # 一律终止本轮，不执行工具、不给业务正文。降级只在完全无模型
                 # （CLI / --no-llm）时由前置确定性守门提供，并如实标注 via。
-                ans, res = self._intent_clarify_answer(question, intent_error, plan)
+                ans, res = self._intent_clarify_answer(question, intent_error, plan, lang=lang)
                 res["_trace"]["planner_status"] = "failed"
                 route = {"tool": "general", "params": {}, "road_hint": None,
                          "rationale": "本轮未完成问题理解，未执行任何工具",
@@ -3692,7 +3717,7 @@ class TrafficAgent:
                 ans, res = self._intent_clarify_answer(
                     question, {"code": "needs_user",
                                "message": validated.get("reason") or "意思还不够明确"},
-                    validated)
+                    validated, lang=lang)
                 res["_trace"]["intent_plan"] = validated
                 route = {"tool": "general", "params": {}, "road_hint": None,
                          "rationale": "模型判断需要用户确认", "via": "llm-intent"}

@@ -106,7 +106,8 @@ def answer(agent, question, lang):
         ('availability',r'(?:(?:what (?:is|was) (?:the )?)?(?:data availability|data completeness)|ty le du lieu hop le|do day du du lieu)'+source+suffix+r'(?: (?:la bao nhieu|bao nhieu))?'),
         ('lowest',r'(?:which (?:traffic )?sensor (?:recorded|had|has) the lowest (?:daily )?(?:average|mean) (?:observed )?speed|which sensor was the slowest|cam bien nao co toc do trung binh thap nhat)'+source+suffix),
         ('hourly',r'(?:which sensor and (?:hour|time(?: of day)?) (?:recorded|had) the lowest (?:hourly )?(?:average|mean) (?:observed )?speed|which sensor recorded the lowest hourly average speed(?: and (?:at )?what (?:hour|time))?|cam bien nao va khung gio nao co toc do trung binh theo gio thap nhat)'+source+r' (?:on|for|ngay|vao ngay) @date@(?: and show (?:it|that sensor) on the map| va hien thi tren ban do)?'),
-        ('weekly',r'(?:compare traffic conditions between (?:the )?two weeks|compare (?:w0 (?:and|with|vs\.?) w1|w1 (?:and|with|vs\.?) w0)|which sensor (?:experienced|showed|had) the (?:largest|greatest) (?:deterioration|increase in congestion index) (?:between (?:the )?two weeks|from w0 to w1)|so sanh tinh trang giao thong giua hai tuan|cam bien nao co muc tang chi so un tac lon nhat tu w0 den w1)'),
+        ('morning_peak', r'(?:when is traffic worst in the morning|what time (?:is traffic worst|is congestion highest) in the morning|thoi diem nao buoi sang tac duong nhat|buoi sang tac duong nhat luc may gio)'),
+        ('weekly',r'(?:(?:which (?:road|sensor) deteriorated (?:the )?most this week)|compare traffic conditions between (?:the )?two weeks|compare (?:w0 (?:and|with|vs\.?) w1|w1 (?:and|with|vs\.?) w0)|which sensor (?:experienced|showed|had) the (?:largest|greatest) (?:deterioration|increase in congestion index) (?:between (?:the )?two weeks|from w0 to w1)|so sanh tinh trang giao thong giua hai tuan|cam bien nao co muc tang chi so un tac lon nhat tu w0 den w1)'),
     ]
     metric = next((m for m,p in patterns if re.fullmatch(prefix+p,template)),None)
     if not metric:
@@ -125,6 +126,19 @@ def answer(agent, question, lang):
         if r.get('available'):
             description += _say(lang, ' Speed unit assumed, not verified.', ' Đơn vị tốc độ là giả định, chưa xác minh.', '')
         out = _response(agent,'daily_slowest_sensor',r,description,{'date':day},ran=bool(r.get('available')))
+    elif metric == 'morning_peak':
+        params = {'hour_range': (6, 12)}
+        result = agent.execute('analyze_time_slots', params)
+        peaks = [(index, hour, sensor) for sensor, profile in result['per_road'].items()
+                 for hour, index in profile['peak_hours']]
+        if not peaks:
+            return _guard(agent, lang, 'No historical readings are available for 06:00–12:00.',
+                          'Không có quan trắc lịch sử trong khung 06:00–12:00.', '')
+        index, hour, sensor = min(peaks, key=lambda row: (-row[0], row[1], row[2]))
+        text = _say(lang,
+            f'The highest sensor-hour mean in the historical sample between 06:00 and noon was {index:.2f} at {hour:02d}:00 ({sensor}). This is a sensor-level peak on the dataset clock (local timezone unverified), not a network-wide average or live traffic.',
+            f'Trong mẫu lịch sử từ 06:00 đến 12:00, chỉ số trung bình theo giờ cao nhất tại một cảm biến là {index:.2f}, lúc {hour:02d}:00 ({sensor}). Đây là đỉnh ở cấp cảm biến theo giờ của bộ dữ liệu (chưa xác minh múi giờ địa phương), không phải trung bình toàn mạng hay giao thông thời gian thực.', '')
+        out = _response(agent, 'analyze_time_slots', result, text, params)
     elif metric == 'weekly':
         r = agent.execute('compare_periods',{})
         rk = r.get('ranking') or []
@@ -138,6 +152,10 @@ def answer(agent, question, lang):
         text = _say(lang,
             f'Among {n} eligible sampled sensors, {worse} worsened and {better} improved. Sensor {sid} had the largest increase (+{first["delta_c"]:.4f} index points); sensor {aid} had the highest W1 mean index ({absolute["mean_c_w1"]:.3f}). W0: {w0}; W1: {w1}. This is a speed-based proxy for the sampled sensors, not the entire network.',
             f'Trong {n} cảm biến mẫu đủ điều kiện, {worse} xấu đi và {better} cải thiện. Cảm biến {sid} có mức tăng lớn nhất (+{first["delta_c"]:.4f} điểm); cảm biến {aid} có chỉ số trung bình W1 cao nhất ({absolute["mean_c_w1"]:.3f}). W0: {w0}; W1: {w1}. Đây là chỉ số dựa trên tốc độ của mẫu, không đại diện toàn mạng.', '')
+        if 'this week' in q:
+            text = (f'Sensor {sid} had the largest change in the congestion index among the sampled sensors: '
+                    f'{first["delta_c"]:+.4f} index points. This compares historical W0 ({w0}) '
+                    f'with W1 ({w1}); live weekly readings are unavailable.')
         out = _response(agent,'compare_periods',r,text)
     else:
         p={'metric':'top_lowest' if metric=='lowest' else 'overview','date':day,'top_n':1 if metric=='lowest' else 10}

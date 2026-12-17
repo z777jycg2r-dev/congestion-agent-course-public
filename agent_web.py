@@ -1169,7 +1169,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             ans, trimmed, via = Handler.agent.synthesize(
-                e["question"], e["tool"], e["res"])
+                e["question"], e["tool"], e["res"], lang=e.get("lang", "zh"))
         except Exception as ex:
             self._send(503, {"error": "explain failed: %s: %s" %
                              (type(ex).__name__, ex)})
@@ -1378,6 +1378,7 @@ class Handler(BaseHTTPRequestHandler):
         if "res" in captured:
             rid = _store_result({
                 "question": q, "tool": captured["tool"], "res": captured["res"],
+                "lang": lang,
                 "result": out.get("result"), "trace": out.get("trace"),
                 "filters": _normalize_conditions(q, captured["res"]),
                 "session_id": session_id,

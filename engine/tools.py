@@ -86,14 +86,16 @@ def compare_periods(dataset, metric="delta_c", pairing="weekday-slot"):
     }
 
 
-def analyze_time_slots_tool(dataset, road_ids=None, granularity="hour"):
-    res = analyze_time_slots(dataset, road_ids=road_ids)
+def analyze_time_slots_tool(dataset, road_ids=None, granularity="hour", *, hour_range=None):
+    res = analyze_time_slots(dataset, road_ids=road_ids, hour_range=hour_range)
+    params = {"road_ids": road_ids, "granularity": granularity}
+    if hour_range is not None:
+        params["hour_range"] = hour_range
     return {
         "granularity": granularity,
         "per_road": res,
         "_trace": _trace("analyze_time_slots",
-                        {"road_ids": road_ids, "granularity": granularity},
-                        dataset, {"n_roads": len(res)}),
+                        params, dataset, {"n_roads": len(res)}),
     }
 
 
