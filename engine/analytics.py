@@ -215,7 +215,7 @@ def _empty_road(rid, rname, coverage, total):
     }
 
 
-def analyze_time_slots(dataset, road_ids=None, top_n=3):
+def analyze_time_slots(dataset, road_ids=None, top_n=3, *, hour_range=None):
     """时段分析：每条道路按小时的平均拥堵 + 峰值时段与持续时长。"""
     recs = dataset.records
     if road_ids:
@@ -227,7 +227,9 @@ def analyze_time_slots(dataset, road_ids=None, top_n=3):
         rr = [r for r in recs if r.road_id == rid]
         by_hour = defaultdict(list)
         for r in rr:
-            by_hour[to_shanghai(r.timestamp).hour].append(r.congestion_index)
+            hour = to_shanghai(r.timestamp).hour
+            if hour_range is None or hour_range[0] <= hour < hour_range[1]:
+                by_hour[hour].append(r.congestion_index)
         means = {h: sum(v) / len(v) for h, v in by_hour.items()}
         if not means:
             out[rid] = {"road_name": rname, "peak_hours": [], "sustained_block": None}
