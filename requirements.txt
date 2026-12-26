@@ -18,3 +18,4 @@ openai==3.74.1
 langdetect==1.0.9
 
 Werkzeug==3.1.9
+networkx==3.5

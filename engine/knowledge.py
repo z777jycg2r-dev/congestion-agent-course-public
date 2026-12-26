@@ -10,7 +10,7 @@ import re
 from html import escape
 from urllib.parse import quote
 
-from engine import analytics, hourly_speed, measures
+from engine import analytics, grounded, hourly_speed, measures
 
 
 UPSTREAM = "https://github.com/liyaguang/DCRNN/blob/602afd9d767d3aa1c9b3eac51710d6aeee12c227/README.md"
@@ -41,9 +41,9 @@ NOTES = {
         "terms":"覆盖范围 日期 时间 数据量 全量 抽样 coverage dates sample phạm vi",
         "href":UPSTREAM+"#data-preparation",
         "i18n":{
-            "zh":("日期和样本范围","单日地图覆盖 2012-03-01 至 2012-06-27 的 207 个点。默认周比较抽取 12 个点，不能用来代表全网。","数据出处 · DCRNN"),
-            "en":("Coverage","Daily maps span 2012-03-01 to 2012-06-27 across 207 sensors. Weekly comparisons use a subset of 12.","Data source · DCRNN"),
-            "vi":("Phạm vi","Bản đồ ngày gồm 207 cảm biến từ 2012-03-01 đến 2012-06-27. So sánh tuần dùng 12 cảm biến.","Nguồn · DCRNN")
+            "zh":("日期和样本范围","单日地图覆盖 2012-03-01 至 2012-06-27 的 207 个测点。最新道路周对比将这 207 个测点按近邻路名分组，比较相邻两周配对时段的均速。固定 W1/W0 拥堵指数仅使用抽样的 12 个测点，不能代表全网。","数据出处 · DCRNN"),
+            "en":("Coverage","Daily maps cover 207 sensors from 2012-03-01 to 2012-06-27. The latest weekly road comparison groups all 207 sensors by nearest road name and compares mean speeds for matching hours in consecutive weeks. The fixed W1/W0 congestion index uses a sample of only 12 sensors and cannot represent the whole network.","Data source · DCRNN"),
+            "vi":("Phạm vi","Bản đồ ngày bao gồm 207 cảm biến từ 2012-03-01 đến 2012-06-27. Phép so sánh theo đường trong tuần mới nhất nhóm cả 207 cảm biến theo tên đường gần nhất và so sánh tốc độ trung bình ở các khung giờ tương ứng của hai tuần liên tiếp. Chỉ số ùn tắc W1/W0 cố định chỉ dùng mẫu gồm 12 cảm biến, không đại diện cho toàn mạng.","Nguồn · DCRNN")
         }
     },
     "daymap": {
@@ -155,6 +155,8 @@ _UI = {
                   "vi": "dữ liệu thiếu, nguồn dữ liệu, pha tín hiệu"},
     "search_btn": {"zh": "搜索", "en": "Search", "vi": "Tìm"},
     "none": {"zh": "没有匹配条目。", "en": "No matching entries.", "vi": "Không có mục phù hợp."},
+    "pair": {"zh": "请指明要比较的两个知识主题。", "en": "Please name both topics to compare.",
+             "vi": "Vui lòng nêu rõ hai chủ đề cần so sánh."},
     "all": {"zh": "全部资料", "en": "All notes", "vi": "Tất cả"},
 }
 
@@ -187,13 +189,30 @@ def ui(key, lang):
 
 
 def source(key):
+    if key == "road_week":
+        from engine import weekly_diagnosis
+        return inspect.getsource(weekly_diagnosis)
+    if key == "speed":
+        from engine import verified_query
+        return "\n\n".join(
+            f"# engine/{module}.py\n{inspect.getsource(fn)}"
+            for module, fn in (("hourly_speed", hourly_speed.slowest),
+                               ("verified_query", verified_query.speed))
+        )
     if key == "pooled":
         from engine.speed_metrics import _summary
         return inspect.getsource(_summary)
     if key == "measures":
-        return json.dumps(measures.MEASURES, ensure_ascii=False, indent=2)
-    fn = {"speed": hourly_speed.slowest, "roads": hourly_speed.road_groups,
-          "weeks": analytics.weekly_deterioration}.get(key)
+        from engine.diagnostic_advice import EXTRA_INPUTS, OPTIONS
+
+        shift = {
+            "id": "shift",
+            "suggestion": OPTIONS["shift"][1],
+            "required_data": EXTRA_INPUTS["shift"],
+            "source": "项目方案，未验证",
+        }
+        return json.dumps([*measures.MEASURES, shift], ensure_ascii=False, indent=2)
+    fn = {"roads": hourly_speed.road_groups, "weeks": analytics.weekly_deterioration}.get(key)
     return inspect.getsource(fn) if fn else None
 
 
@@ -231,10 +250,21 @@ def is_chat_export(text):
 
 
 _REQUEST = re.compile(r"^(?:请|帮我)?(?:查一下|搜索|查|搜)?知识库[：:，,\s]*(.*)", re.I)
-_REQUEST_EN = re.compile(r"^(?:knowledge\s*base|kb)\s*[：:]\s*(.*)", re.I)
+_REQUEST_EN = re.compile(r"^(?:knowledge\s*base|kb|cơ sở tri thức)\s*[：:]\s*(.*)", re.I)
 
 
 _ASK = re.compile(r"为什么|为啥|怎么|什么|如何|吗[？?。]?$|一定是|就是|代表|能当|说明|区别|解释|是否|是不是|来自|算堵|诱因|成因|原因|依据|哪来的|\b(?:what|why|how|difference)\b|vì sao|là gì|tại sao",re.I)
+_EXPLAIN = re.compile(
+    r"介绍|怎样|原理|出处|引用|来源|算法|计算方法|口径|适用条件|算不算|"
+    r"\b(?:explain|describe|cite|sources?|references?|formula)\b|"
+    r"thế nào|ra sao|cách tính|giải thích|trích dẫn|nguồn",
+    re.IGNORECASE,
+)
+_REFERENCE = re.compile(
+    r"它|两者|二者|前者|刚才|上一?轮|上述|前面|这个(?:方法|措施|方案)|^(?:那|再)?[和跟与].*相比|"
+    r"\b(?:it|this|that|them|these two|previous|nó|cả hai|vừa rồi)\b|(?:biện pháp|phương pháp) (?:này|đó)",
+    re.IGNORECASE,
+)
 _FOLLOW_REASON = re.compile(r"(?:那|这里|刚才)?(?:为什么呢|什么原因|怎么会这样|为什么)[？?。]?")
 def _domain_match(q):
     from engine.retrieval import tokens,fields
@@ -242,6 +272,8 @@ def _domain_match(q):
     return any(words.intersection(tokens(fields(note))) for note in NOTES.values())
 
 def lookup_terms(question):
+    from engine.retrieval import named_topics
+
     q = question.strip()
     for pattern in (_REQUEST, _REQUEST_EN):
         match = pattern.match(q)
@@ -249,11 +281,13 @@ def lookup_terms(question):
             return match[1]
     if re.search(r"车祸|撞车|追尾|出(?:了)?事故|发生(?:交通)?事故|crash|accident|tai nạn",q,re.I) and re.search(r"吗|是否|是不是|确认|有没有|did|was|were|có",q,re.I):
         return q
-    if re.search(r"\d{4}[-/年]|\d{1,2}月\d|\d{6}|实时|明天|今天|昨天|热力图|几点最慢|哪个小时最慢|哪里.*慢|哪段.*堵|哪些路|速度曲线是什么样|平均速度是多少|\b20\d\d\b",q):
+    if re.search(r"\d{4}[-/年]|\d{1,2}月\d|\d{6}|实时|明天|今天|昨天|热力图|几点最慢|哪个小时最慢|哪里.*慢|哪段.*堵|哪些道?路|速度曲线是什么样|平均速度是多少|\b20\d\d\b",q):
         return None
     if re.search(r"多少个传感器|how many sensors|多少天的数据",q,re.I):
         return "日期 覆盖范围 全量 抽样"
-    if re.search(r"画出|画一下|给我画|帮我查|查一下|预测一下|做个图|算一下|给我看",q):
+    # A negative map instruction is not a requested action.
+    actions = re.sub(r"(?:不要|不用|别|无需)(?:给我)?(?:画|显示|打开|给|看)?地图", " ", q)
+    if re.search(r"画出|画一下|给我画|帮我查|查一下|预测一下|做个图|算一下|给我看",actions):
         return None
     if re.search(r"可以查|能查|可以画|能画|查一查|有哪些功能|你会|你能做|哪条.*慢|多少辆|多少公里|多少英里|实时|排名|哪些天|哪一天|哪几天|哪天|预测.*(?:明|下)|查.*路况",q):
         return None
@@ -269,10 +303,15 @@ def lookup_terms(question):
     _system_behavior = re.search(
         r"(?:你|您|你们|系统|助手)[^，。？?]{0,20}(?:回答|给出|提供|会说)[^，。？?]{0,12}"
         r"(?:依据|来源|出处|根据)|(?:依据|来源|出处)[^，。？?]{0,6}(?:吗|么|呢)[？?。]?$", q)
-    if _system_behavior:
+    topics = named_topics(q[:420])
+    if _system_behavior and not topics:
         return None
-    if re.search(r"最[不]?堵|最畅通|一天.*地[图]|地[图].*一天|标出来|显示出来|在地图上|给我.*地[图]", q):
+    if re.search(r"最[不]?堵|最畅通|一天.*地[图]|地[图].*一天|标出来|显示出来|在地图上|给我.*地[图]", actions):
         return None
+    if topics and _EXPLAIN.search(q):
+        return q
+    if grounded.is_comparison(q) and (len(topics) >= 2 or (topics and _REFERENCE.search(q))):
+        return q
     if _ASK.search(q) and _domain_match(q):
         return q
     if _FOLLOW_REASON.fullmatch(q):
@@ -280,15 +319,72 @@ def lookup_terms(question):
     return None
 
 
-def answer(question, lang="zh", last=None, llm=None):
+def _response(terms, lang, last, llm, hits, keys, *, comparison=False):
+    texts = {key: _text(NOTES[key], lang) for key in keys}
+    body, keys, mode = grounded.compose(terms, texts, lang, last, llm, comparison=comparison)
+    if not body:
+        prompt = ui("pair" if comparison else "none", lang)
+        body = f"{prompt} [{ui('all', lang)}](/knowledge?lang={lang})"
+    citations = [{"id": key, "href": NOTES[key]["href"]} for key in keys]
+    trace = {
+        "tool": "knowledge-search", "matched": keys, "retrieval": "fts5-bm25+lsa+rerank",
+        "ranking": hits, "query_executed": False, "lang": lang, "composition": mode,
+    }
+    if hits and hits[0].get("mode") == "exact-topic":
+        trace["retrieval"] = "exact-topic"
+    if comparison:
+        # An earlier citation is context, not a fresh search hit with a synthetic score.
+        trace["context_sources"] = [key for key in keys if key not in {h["key"] for h in hits}]
+    return {"answer": body, "tool": "general",
+            "result": {"kind": "knowledge", "sources": keys, "citations": citations},
+            "via": "knowledge-search", "synth_via": mode, "trace": trace}
+
+
+def compare(question, previous_sources=(), lang="zh", llm=None):
+    """Compare two named cards or resolve one side from a caller-selected prior ID."""
     from engine.retrieval import rank
-    from engine.grounded import compose
+
+    hits = [row for row in rank(question, NOTES) if row["topic"]]
+    named = [row["key"] for row in hits]
+    if isinstance(previous_sources, str):
+        previous_sources = [previous_sources]
+    if not isinstance(previous_sources, (list, tuple)) or not all(
+        isinstance(key, str) and key in NOTES for key in previous_sources
+    ):
+        previous_sources = ()
+    prior = list(dict.fromkeys(previous_sources))
+    keys = []
+    if len(named) == 2:
+        keys = named
+    elif len(named) == 1 and len(prior) == 1 and prior != named:
+        keys = prior + named
+    elif not named and len(prior) == 2 and re.search(
+        r"两者|二者|它们|\b(?:them|these two|cả hai)\b", question, re.IGNORECASE
+    ):
+        keys = prior
+    return _response(question, norm_lang(lang), {}, llm, hits, keys, comparison=True)
+
+
+def references_weekly_method(question):
+    """A deictic method request must cite the metric used by its source card."""
+    return bool(_REFERENCE.search(question) and search(question)[:1] == ["weeks"]
+                and not re.search(r"\bW[01]\b|ΔC", question, re.I))
+
+
+def answer(question, lang="zh", last=None, llm=None, *, previous_sources=None):
+    from engine.retrieval import named_topics, rank
+
     terms = lookup_terms(question)
     if terms is None:
         return None
     lang=norm_lang(lang)
     explicit=bool(_REQUEST.match(question.strip()) or _REQUEST_EN.match(question.strip()))
     last=last or {}
+    if grounded.is_comparison(terms) and (
+        _REFERENCE.search(terms) or previous_sources or len(named_topics(terms[:420])) >= 2
+    ):
+        prior = last.get("knowledge_sources", ()) if previous_sources is None else previous_sources
+        return compare(terms, prior, lang, llm)
     if not explicit and _FOLLOW_REASON.fullmatch(terms):
         if last.get("tool") not in ("daily_slowest_sensor","observed_speed"):
             return None
@@ -296,17 +392,9 @@ def answer(question, lang="zh", last=None, llm=None):
     ranked=rank(terms, NOTES) if terms else []
     if not explicit and (not ranked or ranked[0]["score"]<.40):
         return None
-    compare = re.search(r"区别|difference|compare",terms,re.I)
-    hits=[row for row in ranked[:3] if row["score"]>=max(.35,ranked[0]["score"]*(.35 if compare else .62))]
-    texts={item["key"]:_text(NOTES[item["key"]],lang)[:2] for item in hits}
-    body,keys,mode=compose(terms,texts,lang,last if not explicit else {},llm)
-    if not body:
-        body=ui("none",lang)+" ["+ui("all",lang)+"](/knowledge?lang="+lang+")"
-    return {"answer":body,"tool":"general",
-            "result":{"kind":"knowledge","sources":keys,"citations":[{"id":k,"href":NOTES[k]["href"]} for k in keys]},
-            "via":"knowledge-search","synth_via":mode,
-            "trace":{"tool":"knowledge-search","matched":keys,"retrieval":"fts5-bm25+lsa+rerank","ranking":hits,
-                     "query_executed":False,"lang":lang,"composition":mode}}
+    hits = [row for row in ranked[:3] if row["score"] >= max(.35, ranked[0]["score"] * .62)]
+    context = last if not explicit or last.get("tool") == "verified_query" else {}
+    return _response(terms, lang, context, llm, hits, [row["key"] for row in hits])
 
 
 def _lang_switcher(lang, q):

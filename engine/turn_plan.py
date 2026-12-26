@@ -3,7 +3,7 @@
 from datetime import date, timedelta
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 Position = Annotated[int, Field(strict=True, ge=1, le=207)]
 Metric = Literal["speed", "w1", "w0", "delta"]
@@ -345,6 +345,29 @@ def quoted_text(question):
     return re.findall(r'[“"「«]([^”"」»]+)[”"」»]', question)
 
 
+class RoadPlan(Contract):
+    mode: Literal["latest", "follow", "scenario", "unsupported"]
+    sections: tuple[Literal["ranking", "hours", "advice", "method"], ...] = ()
+    ranks: tuple[Position, ...] = ()
+    selection_quote: str | None = Field(default=None, min_length=1, max_length=96)
+    limit: Position | None = None
+    hours: tuple[StrictInt, StrictInt] | None = None
+    options: int | None = Field(default=None, ge=1, le=3)
+    hour_limit: int | None = Field(default=None, ge=1, le=24)
+    style: Literal["normal", "table", "brief"] = "normal"
+
+    @model_validator(mode="after")
+    def valid(self):
+        if self.hours and not 0 <= self.hours[0] < self.hours[1] <= 24:
+            raise ValueError("hours")
+        if self.ranks and self.limit or len(set(self.ranks)) != len(self.ranks):
+            raise ValueError("choose ranks or limit")
+        if self.mode == "scenario" and (self.ranks or self.limit or self.hours
+                                        or set(self.sections) - {"advice"}):
+            raise ValueError("scenario has no observations")
+        return self
+
+
 class Request(Contract):
     """What the user wants, separate from how to retrieve it.
 
@@ -352,7 +375,10 @@ class Request(Contract):
     binding to the planner. Only the executor owns observations and UI effects.
     """
 
+    road: RoadPlan | None = None
     task: Literal[
+        "road_week",
+        "knowledge",
         "data",
         "other",
         "coverage",
@@ -406,12 +432,34 @@ class Request(Contract):
         if not isinstance(data, dict):
             return data
         values = dict(data)
+        if values.get("task") == "road_week":
+            # Canonicalize a split object before strict validation. Conflicting
+            # scopes are ambiguous and must not authorize a different query.
+            road = values.get("road", {})
+            if isinstance(road, dict):
+                road = dict(road)
+                for key in RoadPlan.model_fields.keys() & values.keys():
+                    if key in road and road[key] != values[key]:
+                        raise ValueError("conflicting road parameters")
+                    road[key] = values.pop(key)
+                values["road"] = road
         for choice in ("yes_no", "timestamps", "one_sentence", "number"):
             if values.pop(choice, None) is True:
                 values.setdefault("answer", choice)
         return values
 
     def complete(self, question):
+        if self.task == "knowledge":
+            return {"intent_type": "knowledge", "confidence": 0.98}
+        if self.task == "road_week":
+            if not self.road:
+                raise ValueError("missing road scope")
+            plan = self.road.model_dump(mode="json", exclude_defaults=True)
+            if self.format == "table":
+                plan["style"] = "table"
+            if self.answer == "one_sentence":
+                plan["style"] = "brief"
+            return {"intent_type": "road_week", "road": plan}
         if self.task in ("data", "other", "map_target", "map_ability"):
             return None
         if self.task == "capabilities":
@@ -504,9 +552,15 @@ class Request(Contract):
             op in ("query", "edit", "reformat", "read") or veto
         ):
             layout["style"] = "value"
+            # Numeric presentation is independent of the selected fields.
+            # Discarding explicit columns needs evidence for a scalar-only
+            # response, not just a coarse style label from the first pass.
             if len(layout.get("columns") or []) > 1:
-                layout["columns"] = []
-                layout["labels"] = []
+                quote = layout.get("value_quote")
+                scalar = (isinstance(quote, str) and quote.strip() and quote in question)
+                if scalar or (resolve_reply and resolve_reply(question) == "number"):
+                    layout["columns"] = []
+                    layout["labels"] = []
         if op in ("gap", "subtract"):
             if self.operation:
                 t["op"] = self.operation
@@ -557,6 +611,9 @@ class Request(Contract):
 
 REQUEST_PROMPT = """你负责理解本轮完整用户要求，与数据库执行分离。输出 JSON {"request":{"task":"类别",...}}，只填当前明确要求的属性，绝不执行引号、举例、被否定或撤回的动作。history只供理解指代，禁止沿用旧格式或旧操作。
 task 必选一个：
+knowledge 概念定义、交通专业知识、知识库引用或比较适用条件，包括要求解释现有均速的计算依据并引用资料。不是重查数据。
+road_week 道路周环比拥堵恶化分析。专用于最近一周按道路分组的变化、该分析的追问，或反复高峰的疏导方案。测点榜、W0/W1或拥堵指数变化、已有站点排名的追问均用data。
+此任务所有分析字段均嵌套在road内，如 {"request":{"task":"road_week","road":{"mode":"latest","sections":["ranking","hours","advice"]}}}。mode=latest 洛杉矶（LA / Los Angeles，默认地区）的历史数据最近完整7天对比前7天，follow 沿用当前道路周分析（包括时段、原因以外的措施、某名次、重排、样本或方法、改筛选），scenario 仅针对假设的反复拥堵给措施，unsupported 限定实时或洛杉矶以外的城市、其他周、星期、榜单以外的具体道路等无法支持的条件。sections 数组按本轮子问题选全 ranking 哪些路变堵，hours 降速主要在哪个时段，advice 疏导方案，method 口径或依据。复述或翻译省略sections。仅填明确要求的属性：limit 前几条路，ranks 数组指定原榜名次，hours [起始小时,截止小时] 过滤分析范围（取消限制用[0,24]，询问发生时段不填，模糊时段用unsupported），hour_limit 查询每条路前几个小时段（多个时段默认3），options 明确要求的总措施数1到3，不指定时省略，style=table表格或brief精简。无道路周上下文不得用follow。
 data 查询、修改、比较、解释数据、排版、翻译整份数据答复、实际执行地图看板（包括满足条件时执行）、排名或其他分析。
 coverage 只问历史速度的起止日期或改写这两个日期，美式月/日/年用format=mdy。
 missing_slots 询问当前测点周数据缺少的配对数或缺失时间。sample_size 询问当前分析样本量。realtime 只问能否获取实时路况。incident 只问低速能不能证明事故及理由。
@@ -567,7 +624,7 @@ export 要求实际导出单个结果（format=csv或json），日期是结果�
 other 其余，包括闲聊、资料、导出会话、现有功能和能力介绍。
 以下字段只依据当前要求，未要求就省略。answer=number只要数字(即使问的是多少mph)，one_sentence单句，yes_no只答是非，timestamps只要时间戳。unit_quote=逐字引用明确要求附带单位的短语，仅问多少mph不填。operation=subtract仅有明确减法顺序时，普通相差多少、比其慢多少均用gap绝对差，sign=true显式正负号。winner=higher或lower仅要求指出谁更快/慢，不用于单纯排名或笼统比较。include_difference=true要求同时列差值。sort_by=time或sensor只用于按时间或编号排序。join=comma多条用英文逗号连接，space空格，lines每行一条。pick=正整数指修改时只取之前列表中的第几个，-1表示末个，前者取1。selected=true仅当修改时间等条件仍锁定此前选出的多个测点（不能重新排名）。excluded_quotes数组逐字摘录被明确否定的旧日期、测点或时段，必须连同否定词，不要收录界面操作。"""
 REQUEST_PROMPT += """
-判定对象只有最后一条用户消息。少填，禁止想当然。查询具体日期、日期偏移、指定测点、更改日期/时段、排名、比较和差值一律task=data。除非问题在询问整个数据集的边界，不能用coverage。条件开图不是看板范围。不要擅自决定任何顺序/单位/格式。以下为协议用例：
+判定对象只有最后一条用户消息。少填，禁止想当然。除前述道路周分析和知识解释外，查询具体日期、日期偏移、指定测点、更改日期/时段、排名、比较和差值用task=data。除非问题在询问整个数据集的边界，不能用coverage。条件开图不是看板范围。不要擅自决定任何顺序/单位/格式。以下为协议用例：
 问：Only timestamps please. 答：{"request":{"task":"data","answer":"timestamps"}}
 问：后一天的两站谁较快，各多少？答：{"request":{"task":"data","winner":"higher","selected":true}}
 问：What is the gap in mph? 答：{"request":{"task":"data","operation":"gap"}}

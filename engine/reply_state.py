@@ -107,7 +107,7 @@ def descriptor(out):
         "kind": kind,
         "lang": t.get("lang", "zh"),
         "format": r.get("format") or plan.get("format") or "auto",
-        "topic": plan.get("topic") or "auto",
+        "topic": plan.get("topic") or (r.get("field") if kind == "information" else None) or "auto",
         "truncated": len(out.get("answer") or "") > MAX_TEXT,
         "listed_tools": r.get("listed_tools", []),
         "substantive": kind not in ("model_unavailable", "intent_clarify")
@@ -145,6 +145,8 @@ def previous(history):
 def planner_context(state):
     """Only server-owned flags. Never elevate user or model prose to system instructions."""
     last = state.get("previous_reply") or {}
+    checkpoint = state.get("last") or {}
+    data = (checkpoint.get("snapshots") or [{}])[-1]
 
     def describe(reply):
         return {
@@ -163,4 +165,6 @@ def planner_context(state):
         if last.get("lang")
         else None,
         "last_substantive": describe(last.get("anchor") or last),
+        "road_week": (checkpoint.get("result") or {}).get("road_context"),
+        "active_metric": (data.get("scope") or {}).get("metric"),
     }

@@ -35,6 +35,50 @@ def evidence_scope(state, plan):
     return raw
 
 
+def observation_turn(state):
+    """Bind legacy mean requests to a single current observation across planners.
+
+    The ledger owns the filters. A planner-supplied day, a prior comparison,
+    a selected row of a ranking or a failed edit cannot supply a missing day.
+    This conversion grants no UI capabilities.
+    """
+    from engine import dialogue
+    from engine.turns import lookup
+
+    raw, last, plan = state["scope"], state["last"], state["plan"]
+    if (plan.get("intent_type") != "query_tool"
+            or plan.get("tool") not in ("dashboard_stats", "observed_speed")
+            or (plan.get("params") or {}).get("metric") not in (None, "daily")
+            or plan.get("analysis") or raw.start or not raw.mean or raw.sensors
+            or last.get("tool") != "verified_query" or not last.get("result_id")
+            or any(last.get(k) for k in ("pending_scope", "speed_draft", "pending_day",
+                                        "pending_map", "road_search", "projection"))):
+        return None
+    context = getattr(getattr(state["agent"], "_local", None), "action_context", None)
+    if context and (context.get("invalid_reference") or context.get("result_id") != last["result_id"]):
+        return None
+    try:
+        snap = lookup(state, "active")
+    except ValueError:
+        return None
+    prior = snap["scope"]
+    card = last.get("result") or {}
+    if (card.get("parents") != [snap["id"]] or card.get("scope") != prior
+            or prior["metric"] != "speed" or prior.get("sensors")
+            or not (prior.get("sensor") or prior["group"] == "network")):
+        return None
+    resolved = dialogue.resolve(state, observation={
+        "date": prior["day"], "sensor_id": prior["sensor"], "hours_filter": prior["hours"],
+    })
+    if resolved.issue or not resolved.start or resolved.start != resolved.end or resolved.follow_road:
+        return None
+    change = dict(day=resolved.start.isoformat(), hours=resolved.hours, sensor=resolved.sensor,
+                  group="sensors" if resolved.sensor else "network")
+    if all((list(v) if isinstance(v, tuple) else v) == prior.get(k) for k, v in change.items()):
+        return {"op": "read", "source": "active"}
+    return {"op": "edit", "source": "active", "change": change}
+
+
 def bind_edit(plan, prior, pending):
     """An edit defaults to the last attempted filters; reads use only successful cards."""
     base = {}
@@ -56,13 +100,18 @@ def bind_edit(plan, prior, pending):
         patch["sensors"] = tuple(plan.subjects)
     if plan.cohort == "selected" and not patch.get("sensor"):
         if plan.pick:
-            if not prior:
+            if prior:
+                choices = [prior["rows"][i-1]["sensor"] for i in prior["selected"]]
+            elif base.get("sensor"):
+                # A failed single-sensor query still has one bound subject.
+                # It has no ranks to inherit from an unrelated previous card.
+                choices = [base["sensor"]]
+            else:
                 raise ValueError("selection requires a source")
-            indices = prior["selected"]
             index = plan.pick - 1 if plan.pick > 0 else plan.pick
-            if not -len(indices) <= index < len(indices):
+            if not -len(choices) <= index < len(choices):
                 raise ValueError("missing selected row")
-            selected = (prior["rows"][indices[index] - 1]["sensor"],)
+            selected = (choices[index],)
         elif prior:
             selected = tuple(prior["rows"][p - 1]["sensor"] for p in prior["selected"])
         else:
@@ -193,9 +242,9 @@ def information(state, plan):
             "Chỉ có dữ liệu lịch sử, không có giao thông trực tiếp.",
         ),
         "incident": (
-            "历史低速有多种成因，无法证实今天发生事故。",
-            "Low speed has many causes and cannot confirm a crash today.",
-            "Tốc độ thấp có nhiều nguyên nhân và không xác nhận tai nạn hôm nay.",
+            "仅凭低速无法确认事故，需核对同时间、同地点的事件记录。",
+            "Speed alone cannot prove a crash. Check incident reports for the same time, place and direction.",
+            "Tốc độ thấp chưa đủ để kết luận tai nạn. Cần đối chiếu báo cáo sự cố cùng giờ, địa điểm và hướng đi.",
         ),
         "dashboard_scope": (
             "看板展示全网全天数据。",
@@ -247,7 +296,18 @@ def linked_sources(state, plan):
 def revision_plan(state, turn):
     """Resolve a presentation-only operation against a non-snapshot answer."""
     previous = state["previous_reply"]
-    origin = (previous.get("anchor") or previous).get("kind")
+    anchor = previous.get("anchor") or previous
+    origin = anchor.get("kind")
+    if (origin == "information" and anchor.get("topic") == "coverage"
+            and not (turn.positions or turn.subject or turn.subjects or turn.other)
+            and turn.ui.mode in ("none", "forbid") and state["scope"].can_replay()):
+        # Render the known endpoints again. A proposed translation may
+        # indicate the desired notation, but cannot supply dates or prose.
+        fmt = turn.date_format
+        if turn.translation and "/" in turn.translation:
+            fmt = "mdy"
+        return {"intent_type": "structured_turn",
+                "turn": {"op": "info", "info": "coverage", "date_format": fmt}}
     if origin not in (
         "dataset_scope",
         "capability_overview",

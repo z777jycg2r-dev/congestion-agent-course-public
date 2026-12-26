@@ -47,7 +47,7 @@ def speed(query):
         }
 
 
-def weekly(ds, query):
+def weekly(ds, query, exclusions=None):
     windows = get_windows(ds.cutoff)
     step = ds.slot_minutes
     start, stop = query.hours or (0, 24)
@@ -75,15 +75,18 @@ def weekly(ds, query):
     for sensor, data in series.items():
         a, b = data["W0"], data["W1"]
         pairs = a.keys() & b.keys()
-        if query.complete_pairs and pairs != keys:
-            continue
-        if not pairs or (query.metric == "delta" and len(pairs) / len(keys) < 0.8):
+        incomplete = query.complete_pairs and pairs != keys
+        if not incomplete and (not pairs or (query.metric == "delta" and len(pairs) / len(keys) < 0.8)):
             continue
         missing = []
         for name, slots in data.items():
             for day, slot in sorted(keys - slots.keys()):
                 ts = windows[name][0] + timedelta(days=day, minutes=slot * step)
                 missing.append(ts.strftime("%Y-%m-%d %H:%M"))
+        if incomplete:
+            if exclusions is not None:
+                exclusions[sensor] = dict(sensor=sensor, pairs=len(pairs), possible=len(keys), missing=missing)
+            continue
         yield {
             "sensor": sensor,
             "w1": fmean(b.values()),
@@ -104,7 +107,10 @@ def execute(ds, query: Query):
         days = dashboard_data.daily()["days"]
         if not days[0] <= query.day.isoformat() <= days[-1]:
             raise ValueError("outside coverage")
-    rows = list(speed(query) if query.metric == "speed" else weekly(ds, query))
+    # Exclusions belong to this exact dataset and filter, not another card
+    # that happened to be in the conversation before the filter was applied.
+    exclusions = {}
+    rows = list(speed(query) if query.metric == "speed" else weekly(ds, query, exclusions))
     if not rows:
         raise ValueError("no observations")
     if query.sensors and {r["sensor"] for r in rows} != set(query.sensors):
@@ -127,6 +133,7 @@ def execute(ds, query: Query):
         "scope": query.model_dump(mode="json"),
         "rows": rows,
         "cohort": len(rows),
+        "exclusions": exclusions,
         "version": ds.version,
         "dataset": ds.source,
     }

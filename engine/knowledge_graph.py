@@ -10,7 +10,7 @@ NEEDS / ENABLES / REQUIRES / EXPLAINS。图谱从现有知识卡+工具目录+
 措施库自动构建，不引入新的"真值"来源（数据仍以确定性工具为准）。
 
 边界（严格遵守）：
-  · 图谱只做"路由建议"与"关系解释"，绝不产数字、不改工具结果。
+  · 图谱关联观测模式、候选措施、前提与出处，不生成数值或执行动作。
   · 低置信度建议不强制执行；最终工具选择仍走既有 intent_planner。
   · networkx 缺失时图为空，所有方法安全降级为空结果，不影响主流程。
 """
@@ -117,6 +117,8 @@ def build_graph():
                     g.add_edge(b, a, rel="ASKED_BY")
     except Exception:
         pass
+    from engine.diagnostic_advice import add_relations
+    add_relations(g)
     return g
 
 

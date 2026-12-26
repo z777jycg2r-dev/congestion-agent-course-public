@@ -1,0 +1,3752 @@
+# GeoNames (https://www.geonames.org/) CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+# Primary names, population >= 150000, lowercased, deduplicated. geonamescache 3.0.0
+6th of october city
+a coruña
+aachen
+aba
+abadan
+abaetetuba
+abakan
+abbottabad
+abeokuta
+aberdeen
+abha
+abidjan
+abobo
+abomey-calavi
+abu dhabi
+abuja
+abū ghurayb
+abū kabīr
+acapulco de juárez
+acarigua
+accra
+ad dīwānīyah
+ad-damazin
+adachi
+adana
+adapazarı
+addis ababa
+adelaide
+aden
+admiralteisky
+ado-ekiti
+adoni
+adıyaman
+afyonkarahisar
+agadir
+agartala
+ageo
+agra
+aguascalientes
+ahilyanagar
+ahmedabad
+ahvaz
+aihara
+ait melloul
+aizawl
+ajegunle
+ajman city
+ajmer
+akashi
+akhmīm
+akita
+akola
+akowonjo
+akron
+aksaray
+aktobe
+akure
+al ain city
+al aḩmadī
+al başrah al qadīmah
+al fallūjah
+al fayyum
+al hoceïma
+al hufūf
+al jubayl
+al kharj
+al khums
+al khuşūş
+al kūt
+al madīnah
+al mansurah
+al mawşil al jadīdah
+al maţarīyah
+al maḩallah al kubrá
+al maḩmūdīyah
+al mubarraz
+al qadarif
+al qurnah
+al qāhirah al jadīdah
+al ḩasakah
+al ḩawāmidīyah
+al ḩillah
+al ḩudaydah
+al ‘amārah
+al ‘āshir min ramaḑān
+alandur
+alanya
+alappuzha
+albacete
+albuquerque
+alcalá de henares
+alcorcón
+aleppo
+alexandra
+alexandria
+algiers
+aliayabiagba
+alicante
+alimosho
+almaty
+almendares
+almere stad
+almería
+alor setar
+alto barinas
+altona
+alvorada
+alwar
+alīgarh
+amadora
+amagasaki
+amarapura
+amarillo
+ambarnath
+ambato
+ambattur
+ambon
+ambāla
+americana
+amman
+amravati
+amritsar
+amroha
+amsterdam
+an nhơn
+anaheim
+anand
+ananindeua
+anantapur
+anantnag
+anbu
+anchorage
+anda
+anderlecht
+andijon
+andong
+ang mo kio new town
+angarsk
+angeles city
+angers
+angra dos reis
+angren
+anjō
+ankang
+ankara
+annaba
+anqing
+anqiu
+ansan-si
+anshan
+anshun
+antakya
+antalya
+antananarivo
+antipolo
+antofagasta
+antsirabe
+antwerpen
+anyang
+anyang-si
+anápolis
+aomori
+aparecida de goiânia
+aqsu
+ar ramthā
+ar raqqah
+ar rayyān
+ar rifā‘
+aracaju
+arad
+arakawa
+aral
+arapiraca
+araraquara
+araucária
+araure
+araçatuba
+arba minch
+archway
+ardabīl
+arequipa
+arica
+arif wala
+arkhangel’sk
+arlington
+armavir
+armenia
+arnavutköy
+arrah
+arroyo naranjo
+artux
+arusha
+arāk
+arīsh
+as samawah
+as sulaymānīyah
+asahikawa
+ashaiman
+ashdod
+ashgabat
+asmara
+assiut
+astana
+astoria
+astrakhan
+asunción
+aswān
+atani
+ataşehir
+athens
+athlone
+atlanta
+atsiaman
+atsugi
+atyrau
+auckland
+augsburg
+aurangabad
+aurora
+austin
+avadi
+awasa
+awka
+aydın
+az zāwīyah
+azcapotzalco
+ba dinh
+bab ezzouar
+bachuan
+bacolod city
+bacoor
+badajoz
+badalona
+bade
+badlapur
+bafoussam
+bagerhat
+baghdad
+bago
+bago city
+bagong silang
+baguio
+bahadurgarh
+baharampur
+bahawalnagar
+bahawalpur
+bahir dar
+bahraigh
+bahçelievler
+bahía blanca
+baicheng
+baise
+baishan
+baiyin
+bakersfield
+baku
+balakovo
+balashikha
+balikpapan
+ballari
+baltimore
+balvanera
+balıkesir
+bamako
+bamenda
+ban khlong prawet
+banan
+banda aceh
+bandar abbas
+bandar lampung
+bandar seri alam
+bandar sunway
+bandar tasik puteri
+bandar utama
+bandar-e māhshahr
+bandundu province
+bandung
+bang khae
+bang khun thian
+bangkok
+bangui
+banhā
+banja luka
+banjar
+banjaran
+banjarmasin
+bannu
+banqiao
+banī suwayf
+bao'an
+baoding
+baoji
+baoshan
+baotou
+baqubah
+baranagar
+baranovichi
+barcelona
+barddhamān
+bareilly
+bari
+bariadi
+barinas
+barishal
+barnaul
+barquisimeto
+barra mansa
+barrancabermeja
+barranquilla
+barreiras
+barueri
+baruta
+basel
+basrah
+basuo
+bata
+batam
+batangas
+bathinda
+batikent
+batman
+batna city
+baton rouge
+battagram
+batu
+batu caves
+batu pahat
+batumi
+batāla
+baubau
+bauchi
+bauru
+bawshar
+bayamo
+bayamón
+bayan nur
+bağcılar
+başakşehir
+bedok new town
+beersheba
+begusarai
+beibei
+beihai
+beijing
+beiliu
+beipiao
+beira
+beirut
+bei’an
+bekasi
+belagavi
+belfast
+belford roxo
+belgorod
+belgrade
+bella vista
+bello
+belo horizonte
+belém
+bengaluru
+bengbu
+benghazi
+bengkulu
+benguela
+beni mellal
+benin city
+benito juarez
+benito juárez
+benoni
+benxi
+berazategui
+berbera
+bercham
+berezniki
+bergen
+berlin
+betim
+bexley
+beāwar
+bhadrāvati
+bharatpur
+bharūch
+bhavnagar
+bhayandar
+bhetia
+bhilai
+bhilwara
+bhimber
+bhind
+bhiwandi
+bhiwāni
+bhopal
+bhubaneswar
+bhusawal
+bhāgalpur
+bhālswa jahangirpur
+bhātpāra
+bhātāra
+białystok
+bibirevo
+bida
+bidar
+bielefeld
+bielsko-biala
+bihār sharīf
+bijie
+bikaner
+bila tserkva
+bilbao
+bilbeis
+bilimora
+bilāspur
+bima
+bimbo
+binangonan
+binhe
+binjai
+bintulu
+binzhou
+biratnagar
+birendranagar
+birgañj
+birkenhead
+birmingham
+bishan
+bishkek
+bishoftu
+biskra
+bissau
+bitung
+biysk
+biên hòa
+biñan
+blagoveshchensk
+blantyre
+blida
+blitar
+bloemfontein
+blumenau
+bnei brak
+bo
+boa vista
+bobo-dioulasso
+bobruysk
+bochum
+bogor
+bogotá
+bogra
+boise
+bojnūrd
+boksburg
+bokāro
+bole
+bologna
+bolu
+boma
+bonn
+bontang
+borama
+bordeaux
+bordj bou arreridj
+borivli
+borūjerd
+boshan
+boston
+botshabelo
+bouaké
+bournemouth
+boyeros
+bozhou
+bradford
+bragança paulista
+brahmapur
+brakpan
+brampton
+brasilandia
+brasília
+bratislava
+bratsk
+braunschweig
+brazzaville
+braşov
+breda
+bremen
+brent
+brescia
+brest
+brighton
+brisbane
+bristol
+brno
+brooklyn
+brownsville
+brussels
+bryansk
+brāhmanbāria
+brăila
+bucaramanga
+bucharest
+bucheon-si
+budapest
+budaun
+budta
+buenaventura
+buenavista
+buenos aires
+buffalo
+bujumbura
+bukavu
+bukhara
+bukit batok new town
+bukit jalil
+bukit merah estate
+bukit mertajam
+bukit rahman putra
+bulandshahr
+bulawayo
+bumba
+bunamwaya
+bunda
+bunia
+bunkyo
+buraydah
+burewala
+burgas
+burgos
+burhānpur
+burlington
+burnaby
+bursa
+busan
+bushehr
+business bay
+butembo
+butuan
+butwāl
+buôn ma thuột
+bydgoszcz
+bytom
+béchar
+bégoua
+béjaïa
+büyükçekmece
+bābol
+bāli
+bālurghāt
+bānda
+bāndarban
+bārāsat
+bīrjand
+būkān
+bạc liêu
+bảo lộc
+bắc giang
+bắc ninh
+bắc từ liêm
+bến cát
+cabanatuan city
+cabimas
+cabinda
+cabo de santo agostinho
+cabo frio
+cabuyao
+cachoeiro de itapemirim
+cagayan de oro
+cainta
+cairns
+cairo
+cajamarca
+calabar
+calabozo
+calama
+calamba
+calgary
+cali
+callao
+caloocan city
+camagüey
+camaragibe
+camayenne
+camaçari
+campeche
+campina grande
+campinas
+campo grande
+campo limpo
+campos dos goytacazes
+canberra
+cancún
+cangzhou
+canoas
+cao lãnh
+capao redondo
+cape coast
+cape coral
+cape town
+capiatá
+carabanchel
+caracas
+carapicuíba
+cardiff
+cariacica
+carletonville
+carolina
+carrefour
+cartagena
+caruaru
+cary
+carúpano
+casablanca
+cascavel
+castanhal
+castelló de la plana
+catamarca
+catania
+caucaia
+caxias
+caxias do sul
+cebu city
+ceilândia
+celaya
+centralniy
+centro habana
+centurion
+cergy-pontoise
+chakwama
+chalco
+chandannagar
+chandigarh
+chandler
+chang-hua
+changam-ch’on
+changchun
+changde
+changhua
+changji
+changle
+changsha
+changshu
+changwon
+changyi
+changyuan
+changzheng
+changzhi
+changzhou
+chaoyang
+chaozhou
+chapecó
+charleroi
+charlotte
+chattanooga
+chattogram
+chatuchak
+cheboksary
+chelyabinsk
+chemnitz
+chengde
+chengdu
+chenghua
+chengzhong
+chennai
+chenzhou
+cheonan
+cheongju-si
+cherepovets
+cherkasy
+chernihiv
+chernivtsi
+chesapeake
+chetumal
+chhindwāra
+chiayi city
+chiba
+chicago
+chiclayo
+chicoloapan
+chifeng
+chigasaki
+chihuahua
+chilanzar
+chillán
+chilpancingo
+chimbote
+chimoio
+chincha alta
+chingola
+chiniot
+chinju
+chipata
+chirchiq
+chisinau
+chita
+chitato
+chittoor
+chitungwiza
+chizhou
+chlef
+choa chu kang new town
+chom thong
+chon buri
+chongjin
+chongqing
+chongzuo
+christchurch
+chula vista
+chuncheon
+chungju
+chuxiong
+chuzhou
+chí linh
+chānda
+chāndpur
+chāpra
+chōfu
+chūō
+chợ lớn
+ciampea
+cianjur
+cibinong
+cidade ademar
+cidade dutra
+cidade tiradentes
+cienfuegos
+cikupa
+cilacap
+cilegon
+cileungsir
+cimahi
+cincinnati
+ciputat
+cirebon
+citeureup
+city of westminster
+ciudad apodaca
+ciudad benito juárez
+ciudad bolívar
+ciudad camilo cienfuegos
+ciudad del carmen
+ciudad del este
+ciudad general escobedo
+ciudad guayana
+ciudad juárez
+ciudad lineal
+ciudad lópez mateos
+ciudad madero
+ciudad nezahualcoyotl
+ciudad obregón
+ciudad ojeda
+ciudad victoria
+cixi
+clarksville
+cleveland
+cluj-napoca
+coacalco
+coatzacoalcos
+cobán
+cochabamba
+coimbatore
+colombo
+colonia del valle
+colorado springs
+columbus
+comilla
+comitán
+conakry
+concepción
+constantine
+constanţa
+contagem
+copenhagen
+coquimbo
+cork
+coro
+corona
+corpus christi
+corrientes
+cotabato
+cotia
+cotonou
+coventry
+cox’s bāzār
+coyoacán
+craiova
+crawley
+criciúma
+croix-des-bouquets
+croydon
+cuauhtémoc
+cuautitlán
+cuautitlán izcalli
+cuautla
+cuddalore
+cuenca
+cuernavaca
+cuiabá
+culiacán
+cumaná
+curitiba
+curug
+cusco
+cuttack
+cuíto
+cypress
+częstochowa
+cà mau
+córdoba
+cúa
+cúcuta
+cần giuộc
+cần thơ
+cẩm phả
+da nang
+dadu
+daegu
+daejeon
+dagupan
+dakar
+dali
+dalian
+daliang
+dallas
+daloa
+dalūpura
+damanhur
+damascus
+damietta
+dammam
+dandong
+danshui
+daqing
+dar bouazza
+dar es salaam
+darbhanga
+dasmariñas
+datong
+daule
+davangere
+davao
+daye
+dayrah
+dazhou
+daşoguz
+debrecen
+deer valley
+dehiwala-mount lavinia
+dehra dūn
+deir ez-zor
+delegación cuajimalpa de morelos
+delhi
+delmas
+dengzhou
+denizli
+denpasar
+denver
+deoghar
+deoli
+depok
+dera ghazi khan
+dera ismail khan
+derby
+des moines
+dessie
+detroit
+dewas
+deyang
+dezhou
+dhaka
+dhamār
+dhanbad
+dhangaḍhi̇̄
+dharān
+dhule
+diadema
+diepsloot
+diez de octubre
+dihok
+dijon
+dili
+dinajpur
+dinapore
+dinapur nizamat
+dindigul
+dingxi
+dingzhou
+diourbel
+dire dawa
+divinópolis
+diyarbakır
+djelfa
+djibouti
+dnipro
+dodoma
+doha
+dombivali
+donaustadt
+donetsk
+dongguan
+donghai
+dongling
+dongtai
+dongying
+donostia / san sebastián
+dortmund
+dosquebradas
+douala
+dourados
+dresden
+dubai
+dubai investments park
+dublin
+dubréka
+dudley
+duisburg
+dumai
+dundo
+dunhuang
+duque de caxias
+durban
+durg
+durgapur
+durham
+durrës
+dushanbe
+duyun
+dzerzhinsk
+düsseldorf
+düzce
+dĩ an
+dīla
+east chattanooga
+east flatbush
+east helsinki
+east jerusalem
+east london
+east new york
+ebute ikorodu
+ecatepec de morelos
+edinburgh
+edirne
+edmonton
+edogawe
+efon-alaaye
+eimsbüttel
+eindhoven
+eixample
+el achir
+el daein
+el fasher
+el jadida
+el obeid
+el oued
+el paso
+el tigre
+el vigía
+elazığ
+elche
+eldoret
+elk grove
+eloy alfaro
+eluru
+emalahleni
+embu das artes
+enfield town
+engels
+enschede
+ensenada
+enshi
+enugu
+envigado
+epworth
+erbil
+erfurt
+erode
+erzincan
+erzurum
+escondido
+escuintla
+esenler
+esenyurt
+eskişehir
+eslamshahr
+esmeraldas
+espoo
+essen
+etobicoke
+etwatwa
+etāwah
+eugene
+evaton
+ezhou
+e’zhou
+faisalabad
+fangchenggang
+fanling
+faridabad
+farrukhābād
+fatehpur
+favoriten
+fayetteville
+feira de santana
+fendou
+fengcheng
+fenghuang
+fengshan
+fergana
+ferraz de vasconcelos
+fes
+fianarantsoa
+florence
+florencia
+florianópolis
+floridablanca
+floridsdorf
+fontana
+fontanar
+formosa
+fort collins
+fort lauderdale
+fort wayne
+fort worth
+fortaleza
+foshan
+foz do iguaçu
+franca
+francisco morato
+frankfurt am main
+freetown
+freiburg
+fremont
+fresno
+frisco
+fuchū
+fuding
+fuencarral
+fuencarral-el pardo
+fuenlabrada
+fuji
+fujisawa
+fukui-shi
+fukuoka
+fukushima
+fukuyama
+fuling
+fushun
+fuxin
+fuyang
+fuzhou
+fu’an
+fyzābād
+fès al bali
+fīrozābād
+gaborone
+gadag
+gadag-betageri
+gagnoa
+gajuwaka
+galaţi
+gandajika
+gandhinagar
+gangneung
+ganja
+ganzhou
+gaomi
+gaoping
+gaozhou
+garanhuns
+garden grove
+garissa
+garland
+gasteiz / vitoria
+gatineau
+gaya
+gaza
+gaziantep
+gazipur
+gboko
+gdańsk
+gdynia
+gebze
+geelong
+geita
+gelsenkirchen
+gemena
+geneina
+general santos
+genoa
+gent
+genève
+george
+george town
+georgetown
+getafe
+ghulja
+ghāziābād
+gia lâm
+gifu
+gijón
+gilbert
+gilgit
+gimcheon
+girga
+gisenyi
+giza
+glasgow
+glendale
+gliwice
+godomè
+goiânia
+gold coast
+golestān
+gol’yanovo
+goma
+gombe
+gonder
+gongheyong
+gorakhpur
+gorgān
+gorontalo
+gosāba
+governador valadares
+goyang-si
+grajaú
+granada
+grand prairie
+grand rapids
+gravataí
+graz
+greater noida
+greater sudbury
+greensboro
+grenoble
+groningen
+grozny
+guacara
+guadalajara
+guadalupe
+guangshui
+guangyuan
+guangzhou
+guang’an
+guankou
+guantánamo
+guarapuava
+guarenas
+guarujá
+guarulhos
+guatemala city
+guatire
+guayaquil
+guigang
+guilin
+guixi
+guiyang
+gujangbagh
+gujranwala
+gujrat
+guli
+gulu
+gumi
+guna
+gunan
+gundupālaiyam
+gunpo
+gunsan
+guntur
+guri-si
+gurugram
+gurúè
+gusau
+gustavo adolfo madero
+guwahati
+guyong
+guyuan
+guédiawaye
+gwalior
+gwangju
+gwangmyeong
+gwangyang
+gweru
+gyeongju
+gyeongsan-si
+gyānpur
+gómez palacio
+göteborg
+gāndhīdhām
+ha'il
+hachinohe
+hachiōji
+hadano
+haeju
+hafar al-batin
+hafizabad
+hagen
+haicheng
+haifa
+haikou
+hailar
+haiphong
+hakodate
+haldia
+halifax
+halle (saale)
+hamadān
+hamamatsu
+hamburg
+hamburg-mitte
+hamburg-nord
+hamhŭng
+hami
+hamilton
+hamm
+hanam
+handan
+hanfeng
+hangu
+hangzhou
+hannover
+hanoi
+hanumāngarh
+hanzhong
+harar
+harare
+harbin
+harburg
+hargeysa
+haridwar
+hashtsāl
+hassan
+hat yai
+havana
+hayward
+hazāribāgh
+hebi
+hebron
+hechi
+hechuan
+hefei
+hegang
+heihe
+helsinki
+henderson
+hengshan
+hengshui
+hengyang
+hepu
+hermosillo
+herne
+heroica matamoros
+herāt
+heshan
+hetauda
+heyuan
+heze
+hezhou
+hialeah
+higashihiroshima
+higashimurayama
+higashiosaka
+himeji
+hindupur
+hino
+hirakata
+hiratsuka
+hirosaki
+hiroshima
+hisar
+hitachi
+hitachi-naka
+ho chi minh city
+hobart
+hohhot
+holguín
+hollywood
+homs
+homyel'
+honchō
+hong kong
+hong kong island
+honolulu
+horlivka
+horta-guinardó
+hortaleza
+hortolândia
+hosapete
+hosa’ina
+hoshiārpur
+hosūr
+hougang new town
+houston
+howrah
+hrodna
+hsinchu
+huai'an
+huaibei
+huaihua
+huainan
+huambo
+huancayo
+huanggang
+huangshan
+huangshi
+huayin
+hubballi
+hugli
+huixing
+huizhou
+hulan ergi
+hulunbuir
+humen
+huntington beach
+huntsville
+huocheng
+hurghada
+huzhou
+huánuco
+huế
+hwaseong-si
+hyderabad
+hyesan
+hāpur
+hāthazāri
+hŭngnam
+ẖolon
+hạ long
+hải dương
+iaşi
+ibadan
+ibagué
+ibaraki
+ibarra
+ibb
+ibirité
+ica
+ichalkaranji
+icheon-si
+ichihara
+ichikawa
+ichinomiya
+idkū
+ifakara
+ijebu ode
+ijero-ekiti
+ikare
+ikeja
+ikire
+ikot ekpene
+iksan
+ila orangun
+ilagan
+ile-ife
+ilesa
+ilford
+ilhéus
+iligan
+iligan city
+iloilo
+ilorin
+imabari
+imperatriz
+imphal
+imus
+incheon
+indaiatuba
+indianapolis
+indore
+inisa
+insein
+ipatinga
+ipoh
+ipswich
+iquique
+iquitos
+irapuato
+irbid
+iringa
+irkutsk
+ironville
+irvine
+irving
+ise-ekiti
+isesaki
+iseyin
+isfahan
+isfara
+isiro
+iskandar puteri
+islamabad
+islington
+ismailia
+isparta
+istanbul
+istaravshan
+itabashi
+itaboraí
+itabuna
+itagüí
+itaim paulista
+itajaí
+itami
+itapecerica da serra
+itapetininga
+itapevi
+itaquaquecetuba
+itaquera
+ituzaingó
+ivano-frankivsk
+ivanovo
+ivory park
+iwaki
+iwata
+iwo
+ixtapaluca
+izhevsk
+iztacalco
+iztapalapa
+izumi
+izumo
+i̇skenderun
+i̇zmir
+i̇zmit
+jabalpur
+jabaquara
+jaboatão
+jaboatão dos guararapes
+jabālyā
+jacareí
+jackson
+jacksonville
+jacobabad
+jaffna
+jaigaon
+jaipur
+jakarta
+jalandhar
+jalapa
+jalgaon
+jalālābād
+jamaica
+jambi city
+jammu
+jamnagar
+jamshedpur
+jamālpur
+janakpur
+janzūr
+jaraguá
+jaraguá do sul
+jardim angela
+jardim sao luis
+jaunpur
+jayapura
+jebel ali
+jeddah
+jeju city
+jember
+jeonju
+jepara
+jerez de la frontera
+jersey city
+jerusalem
+jessore
+jhang sadr
+jhelum
+jhānsi
+jiamusi
+jiangmen
+jiangyin
+jianshui
+jiaojiang
+jiaozhou
+jiaozuo
+jiaxing
+jiayuguan
+jieyang
+jijiang
+jijiga
+jilin
+jimeta
+jimma
+jinan
+jinchang
+jincheng
+jingdezhen
+jinghong
+jingling
+jingmen
+jingzhou
+jinhua
+jining
+jinjiang
+jinshanlu
+jinzhong
+jinzhou
+jiujiang
+jiuquan
+jiutai
+jiutepec
+jixi
+jiyuan
+jizhou
+jizzax
+ji’an
+jodhpur
+johannesburg
+johor bahru
+joinville
+jos
+josé c. paz
+joão pessoa
+juazeiro
+juazeiro do norte
+juba
+juiz de fora
+juja
+juliaca
+jundiaí
+jurong town
+jurong west
+jālna
+jāmuria
+jīnd
+jōetsu
+jūnāgadh
+kabinda
+kabul
+kabwe
+kadapa
+kaduna
+kaech’ŏn
+kaesŏng
+kafr ash shaykh
+kagoshima
+kahama
+kahramanmaraş
+kaifeng
+kaili
+kaiyuan
+kakamega
+kakogawachō-honmachi
+kalaburagi
+kalemie
+kaliningrad
+kalininskiy
+kallakurichi
+kaluga
+kalyān
+kamakura
+kamensk-ural’skiy
+kamina
+kamirenjaku
+kamoke
+kampala
+kampong baharu cheras batu sebelas
+kampung baru subang
+kampung kangkar teberau
+kampung larkin lama
+kamyanske
+kananga
+kanayannur
+kanazawa
+kanchipuram
+kandahār
+kanggye
+kankan
+kano
+kanpur
+kansas city
+kaohsiung
+kaolack
+kapar
+karabağlar
+karachi
+karagandy
+karaj
+karaman
+karamay
+karbala
+kariega
+kariya
+karlsruhe
+karnaphuli
+karnāl
+karol bāgh
+karur
+karuri
+karāwalnagar
+karīmnagar
+kasama
+kasangati
+kashgar
+kashiwa
+kassala
+kassel
+kasugai
+kasukabe
+kasulu
+kasur
+katabi
+kathmandu
+katihar
+katowice
+katsina
+katsushika
+katsuta
+kaunas
+kawagoe
+kawaguchi
+kawanishi
+kawasaki
+kayes
+kayseri
+kazan
+kediri
+keelung
+kelar
+kemerovo
+kendari
+kenitra
+kerman
+kermanshah
+khabarovsk
+khabarovsk vtoroy
+khairpur mir’s
+khamis mushait
+khammam
+khandwa
+kharagpur
+kharkiv
+khartoum
+khartoum north
+kherson
+khimki
+khlong sam wa
+khmelnytskyi
+khobar
+khomeynī shahr
+khoroshëvo-mnevniki
+khorramabad
+khorramshahr
+khouribga
+khowy
+khujand
+khulna
+khuraybat as sūq
+khān yūnis
+kibaha
+kiel
+kielce
+kigali
+kigoma
+kikuyu
+kikwit
+kimhae
+kindia
+kindu
+kingston
+kingston upon hull
+kinshasa
+kipushi
+kira
+kirkuk
+kirov
+kirāri sulemānnagar
+kisangani
+kishangarh
+kishiwada
+kisi
+kismayo
+kisumu
+kita
+kitakyushu
+kitale
+kitchener
+kitengela
+kitwe
+klaipėda
+klang
+klerksdorp
+kluang
+knoxville
+kobe
+kochi
+kodaira
+koforidua
+kofu
+kohat
+kokshetau
+kolhāpur
+kolkata
+kollam
+kolwezi
+komsomolsk-on-amur
+kon tum
+konibodom
+konya
+korba
+korhogo
+korla
+koronadal
+koshigaya
+kostanay
+kosti
+kostroma
+kota
+kota bharu
+kota damansara
+kota kinabalu
+kota kuala muda
+kotli
+kotō
+koudougou
+koumassi
+koutiala
+kovrov
+kowloon
+kowloon city
+kowloon city centre
+kozhikode
+košice
+kraków
+krasnodar
+krasnogvargeisky
+krasnoyarsk
+krefeld
+kremenchuk
+kreuzberg
+kropyvnytskyy
+krugersdorp
+kryvyy rih
+kuala kubu baharu
+kuala lumpur
+kuala terengganu
+kuantan
+kuching
+kukatpally
+kukichūō
+kulim
+kulti
+kumagaya
+kumamoto
+kumarapalayam
+kumasi
+kumba
+kumbakonam
+kunduz
+kunming
+kunshan
+kupang
+kurashiki
+kure
+kurgan
+kurnool
+kursk
+kurume
+kushinagar
+kushiro
+kwadukuza
+kwai chung
+kyain seikgyi township
+kyengera
+kyiv
+kyoto
+kyzylorda
+köln
+kütahya
+kāfrul
+kākināda
+kāmārhāti
+kāraikkudi
+kēng tung
+kırıkkale
+kırşehir
+kızıltepe
+kōriyama
+kŭlob
+kỳ anh
+l'hospitalet de llobregat
+la ceiba
+la gi
+la laguna
+la paz
+la pintana
+la plata
+la rioja
+la romana
+la serena
+laayoune
+labuan bajo
+lages
+lagos
+lahore
+laibin
+laiwu
+laixi
+laiyang
+laizhou
+lajeado
+lakewood
+lal bahadur nagar
+lampang
+lancaster
+lang'ata
+langfang
+langsa
+lankaran
+lanzhou
+laohekou
+lapu-lapu city
+laredo
+larkana
+las palmas de gran canaria
+las piñas
+las tunas
+las vegas
+lat krabang
+latacunga
+latakia
+latina
+latkrabang
+latur
+lauro de freitas
+laval
+layyah
+le havre
+leeds
+leganés
+legaspi
+leicester
+leipzig
+lekki
+lembang
+leshan
+leverkusen
+lexington
+lexington-fayette
+león de los aldama
+lhoka
+lhokseumawe
+lianghu
+lianshan
+lianyungang
+liaocheng
+liaoyang
+libertad
+libreville
+licheng
+lichinga
+lijiang
+likasi
+lille
+lilongwe
+lima
+limassol
+limeira
+limuru
+lincang
+lincoln
+linfen
+linhares
+linköping
+linqu
+linxia chengguanzhen
+linyi
+linz
+lipa city
+lipetsk
+lisbon
+lishui
+little rock
+liupanshui
+liuzhou
+liverpool
+livingstone
+livorno
+lizhi
+liège
+ljubljana
+loa janan
+lobito
+logan city
+logroño
+loja
+lomé
+london
+londrina
+long beach
+long khánh
+long xuyên
+longfeng
+longling county
+longshan
+longueuil
+longyan
+loni
+los angeles
+los mochis
+los teques
+loudi
+louisville
+luancheng
+luanda
+luanshya
+lubango
+lubbock
+lublin
+lubuklinggau
+lubumbashi
+lucena
+lucknow
+ludhiana
+ludwigshafen am rhein
+luena
+luhansk
+luohe
+luohu district
+luojiang
+luoyang
+lusaka
+lushui
+luton
+lutsk
+luxor
+luzhou
+luziânia
+lu’an
+lviv
+lyon
+lyubertsy
+lyublino
+lübeck
+lüliang
+lạng sơn
+ma on shan
+mabalacat city
+macapá
+macau
+maceió
+machala
+machida
+machilīpatnam
+madanapalle
+madhyamgram
+madinah
+madison
+madiun
+madrid
+madurai
+madīnat an naşr
+maebashi
+magdalena contreras
+magdeburg
+magnitogorsk
+magugpo poblacion
+magé
+mahajanga
+maharagama
+mahbūbnagar
+maheshtala
+mahesāna
+mahilyow
+mahābād
+maicao
+maiduguri
+mainz
+makassar
+makati city
+makhachkala
+makiivka
+makkah
+makurdi
+malabo
+malabon
+malacca
+malakal
+malang
+malanje
+malatia-sebastia
+malatya
+malda
+malegaon
+malingao
+malir cantonment
+malkajgiri
+mallawī
+malmö
+malolos
+maltepe
+malāyer
+man
+manado
+managua
+manaus
+manchester
+mandalay
+mandaluyong
+mandaluyong city
+mandaue city
+mangaluru
+mango
+manhattan
+manila
+manisa
+manizales
+mannheim
+mansa
+mansfield
+mansilingan
+manta
+mantampay
+mantilla
+manukau city
+manzanillo
+manéah
+man’gyŏngdae-ri
+maoming
+maputo
+mar del plata
+maracaibo
+maracanaú
+maracay
+maradi
+marbella
+marcory
+mardan
+marg‘ilon
+maricá
+marienthal
+marikina city
+maringá
+marka
+markham
+marne la vallée
+maroua
+marrakesh
+marseille
+marsá maţrūḩ
+maryvale
+marília
+marāgheh
+mar’ino
+masan
+maseru
+mashhad
+masina
+matadi
+mataram
+mathura
+matola
+matsudo
+matsue
+matsumoto
+matsusaka
+matsuyama
+maturín
+mau
+mauá
+mawlamyine
+mazatlán
+mazār-e sharīf
+ma’anshan
+mbandaka
+mbarara
+mbeya
+mbour
+mbuji-mayi
+mckinney
+mdantsane
+meads
+medan
+medellín
+medinīpur
+meerut
+meguro
+meiktila
+meishan
+meizhou
+mejicanos
+mek'ele
+meknes
+melbourne
+memphis
+mengzi
+menongue
+mentougou
+merkezefendi
+merlo
+mersin
+mesa
+messina
+metro
+mexicali
+mexico city
+meycauayan
+miami
+mianyang
+mianzhu, deyang, sichuan
+miass
+middelburg
+miguel hidalgo
+milan
+milton keynes
+milwaukee
+minamirinkan
+minato
+minato city
+mingora
+minna
+minneapolis
+minsk
+minya
+miraflores
+miri
+mirpur khas
+mirpur model thana
+mirzāpur
+miskolc
+misratah
+mississauga
+mito
+mixco
+miyakonojō
+miyazaki
+mobile
+mocuba
+modena
+modesto
+moga
+mogadishu
+mogi das cruzes
+mogi guaçu
+mohali
+mohammedia
+mohāmmadpur
+mokotów
+mokpo
+mombasa
+monclova
+monrovia
+monterrey
+montería
+montes claros
+montevideo
+montgomery
+montpellier
+montréal
+monywa
+mopti
+moratuwa
+morelia
+morena
+moreno valley
+morioka
+morogoro
+morvi
+morādābād
+moscow
+moshi
+mossamedes
+mossoró
+mostaganem
+mosul
+moundou
+mpanda
+mthatha
+mu-se
+mubi
+mudanjiang
+mueang nonthaburi
+mufulira
+mukalla
+mukim pulai
+mukono
+multan
+mulugu
+mumbai
+munger
+munich
+muratpaşa
+murcia
+murfreesboro
+muridke
+murmansk
+murwāra
+musaffah
+musashino
+muscat
+mushin
+musoma
+mutare
+muzaffargarh
+muzaffarnagar
+muzaffarpur
+muzaffarābād
+mwanza
+mwene
+mwene-ditu
+myeik
+mykolayiv
+mymensingh
+mysuru
+mytishchi
+mzuzu
+málaga
+mérida
+móstoles
+mönchengladbach
+mülheim
+münster
+mīt ghamr
+mīāneh
+mỹ tho
+n'dalatando
+n'djamena
+naberezhnyye chelny
+nacala
+nada
+nadiād
+nador
+naga
+nagano
+nagaoka
+nagar naluākot
+nagareyama
+nagasaki
+nagoya
+nagpur
+naha
+naihāti
+nairobi
+naivasha
+najaf
+najafgarh
+najafābād
+najrān
+nakano
+nakuru
+nalchik
+nalgonda
+nam định
+namangan
+nampula
+namp’o
+nanchang
+nanchong
+nanchuan
+nanded
+nandyāl
+nanjing
+nanning
+nanpiao
+nanping
+nansana
+nantes
+nantong
+nanyang
+naples
+nara-shi
+narashino
+narela
+narsingdi
+nashik
+nashville
+nasimshahr
+nasiriyah
+nassau
+nasīm shahr
+natal
+natore
+naucalpan de juárez
+navi mumbai
+navotas
+navsari
+nawabshah
+nay pyi taw
+nazran
+nazrēt
+naz̧arābād
+ndola
+neihu
+neijiang
+neiva
+nek’emtē
+nellore
+nepalgunj
+nepean
+netanya
+neue neustadt
+neukölln
+neuquén
+neuss
+new cairo
+new delhi
+new kingston
+new orleans
+new south memphis
+new taipei city
+new territories
+new york city
+newark
+newcastle
+newcastle upon tyne
+newport
+newport news
+newton
+neyagawa
+neyshābūr
+neyveli
+ngaoundéré
+nghi sơn
+nha trang
+niamey
+nianbo
+nice
+nicolás romero
+nicosia
+niigata
+niiza
+nijmegen
+ningbo
+ningde
+ninh hòa
+nishi-tokyo-shi
+nishinomiya
+nishio
+niterói
+nizhnekamsk
+nizhnevartovsk
+nizhniy novgorod
+nizhny tagil
+nizāmābād
+niš
+njeru
+nkongsamba
+nnewi
+noda
+nogales
+noida
+nong chok
+nong khaem
+norfolk
+north las vegas
+north shore
+northampton
+nossa senhora do socorro
+nottingham
+nou barris
+nouakchott
+nova friburgo
+nova iguaçu
+novi sad
+novo hamburgo
+novocherkassk
+novokuznetsk
+novorossiysk
+novosibirsk
+nowrangapur
+nuevo laredo
+nukus
+numazu
+nyala
+nyingchi
+nzérékoré
+nürnberg
+nāgarpur
+nāgercoil
+nāngloi jāt
+nārāyanganj
+oakland
+oakville
+oaxaca
+obalende
+oberhausen
+obihiro
+obuase
+oceanside
+ocumare del tuy
+odawara
+odense
+odesa
+ogbomoso
+ojo de agua
+okara
+okayama
+okazaki
+okene
+oklahoma city
+oldenburg
+oldham
+olinda
+olongapo
+olsztyn
+omaha
+omdurman
+omsk
+ondo
+ongata rongai
+ongole
+onitsha
+ontario
+ooty
+oradea
+orai
+oral
+oran
+ordos
+ordu
+orenburg
+orlando
+ormoc
+orsk
+oruro
+orël
+orūmīyeh
+osaka
+osan
+osasco
+osh
+oshawa
+oshodi
+oslo
+osmaniye
+osnabrück
+osogbo
+ostrava
+ottawa
+ouagadougou
+ouargla
+oujda
+oulu
+overland park
+oviedo
+owerri
+owo
+oxford
+oxnard
+oyama
+oyo
+paarl
+pachuca de soto
+padalarang
+padang
+padangsidempuan
+padova
+paech’ŏn-ŭp
+pagadian
+pak kret
+palangkaraya
+palembang
+palermo
+palhoça
+pallabi
+pallāvaram
+palma
+palmas
+palmdale
+palmira
+palopo
+paltan
+palu
+pamplona
+pamulang
+panalanoy
+panamá
+panchkula
+pangkalpinang
+panipat
+panshan
+panvel
+panzhihua
+paradise
+parakou
+paramaribo
+paranaque city
+paraná
+parauapebas
+parbhani
+parelheiros
+parepare
+paris
+paris 13e arrondissement
+parma
+parnamirim
+pasadena
+pasarkemis
+pasay
+pasig city
+pasir gudang
+pasir mas
+pasragad branch
+passo fundo
+pasto
+pasuruan
+pathein
+pathānkot
+patiāla
+patna
+patos de minas
+paulista
+pavlodar
+paya terubong
+pedreira
+peicheng
+pekalongan
+pekanbaru
+pelentong
+pelotas
+pemalang
+pematangsiantar
+pemba
+pembroke pines
+pengpu
+pengze
+penza
+peoria
+perbaungan
+percut
+pereira
+perm
+perth
+peshawar
+petaẖ tiqva
+petaling jaya
+petare
+peterborough
+petrolina
+petropavl
+petropavlovsk-kamchatsky
+petrozavodsk
+petrópolis
+phan rang-tháp chàm
+phan thiết
+philadelphia
+phnom penh
+phoenix
+phra pradaeng
+phu quoc
+phusro
+phú mỹ
+phú quốc
+piedecuesta
+piedras negras
+pietermaritzburg
+pikine
+pilsen
+pimpri
+pimpri-chinchwad
+pinar del río
+pindamonhangaba
+pingdingshan
+pingdu
+pingliang
+pingwu county
+pingxiang
+piracicaba
+piraeus
+pirituba
+pittsburgh
+piura
+pizhou
+planaltina
+plano
+plano piloto
+ploieşti
+plovdiv
+plumbon
+plymouth
+podgorica
+podolsk
+pohang
+pointe-noire
+pokhara
+polokwane
+poltava
+pomona
+ponta grossa
+pontianak
+poole
+popayán
+porbandar
+porlamar
+port elizabeth
+port harcourt
+port louis
+port moresby
+port said
+port saint lucie
+port sudan
+port-au-prince
+port-de-paix
+port-gentil
+portland
+porto
+porto alegre
+porto seguro
+porto velho
+porto-novo
+portoviejo
+portsmouth
+posadas
+potchefstroom
+potsdam
+pouso alegre
+poza rica de hidalgo
+poznań
+poços de caldas
+praga południe
+prague
+praia grande
+prato
+prayagraj
+presidente prudente
+preston
+pretoria
+pristina
+prizren
+probolinggo
+proddatūr
+prokop’yevsk
+providence
+pskov
+pucallpa
+puchong
+puducherry
+puebla
+puente alto
+puente de vallecas
+puerto cabello
+puerto la cruz
+puerto montt
+puerto princesa
+puerto vallarta
+pune
+punggol
+puning
+punāsa
+puri
+purnia
+purwakarta
+purwokerto
+puthia
+putian
+puyang
+pyeongtaek
+pyongyang
+pátra
+pétionville
+pābna
+pāli
+pānihāti
+pār naogaon
+pātan
+qalyub
+qarchak
+qarshi
+qazvin
+qianjiang
+qina
+qingdao
+qingyang
+qingyuan
+qingzhou
+qinhuangdao
+qinzhou
+qionghai
+qiqihar
+qitaihe
+qom
+qo‘qon
+quanzhou
+quarto oggiaro
+queens
+quelimane
+quetta
+quetzaltenango
+quevedo
+quezon city
+qui nhon
+quillacollo
+quilmes
+quito
+qujing
+quthbullapur
+quzhou
+québec
+quảng ngãi
+quận ba
+quận bốn
+quận mười
+quận mười một
+quận năm
+quận sáu
+rabat
+radom
+raebareli
+rahim yar khan
+raigarh
+raipur
+rajamahendravaram
+rajpur sonarpur
+rajshahi
+raleigh
+ramadi
+ramagundam
+ramat gan
+rancagua
+ranchi
+rancho cucamonga
+randburg
+rangpur
+ras al khaimah city
+rasapūdipalem
+rasht
+ratlām
+raurkela industrial township
+rawalpindi
+ra’s bayrūt
+reading
+recife
+reggio calabria
+reggio nell'emilia
+regina
+reims
+rengasdengklok
+rennes
+reno
+resistencia
+rewa
+reynosa
+ribeirão das neves
+ribeirão preto
+richards bay
+richmond
+richmond hill
+riga
+rio branco
+rio claro
+rio das ostras
+rio de janeiro
+rio grande
+rio verde
+riobamba
+riohacha
+rishon letsiyyon
+riverside
+rivne
+riyadh
+rizhao
+robertsonpet
+rochester
+rohini
+rohtak
+rome
+rondonópolis
+roodepoort
+rosario
+rostock
+rostov-na-donu
+rotterdam
+rouen
+rourkela
+rubtsovsk
+rudrapur
+rufisque
+rufisque est
+rugao
+ruiru
+rui’an
+russeifa
+rustenburg
+ryazan’
+rybinsk
+rzeszów
+río cuarto
+rāichūr
+rāiganj
+rāj-nāndgaon
+rājkot
+rāmgundam
+rāmpur
+rāniganj
+rānipet
+rạch giá
+sa dec
+saarbrücken
+sabadell
+sabzevar
+sacaba
+sacomã
+sacramento
+saddiqabad
+safi
+saga
+sagamihara
+saharsa
+sahiwal
+sahāranpur
+sai mai
+saidpur
+saint paul
+saint petersburg
+saint-denis
+saint-louis
+saint-étienne
+saitama
+sakai
+saki
+sakura
+salamanca
+salatiga
+salavat
+salem
+salinas
+salt lake city
+salta
+saltillo
+saltivka
+salvador
+salzburg
+salé
+salé al jadida
+samambaia
+samara
+samarinda
+samarkand
+sambalpur
+sambhal
+sampit
+samsun
+samut prakan
+san antonio
+san bernardino
+san bernardo
+san blas-canillejas
+san cristóbal
+san cristóbal de las casas
+san diego
+san felipe
+san fernando
+san fernando de apure
+san francisco
+san jose
+san jose del monte
+san josé
+san juan
+san juan de los morros
+san lorenzo
+san luis
+san luis potosí
+san luis río colorado
+san martin texmelucan de labastida
+san miguel
+san miguel de tucumán
+san miguel del padrón
+san miguelito
+san nicolás de los garza
+san pablo
+san pablo de las salinas
+san pedro
+san pedro de macorís
+san pedro sula
+san salvador
+san salvador de jujuy
+san-pédro
+sanaa
+sanandaj
+sancaktepe
+sandakan
+sanmenxia
+sanming
+sanshui
+sant martí
+santa ana
+santa anita - los ficus
+santa bárbara d'oeste
+santa catarina
+santa clara
+santa clarita
+santa cruz de la sierra
+santa cruz de tenerife
+santa fe
+santa luzia
+santa maria
+santa marta
+santa maría chimalhuacán
+santa rosa
+santa teresa del tuy
+santana de parnaíba
+santander
+santarém
+santiago
+santiago de cuba
+santiago de los caballeros
+santiago de querétaro
+santiago de surco
+santiago del estero
+santo andré
+santo domingo
+santo domingo de los colorados
+santo domingo este
+santo domingo oeste
+santol
+santos
+sants-montjuïc
+sanya
+sapele
+sapopemba
+sapporo
+saqqez
+sarajevo
+saransk
+saratov
+sargodha
+sari
+sariwŏn-si
+sasebo
+saskatoon
+satna
+saugor
+saurimo
+savar
+sawangan
+sayama
+scottsdale
+seattle
+sector 1
+sector 2
+sector 3
+sector 4
+sector 5
+sector 6
+secunderabad
+seeb
+sejong
+sekondi
+selayang baru utara
+semarang
+semey
+sendai
+sengkang new town
+seogwipo
+seongnam-si
+seoul
+sepang
+serang
+serekunda
+seremban
+serilingampalle
+serra
+setagaya
+setapak
+sete lagoas
+setia alam
+settat
+sevastopol
+severnyy
+severodvinsk
+sevilla
+sfax
+sha tin
+shagamu
+shah alam
+shahkot
+shahr-e qods
+shahuwadi
+shakhty
+sham shui po
+shanghai
+shangluo
+shangqiu
+shangrao
+shangri-la
+shangyu
+shantou
+shanwei
+shaoguan
+shaoxing
+shaoyang
+sharjah
+shashamane
+sheffield
+shekhupura
+shenyang
+shenzhen
+shibganj
+shibuya
+shibīn al kawm
+shihezi
+shijiazhuang
+shikarpur
+shimla
+shimonoseki
+shinagawa
+shinjuku
+shiqi
+shiraz
+shivaji nagar
+shivamogga
+shivpuri
+shiyan
+shizuishan
+shizuoka
+sholapur
+shomolu
+shouguang
+shreveport
+shrīrāmpur
+shuangyashan
+shubrā al khaymah
+shulin
+shyamnagar
+shymkent
+shāhjānpur
+shāhīn shahr
+si racha
+sialkot
+sibu
+sidi bel abbes
+sidon
+sikasso
+silchar
+siliguri
+simao
+simferopol
+sincelejo
+sinfra
+singa
+singapore
+singida
+singkawang
+singosari
+singrauli
+sinop
+sinŭiju
+sioux falls
+siping
+sirjan
+sirsa
+sitiawan
+sittwe
+situbondo
+sivakasi
+sivas
+siverek
+skardu
+skikda
+skopje
+skudai
+slough
+smolensk
+soacha
+sobral
+sochi
+sodo
+sofia
+sohag
+sokoto
+soledad
+soledad de graciano sánchez
+solingen
+solwezi
+somerset west
+songcheng
+songea
+songnim-ni
+sonīpat
+sorocaba
+sorong
+soshanguve
+sosnowiec
+souk ahras
+sousse
+south boston
+south dublin
+south tangerang
+southampton
+southend-on-sea
+soweto
+soyapango
+soyo
+spokane
+spring valley
+springfield
+springs
+sri ganganagar
+srinagar
+st helens
+st. louis
+st. petersburg
+stara darnytsya
+staryy oskol
+staten island
+stavropol’
+sterlitamak
+stockholm
+stockton
+stoke-on-trent
+strasbourg
+strogino
+stuttgart
+subang jaya
+sucre
+suez
+suginami
+suicheng
+suihua
+suining
+suita
+suizhou
+sukabumi
+sukkur
+suleja
+sullana
+sultan pur majra
+sultanbeyli
+sultangazi
+sulţānah
+sumaré
+sumbawanga
+sumbe
+sumedang
+sumida
+sumqayıt
+sumy
+suncheon
+sunch’ŏn
+sunderland
+sungai buloh
+sungai petani
+sunggal
+sunnyvale
+sunrise manor
+sunshine coast
+suqian
+surabaya
+surakarta
+surat
+surendranagar
+surgut
+surrey
+surulere
+sutton
+suwon
+suzano
+suzhou
+suzuka
+swansea
+swindon
+sydney
+syktyvkar
+sylhet
+syzran
+szczecin
+szeged
+são bernardo do campo
+são caetano do sul
+são carlos
+são josé
+são josé de ribamar
+são josé do rio preto
+são josé dos campos
+são josé dos pinhais
+são joão de meriti
+são leopoldo
+são luís
+são mateus
+são paulo
+são vicente
+ségou
+sétif
+sóc trăng
+sāmarrā’
+sāngli
+sāveh
+sīkar
+sītāpur
+sōka
+sūjāngarh
+sơn tây
+tabora
+taboão da serra
+tabriz
+tabuk
+tacheng
+tachikawa
+tacloban
+tacna
+tacoma
+taganrog
+taguatinga
+taguig
+tahoua
+tai po
+taicang
+taichung
+tainan
+taipei
+taiping
+taito
+taiyuan
+taiz
+taizhou
+tai’an
+takamatsu
+takaoka
+takarazuka
+takasaki
+takatsuki
+takeo
+takoradi
+talca
+talcahuano
+tallahassee
+tallinn
+tam kỳ
+tamale
+taman petaling
+tambaram
+tambov
+tampa
+tampere
+tampico
+tampines estate
+tampines new town
+tando allahyar
+tanga
+tangerang
+tanggu
+tangier
+tangshan
+tanjung pinang
+tanjungbalai
+tanta
+tantou
+taoyuan
+taoyuan city
+tapachula
+tarakan
+taranto
+taraz
+tarija
+tarlac city
+tarsus
+tashkent
+tasikmalaya
+taubaté
+taunggyi
+tauranga
+tawau
+taytay
+taza
+ta’if
+tbilisi
+tegal
+tegucigalpa
+tehran
+tehuacán
+tel aviv
+telford
+tema
+temara
+temirtau
+tempe
+tempe junction
+temuco
+teni
+tepic
+teresina
+teresópolis
+ternate
+ternopil
+terrassa
+tete
+tetuán de las victorias
+thanh hóa
+thanjavur
+the bronx
+the hague
+thembisa
+thenali
+thessaloníki
+thika
+thiruvananthapuram
+thiès
+thiès nones
+thoothukudi
+thrissur
+thuqbah
+thuận an
+thuận thanh
+thành phố bà rịa
+thành phố trà vinh
+thái nguyên
+thāne
+thānesar
+thốt nốt
+thủ dầu một
+thủ đức
+tianjin
+tianshui
+tiaret
+tieling
+tijuana
+tilburg
+timişoara
+timon
+tin shui wai
+tirana
+tiraspol
+tirmiz
+tiruchirappalli
+tirunelveli
+tirupati
+tiruppur
+tiruvottiyūr
+tlalnepantla
+tlalpan
+tlaquepaque
+tlemcen
+tláhuac
+toamasina
+tochigi
+tokorozawa
+tokushima
+tokyo
+toledo
+toliara
+toluca
+tolyatti
+tomakomai
+tomsk
+tonalá
+tongchuan
+tongchuanshi
+tonghua
+tongliao
+tongling
+tongshan
+tongzhou
+tonk
+tordher
+toronto
+torreón
+toruń
+toshima
+tottori-shi
+touba
+toulon
+toulouse
+tovuz
+townsville
+toyama
+toyohashi
+toyokawa
+toyonaka
+toyota
+trabzon
+tri-cities
+trieste
+tripoli
+trondheim
+trujillo
+trảng bàng
+tseung kwan o
+tshikapa
+tsing yi town
+tsu
+tsuen wan
+tsukuba
+tucson
+tuen mun
+tuguegarao
+tula
+tulsa
+tuluá
+tumkūr
+tunduma
+tungi
+tunis
+tunja
+turin
+turkestan
+turku
+turmero
+turpan
+tuxtla
+tuy hòa
+tver
+tyumen
+tân an
+tân châu
+târgu mureş
+tây hồ
+tébessa
+tétouan
+türkmenabat
+tāngāil
+tŏkch’ŏn
+ube
+uberaba
+uberlândia
+udaipur
+udupi
+ueda
+ufa
+ugep
+uijeongbu-si
+uji
+ujjain
+ulan bator
+ulan-ude
+ulanhot
+ulanqab
+ulhasnagar
+ulsan
+ulu bedok
+uluberiya
+ulyanovsk
+umraniye
+umuahia
+unaizah
+ungaran
+unnāo
+upper west side
+uppsala
+urayasu
+uruapan
+ussuriysk
+ust-kamenogorsk
+utrecht
+utsunomiya
+uvira
+uyo
+uíge
+uşak
+vadodara
+valencia
+valenzuela
+valera
+valladolid
+valle de la pascua
+valledupar
+valparaíso
+valparaíso de goiás
+van
+vancouver
+vanderbijlpark
+vantaa
+vapi
+varanasi
+varna
+varāmīn
+vasyl'evsky ostrov
+vaughan
+velikiy novgorod
+vellore
+venustiano carranza
+veracruz
+vereeniging
+verona
+verāval
+viamão
+victoria
+victoria de durango
+vidisha
+vienna
+vientiane
+vigo
+vijayapura
+vijayawada
+vila andrade
+vila velha
+villa canales
+villa nueva
+villahermosa
+villavicencio
+vilnius
+vinh
+vinnytsya
+viranşehir
+virginia beach
+virār
+visakhapatnam
+vitebsk
+vitória
+vitória da conquista
+vizianagaram
+viña del mar
+việt trì
+việt yên
+vladikavkaz
+vladimir
+vladivostok
+volgodonsk
+volgograd
+vologda
+volta redonda
+volzhsky
+voronezh
+vryheid
+vykhino-zhulebino
+várzea grande
+vĩnh châu
+vũng tàu
+wad medani
+wafangdian
+wah cantt
+wakayama
+walsall
+wan chai
+wandsbek
+wangsa maju
+wanning
+wanxian
+wanzhou
+warangal
+warri
+warrington
+warsaw
+washington
+washington heights
+watthana
+weifang
+weihai
+weinan
+welkom
+wellington
+wenchang
+wenshan city
+wenzhou
+west jerusalem
+west raleigh
+westonaria
+wichita
+wiesbaden
+wigan
+windhoek
+windsor
+winejok
+winnipeg
+winston-salem
+wollongong
+wolverhampton
+wong tai sin
+woodlands
+worcester
+wrocław
+wuhai
+wuhan
+wuhu
+wuppertal
+wuwei
+wuxi
+wuxue
+wuzhou
+wādī as sīr
+wŏnju
+wŏnsan
+xai-xai
+xalapa de enríquez
+xiamen
+xiangtan
+xiangyang
+xianning
+xiantao
+xianyang
+xiaogan
+xichang
+xico
+xilinhot
+xindi
+xingning
+xingtai
+xingyi
+xining
+xintai
+xinxiang
+xinyang
+xinyi
+xinyu
+xinyuan
+xinzhou
+xiuying
+xizhi
+xi’an
+xochimilco
+xuancheng
+xuanhua
+xuchang
+xuzhou
+xuân lộc
+ya'an
+yachiyo
+yakutsk
+yamagata
+yamaguchi
+yamato
+yamoussoukro
+yamuna nagar
+yanbu
+yancheng
+yangcheng
+yangchun
+yangjiang
+yangju
+yangon
+yangquan
+yangsan
+yangshuo
+yangzhou
+yanji
+yantai
+yanzhou
+yan’an
+yao
+yaoundé
+yaroslavl
+yasenevo
+yawnghwe
+yazd
+yei
+yekaterinburg
+yenagoa
+yeosu
+yerevan
+yibin
+yichang
+yichun
+yinchuan
+yingkou
+yingtan
+yintai
+yishun new town
+yiwu
+yixing
+yizhou
+yogyakarta
+yokkaichi
+yokohama
+yokosuka
+yola
+yongchuan
+yongkang
+yongzhou
+yonkers
+yopal
+york
+yoshkar-ola
+yuci
+yuen long
+yuen long kau hui
+yuen long san hui
+yueyang
+yulin
+yuncheng
+yunfu
+yunlong
+yunusobod
+yuzhno-sakhalinsk
+zabrze
+zagazig
+zagreb
+zahedan
+zamboanga
+zanjan
+zanzibar
+zaoyang
+zaozhuang
+zapopan
+zaporizhzhya
+zaragoza
+zaria
+zarqa
+zawiya
+zelenograd
+zemun
+zenica
+zeytinburnu
+zhabei
+zhangjiagang
+zhangjiajie
+zhangjiakou
+zhangye
+zhangzhou
+zhanjiang
+zhaodong
+zhaoqing
+zhaotong
+zhengding
+zhengzhou
+zhenjiang
+zhenping chengguanzhen
+zhenzhou
+zhicheng
+zhongshan
+zhoukou
+zhoushan
+zhu cheng city
+zhubei
+zhucheng
+zhuhai
+zhulebino
+zhumadian
+zhuzhou
+zhytomyr
+zibo
+zigong
+ziguinchor
+zinder
+zitong
+ziyang
+zlatoust
+zliten
+zoucheng
+zunyi
+zürich
+águas lindas de goiás
+álvaro obregón
+århus
+çankaya
+çorlu
+çorum
+ðà lạt
+ðông hà
+örebro
+ürümqi
+üsküdar
+āmol
+āsansol
+āshuganj city
+āzādshahr
+điện bàn
+đưc trọng
+đồng xoài
+đức phổ
+łódź
+ōgaki
+ōita
+ōta
+ōtsu
+şalālah
+şanlıurfa
+şişli
+ţarţūs
+ḩadā’iq al qubbah
+ḩalwān
+ḩamāh
+ḩawallī
+ḩayy khildā
+ṣuwayliḥ
+‘ibrī

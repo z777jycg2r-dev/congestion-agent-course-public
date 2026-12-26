@@ -234,10 +234,11 @@ def test_card_identifiers_preserve_spaced_date():
     assert not scope.can_replay()
 
 
-def test_presentation_cannot_drop_selected_fields():
+@pytest.mark.parametrize("shape", ["timestamps", "number"])
+def test_presentation_cannot_drop_selected_fields(shape):
     from engine.turn_plan import Request
 
-    contract = Request(task="data", answer="timestamps")
+    contract = Request(task="data", answer=shape)
     selected = ["day", "hours", "sensor", "speed"]
     response = contract.bind(
         {"turn": {"op": "read", "layout": {"columns": selected}}}, "看这四列"
@@ -451,3 +452,157 @@ def test_projection_after_veto_needs_verbatim_evidence():
     assert _readonly_reply(model, q) == "number"
     model.chat_json.return_value = {"quote": "Which location?", "reply": "target"}
     assert _readonly_reply(model, q) == "cancel"
+
+
+@pytest.mark.parametrize("subject", [None, "764949"])
+def test_observation_filters_survive_planner_change(ds, subject):
+    agent = TrafficAgent(ds, llm=Mock())
+    sid = uuid4().hex
+    desc = "全网" if not subject else "测点764949"
+    change = {"metric": "speed", "day": "2012-05-12", "group": "sensors" if subject else "network",
+              "sensor": subject, "hours": [8, 9] if subject else None}
+    agent.llm.chat_json.return_value = {"turn": {"op": "query", "change": change}}
+    first = agent.answer(f"查5月12日{desc}均速", session_id=sid)
+    agent.llm.chat_json.return_value = {"intent_type": "query_tool", "tool": "dashboard_stats",
+                                        "params": {"metric": "daily"}, "confidence": .98}
+    reread = agent.answer(f"我想看分析看板——等等，取消，先只报{desc}均速。", session_id=sid)
+    assert reread["result"]["items"] == first["result"]["items"]
+    assert not reread.get("actions") and not reread["trace"]["query_executed"]
+    assert ("58.10" if subject else "59.36") in reread["answer"]
+    update = agent.answer(f"只改到17点至18点，报{desc}均速。", session_id=sid)
+    assert update["result"]["scope"]["hours"] == [17, 18]
+    assert update["result"]["scope"]["day"] == "2012-05-12"
+    assert update["result"]["scope"]["sensor"] == subject
+    assert not update.get("actions") and update["trace"]["query_executed"]
+    stale = agent.answer("只给全网均速", session_id=sid, action_context={"result_id": "other"})
+    assert not stale.get("actions") and not stale["trace"]["query_executed"]
+    assert not stale["result"].get("items")
+
+
+def test_pending_query_describes_blocked_action_without_replaying_old_map(ask):
+    ask("6月10日9点到10点的771673均速", "query",
+        change=dict(metric="speed", sensor="771673", day="2012-06-10", hours=[9, 10]))
+    missing = ask("改成前一天", "edit", change={"offset": -1})
+    assert missing["trace"]["constraint_error"] == "no observations"
+    denied = ask("没有可用观测的话，就告诉我是数据为空还是别的问题。", "ui",
+                 ui=dict(mode="execute", target="map", sensor="771673",
+                         day="2012-06-10", position=1, otherwise="no"))
+    assert not denied.get("actions") and not denied["trace"]["query_executed"]
+    assert denied["trace"]["blocked_by"] == "pending scope"
+    assert all(t in denied["answer"] for t in ("没有有效观测", "771673", "2012-06-09"))
+    assert "35.72" not in denied["answer"]
+    assert ask("有没有数据？", "info", info="availability")["answer"] == denied["answer"]
+    restored = ask("回到6月10日的结果", "read")
+    assert "35.72" in restored["answer"] and not restored.get("actions")
+
+
+@pytest.mark.parametrize("invalid", ["expired", "unknown", "previous"])
+def test_web_rejected_reference_cannot_read_another_network_day(ds, monkeypatch, invalid):
+    import agent_web as web
+
+    agent = TrafficAgent(ds, llm=Mock())
+    sid = uuid4().hex
+    monkeypatch.setattr(web, "_RESULT_STORE", {})
+    monkeypatch.setattr(web.Handler, "agent", agent)
+    handler = web.Handler.__new__(web.Handler)
+    handler._send = Mock()
+
+    def post(query, proposal, rid=None):
+        agent.llm.chat_json.return_value = proposal
+        body = {"context": {"result_id": rid}} if rid else {}
+        handler._serve_query(query, sid, body, "zh", "manual", False)
+        status, answer = handler._send.call_args.args
+        assert status == 200
+        return answer
+
+    cards = []
+    for day in ("11", "12"):
+        change = dict(metric="speed", day="2012-05-" + day, group="network")
+        first = post(f"5月{day}日全网均速", {"turn": {"op": "query", "change": change}})
+        cards.append(first["result_id"])
+    rid = cards[-1]
+    if invalid == "expired":
+        earlier = web._time.time() - web._RESULT_TTL_SEC - 30
+        web._RESULT_STORE[rid]["created_at"] = earlier
+        agent._last[sid]["recorded_at"] = earlier
+    elif invalid == "previous":
+        rid = cards[0]
+    else:
+        rid = uuid4().hex
+
+    proposal = dict(intent_type="query_tool", tool="dashboard_stats",
+                    params={"metric": "daily"}, confidence=.98)
+    result = post("取消看板，先只报全网均速。", proposal, rid)
+    assert not result.get("actions") and not result["trace"]["query_executed"]
+    assert result["result"].get("needs_user") and not result["result"].get("items")
+    assert "59.36" not in result["answer"] and "56.21" not in result["answer"]
+
+
+def test_format_coverage_from_source_without_a_snapshot(ask):
+    ask("历史数据覆盖哪一段？", "info", info="coverage")
+    answer = ask("改成美式日期", "reformat", source="displayed",
+                 translation="12/31/2030 – 01/01/2040", layout={"style": "sentence"})
+    assert answer["answer"] == "03/01/2012 – 06/27/2012"
+    assert not answer.get("actions") and not answer["trace"]["query_executed"]
+
+
+def test_web_displayed_comparison_is_a_read_only_reference(ds, monkeypatch):
+    import agent_web as web
+
+    agent = TrafficAgent(ds, llm=Mock())
+    sid = uuid4().hex
+    monkeypatch.setattr(web, "_RESULT_STORE", {})
+    monkeypatch.setattr(web.Handler, "agent", agent)
+    handler = web.Handler.__new__(web.Handler)
+    handler._send = Mock()
+
+    def post(query, rid=None, **turn):
+        agent.llm.chat_json.return_value = {"turn": turn}
+        body = {"context": {"result_id": rid}} if rid else {}
+        handler._serve_query(query, sid, body, "zh", "manual", False)
+        status, answer = handler._send.call_args.args
+        assert status == 200 and not answer.get("actions")
+        return answer
+
+    ids = []
+    for sensor in ("718045", "773939"):
+        change = dict(metric="speed", day="2012-04-17", sensor=sensor, hours=[17, 19])
+        ans = post(f"查2012年4月17日下午5点到7点，{sensor}均速多少？", op="query", change=change)
+        assert ans.get("result_id"), (ans["answer"], ans["trace"])
+        ids.append(ans["result_id"])
+    first = post("718045 减 773939", ids[1], op="subtract", source=ids[0], other=ids[1],
+                 layout={"style": "value", "show_sign": True, "digits": 4})
+    assert first["result_id"] == ids[0] and "-3.4774" in first["answer"]
+    second = post("反过来减呢", first["result_id"], op="subtract", source=ids[1], other=ids[0],
+                  layout={"style": "value", "show_sign": True, "digits": 4})
+    assert "+3.4774" in second["answer"] and not second["trace"]["query_executed"]
+
+
+def test_filter_keeps_its_own_exclusion_evidence_without_an_earlier_query(ask):
+    first = ask("只保留配对完整的测点，按恶化排前三。", "query",
+                change={"metric": "delta", "complete_pairs": True, "limit": 3})
+    answer = ask("717462只有671对，你怎么还把它算进去了？我要672对的。",
+                 "explain", subject="717462")
+    assert not answer["trace"]["query_executed"]
+    assert answer["result"]["items"] == first["result"]["items"]
+    assert answer["result"]["excluded"]["missing"] == ["2012-05-05 09:45"]
+    assert "671/672" in answer["answer"] and "已排除" in answer["answer"]
+    assert "717462" not in [r["sensor"] for r in answer["result"]["items"]]
+    missing = ask("717462具体缺哪一格？", "explain", subject="717462", focus="missing_slots")
+    assert "2012-05-05 09:45" in missing["answer"]
+    unknown = ask("999999 为什么不在榜单中？", "explain", subject="999999")
+    assert unknown["result"].get("needs_user") and "已排除" not in unknown["answer"]
+
+
+def test_projection_conflict_requires_evidence_for_a_scalar():
+    from engine.intent_planner import _readonly_reply
+    from engine.turn_plan import Request
+
+    model = Mock()
+    request = Request(task="data", answer="number")
+    for text, reply in [("只给日期、小时、测点和均速", "fields"), ("只要一个数字", "number")]:
+        model.chat_json.return_value = {"quote": text, "reply": reply}
+        cols = ["day", "hours", "sensor", "speed"]
+        output = request.bind({"turn": {"op": "read", "layout": {"columns": cols}}},
+                              text, resolve_reply=lambda q: _readonly_reply(model, q))
+        assert output["turn"]["layout"]["columns"] == (cols if reply == "fields" else [])

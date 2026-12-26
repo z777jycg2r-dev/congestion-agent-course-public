@@ -153,6 +153,12 @@ def fail(state, reason, pending=None):
         "I cannot apply all conditions. Please check the date, sensor, hours or ranking.",
         "Không thể áp dụng đủ điều kiện. Vui lòng kiểm tra ngày, cảm biến, giờ hoặc xếp hạng.",
     )
+    # A blocked action on an unresolved request must explain the actual
+    # missing data, not invent a new slot problem or reuse the previous card.
+    blocked = reason == "pending scope" and bool(state["last"].get("pending_scope"))
+    if blocked:
+        pending = state["last"]["pending_scope"]
+        reason = state["last"].get("pending_reason") or reason
     message = turn_state.availability(reason, pending, state["lang"])
     if message:
         text = message
@@ -167,7 +173,8 @@ def fail(state, reason, pending=None):
         "result": {"kind": "constraint_error", "needs_user": True},
         "trace": {
             "constraint_error": reason,
-            "query_executed": bool(message and reason != "outside coverage"),
+            "query_executed": bool(message and not blocked and reason != "outside coverage"),
+            **({"blocked_by": "pending scope"} if blocked else {}),
         },
         "_pending_reason": reason if message else state["last"].get("pending_reason"),
         "_pending_scope": pending,
@@ -363,26 +370,15 @@ def process(state, plan: Turn):
                 )
             ):
                 raise ValueError("implicit filter loss")
-            if query.complete_pairs and raw.sensor and not query.sensor:
-                # An exclusion must be proved against an identical unfiltered cohort.
-                scope_keys = ("metric", "hours", "weekdays")
-                for prior in reversed(ledger):
-                    if any(prior["scope"][k] != pending[k] for k in scope_keys):
-                        continue
-                    excluded = next(
-                        (
-                            r
-                            for r in prior["rows"]
-                            if r["sensor"] == raw.sensor and r["pairs"] < r["possible"]
-                        ),
-                        None,
-                    )
-                    if excluded:
-                        break
-            check_bindings(
-                dict(state, scope=raw), query, excluded and excluded["sensor"]
-            )
+            # Validate every other dimension before looking up evidence
+            # that a named member was removed by the completeness filter.
+            membership = raw.sensor if query.complete_pairs and not query.sensor else None
+            check_bindings(dict(state, scope=raw), query, membership)
             snap = verified_query.execute(agent.ds, query)
+            if membership and membership not in query.sensors:
+                excluded = snap["exclusions"].get(membership)
+                if not excluded:
+                    raise ValueError("sensor")
             snap.update(id=uuid4().hex[:16], selected=list(range(1, query.limit + 1)))
             ledger = append_snapshot(ledger, snap)
         else:
@@ -405,8 +401,11 @@ def process(state, plan: Turn):
         subject = plan.subject or (plan.change.sensor if plan.op == "explain" else None)
         if plan.op == "explain":
             subject = subject or raw.sensor
+            if subject and raw.sensor == subject and not plan.positions:
+                excluded = snap.get("exclusions", {}).get(subject)
         if (
             subject
+            and not excluded
             and not fresh
             and not (snap["scope"]["complete_pairs"] and plan.op == "read")
         ):
@@ -435,7 +434,7 @@ def process(state, plan: Turn):
         scope = snap["scope"]
         metric = scope["metric"]
         if (
-            fresh
+            (fresh or excluded)
             and scope["complete_pairs"]
             and plan.layout.style in ("auto", "table")
             and not plan.layout.columns
@@ -477,6 +476,7 @@ def process(state, plan: Turn):
             if (
                 raw.sensor
                 and plan.op != "ui"
+                and not excluded
                 and not any(r["sensor"] == raw.sensor for r in rows)
             ):
                 raise ValueError("stale sensor")
@@ -513,6 +513,10 @@ def process(state, plan: Turn):
                 answer = turn_view.gap(*rows, metric, plan.layout, lang)
         elif plan.op == "ui":
             answer = ""
+        elif plan.op == "explain" and excluded:
+            answer = (turn_view.explain(excluded, lang, plan.focus)
+                      if plan.focus == "missing_slots"
+                      else turn_view.project(rows, metric, plan.layout, lang))
         elif plan.op == "explain":
             answer = turn_view.explain(rows[0], lang, plan.focus)
             ledger = [
@@ -803,6 +807,7 @@ def process(state, plan: Turn):
         "eligible": snap["cohort"],
         "format": plan.layout.style,
         "selected": positions,
+        **({"excluded": excluded} if excluded else {}),
     }
     if (
         fresh
