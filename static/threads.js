@@ -1,6 +1,7 @@
 // One IndexedDB transaction commits a turn and its conversation title together.
 const conversationDB = new Promise((resolve, reject) => {
-  const open = indexedDB.open('traffic-conversations', 1);
+  const selectedDataset = JSON.parse(sessionStorage.getItem('traffic.uploadedDataset') || 'null');
+  const open = indexedDB.open('traffic-conversations'+(selectedDataset?'-'+selectedDataset.id:''), 1);
   open.onupgradeneeded = () => {
     const db = open.result;
     db.createObjectStore('threads', {keyPath:'id'});

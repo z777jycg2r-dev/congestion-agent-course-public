@@ -23,6 +23,7 @@ class UnifiedState(TypedDict, total=False):
     lang: str
     road_context: Any
     signals: Dict[str, Any]
+    turn: Any
     scope: query_scope.Scope
     previous_reply: dict
     ui_lang: str
@@ -45,6 +46,7 @@ class UnifiedState(TypedDict, total=False):
     groups: list
     pending: dict
     expected: dict
+    confirmed_action: str
 
 
 def _checkpoint_profile(state: UnifiedState) -> str:
@@ -102,11 +104,18 @@ def load_context(state: UnifiedState) -> Dict[str, Any]:
     saved = list(agent._history() or [])[-12:]
     previous = reply_state.previous(saved)
     history = reply_state.history_messages(saved)
-    last = dict(agent._last_get() or {})
+    from engine.turns import bind_checkpoint, context
+    last = bind_checkpoint(dict(agent._last_get() or {}), getattr(agent, "ds", None))
     next_state = {"history": history, "last": last, "attempts": 0}
     merged = dict(state)
     merged.update(next_state)
-    profile = _checkpoint_profile(merged)
+    profile = context(last) + _checkpoint_profile(merged)
+    if last.get("tool") in action_plan.MAP_CAPABLE_TOOLS and last.get("result_id"):
+        profile = ("当前卡支持地图绘制。对当前选中的日期或道路要求绘制、标注、重画，用"
+                   ' {"intent_type":"result_action","command":{"action":"open_map","arguments":{}}}。'
+                   "看板只能在用户明确请求分析看板时打开。询问是否支持、否定和引用不能执行。\n" + profile)
+    if state["signals"].get("realtime"):
+        profile = "数据能力约束：只有历史数据。实时请求使用refuse_out_of_scope，不能假定今天是任何历史日期。\n" + profile
     scope = query_scope.extract(state["question"]).follow(state["question"], last.get("result"))
     profile = "本轮解析约束（优先于历史，空值表示未知）：" + scope.model_dump_json(exclude_none=True) + "\n" + profile
     # Only the current session's verified checkpoint can back a read. Never
@@ -243,6 +252,135 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
         return {}
     # Do not allow an edit to replay an old answer under a new query scope.
     candidate = state["plan"]
+    snapshots = state["last"].get("snapshots")
+    if getattr(getattr(state["agent"], "ds", None), "source", None) == "METR-LA":
+        from engine import auxiliary, road_search
+        last = state["last"]
+        draft = last.get("road_search")
+        if draft or (candidate.get("intent_type") in ("query_tool","clarify") and
+                     road_search.query_choices(state["question"])):
+            out = road_search.respond(state["agent"],state["question"],draft,state["lang"])
+            if out:
+                if out["trace"].get("query_executed"):
+                    state["agent"]._fire_exec(out["result"],out["tool"],state["question"])
+                return {"output":out,"error":None}
+        if candidate.get("intent_type")=="query_tool" and candidate.get("tool")=="predict_traffic":
+            try:
+                return {"output":auxiliary.forecast(state,candidate.get("params",{})),"error":None}
+            except ValueError as exc:
+                return {"error":{"code":"needs_user","message":str(exc)}}
+    if (snapshots and state["last"].get("tool")=="verified_query"
+            and candidate.get("intent_type")=="result_action"):
+        command=candidate.get("command")
+        if isinstance(command,dict) and command.get("action") in ("export_result","switch_view"):
+            # Authorize before dispatch so stale commands can be repaired. A
+            # fresh proposal must stand on the current utterance alone.
+            command_name = command["action"]
+            if not action_plan.authorized(state["agent"].llm, state["question"], command_name):
+                return {"error":{"code":"unconfirmed_action" if state["attempts"]<2 else "needs_user",
+                    "message":"本轮未授权文件导出或视图切换。不要重放前一动作。若用户想重排当前查询结果，使用turn.op=reformat，单行用layout.style=lines。"}}
+            state = dict(state,confirmed_action=command_name)
+        if not isinstance(command,dict) or command.get("action") not in ("export_result","switch_view"):
+            return {"error":{"code":"unbound_action" if state["attempts"]<2 else "needs_user",
+                "message":"当前卡是已验证快照。重读用turn.op=read，界面操作用turn.op=ui并填写ui.mode与ui.target。"}}
+    # The conversational writer has no access to the original rows. Ask the
+    # planner to bind data-dependent revisions to their actual sources.
+    if snapshots and (
+        (candidate.get("intent_type") == "revise_reply" and
+         (state.get("previous_reply") or {}).get("kind") == "verified_view")
+        or (candidate.get("intent_type") in reply_state.INTENTS and state["scope"].sensor)
+    ):
+        return {"error": {"code": "unbound_projection" if state["attempts"]<2 else "needs_user",
+            "message": "已有数据卡，改写或解释数据只能返回turn对象。翻译或重排用op=reformat保留原有行，选行用op=read并指定positions、layout。解释计算用op=explain和subject。多组改写用op=compare，给source、other两个快照ID与layout.style=sentence。"}}
+    if candidate.get("intent_type") == "structured_turn":
+        from engine.turn_plan import Turn
+        from engine.turns import fail
+        # Edits are dispatched by the stored result type. The planner may
+        # express a range edit using the generic turn protocol.
+        from engine.auxiliary import ranking_edit
+        ranked = ranking_edit(state, candidate.get("turn"))
+        if ranked is not None:
+            return validate(dict(state, plan=ranked))
+        try:
+            turn=Turn.model_validate(candidate["turn"])
+        except ValidationError as exc:
+            if state["attempts"] < 2:
+                return {"error":{"code":"invalid_turn","fields":[[list(e["loc"]),e["msg"][:120]] for e in exc.errors()[:5]]}}
+            out = fail(state,"invalid_turn")
+            out["trace"]["fields"] = [list(e["loc"]) for e in exc.errors()[:5]]
+            return {"output":out,"error":None}
+        if (turn.op=="ui" and turn.ui.mode=="execute" and turn.ui.target=="dashboard"
+                and not snapshots and state["last"].get("tool") in action_plan.MAP_CAPABLE_TOOLS
+                and state["attempts"]<2):
+            return {"error":{"code":"unbound_view","message":
+                "该卡不支持直接打开看板。绘制选中日或道路用result_action command.action=open_map。"
+                "仅明确要求看板才可用新query绑定全网日期后ui.execute dashboard。"}}
+        if (turn.op=="ui" and turn.ui.mode=="execute" and turn.ui.target=="map"
+                and turn.source=="active" and state["last"].get("tool") in action_plan.MAP_CAPABLE_TOOLS):
+            local = state["agent"]._local
+            ctx = getattr(local,"action_context",None)
+            executor = getattr(local,"action_executor",None)
+            if (ctx and executor and ctx.get("result_id")==state["last"].get("result_id")
+                    and state["scope"].can_replay() and not turn.ui.position):
+                response = executor(state["question"],ctx,{"action":"open_map","arguments":{}})
+                for action in response.get("actions",[]):
+                    if ((turn.ui.day and action.get("date")!=turn.ui.day.isoformat()) or
+                            (turn.ui.sensor and action.get("sensor_id")!=turn.ui.sensor)):
+                        return {"output":fail(state,"target conflict"),"error":None}
+                return {"output":response,"error":None}
+        if (not snapshots and turn.op not in ("query","ui") and turn.source!="pending"
+                and state["attempts"]<2 and (state["last"].get("tool") or turn.op=="edit")):
+            return {"error":{"code":"no_snapshot","message":"没有turn快照。单句话内自我更正请以最终日期和时段生成完整query，全网均速用group=network。有旧工具时沿用最近工具和参数，使用query_tool修改，日期排名用dashboard_stats，预测用predict_traffic。"}}
+        ordinals = result_tools.positions_in(state["question"])
+        if turn.op=="gap" and len(ordinals)==2 and len(set(ordinals))==2:
+            if turn.other or sorted(turn.positions)!=sorted(ordinals):
+                return {"error":{"code":"operand_mismatch" if state["attempts"]<2 else "needs_user",
+                    "message":f"明确引用了两个不同名次{ordinals}，请用同一查询的positions，不能用跨日期快照代替名次。"}}
+        if turn.op in ("gap", "compare") and not turn.other:
+            from engine.turns import lookup
+            try:
+                source = lookup(state, turn.source)
+                operands = turn.positions or source["selected"]
+                if len(set(operands)) != 2 or len(operands)!=2 or max(operands)>len(source["rows"]):
+                    raise ValueError("unbound operands")
+            except ValueError:
+                if state["attempts"] < 2:
+                    return {"error": {"code": "unbound_operands",
+                        "message": "当前快照不含两条所选记录。单点、不同时间的比较要用source、other指定两个不同快照ID，不用positions。不得替换缺失名次。"}}
+                return {"output":fail(state,"unbound_operands"),"error":None}
+        if turn.other:
+            from engine.turns import lookup
+            try:
+                left = lookup(state,turn.source)
+                right = lookup(state,turn.other)
+                if left["id"]==right["id"]:
+                    raise ValueError("same result")
+            except ValueError:
+                return {"error":{"code":"invalid_sources" if state["attempts"]<2 else "needs_user",
+                    "message":"同榜求差只给 positions 数组，前次选中行与榜首用其对应名次，不给other。只有不同查询才能用两个快照id，最近两次查询是active、previous。"}}
+        if snapshots and turn.op in ("read","reformat") and turn.positions:
+            from engine.turns import lookup
+            try:
+                active=lookup(state,turn.source)
+            except ValueError:
+                return {"output":fail(state,"missing result"),"error":None}
+            if turn.op=="reformat" and turn.positions!=active["selected"]:
+                if turn.selection_quote and turn.selection_quote in state["question"]:
+                    turn = turn.model_copy(update={"op":"read"})
+                elif state["attempts"]<2:
+                    return {"error":{"code":"selection_conflict",
+                            "message":"重排与指定名次冲突。用户明确给了新名次则用op=read，positions与selection_quote逐字引用新名次，保留layout。只改排版则用reformat不填positions。"}}
+            if (turn.op=="read" and len(turn.positions)>len(active["selected"]) and
+                    (not turn.selection_quote or turn.selection_quote not in state["question"])):
+                return {"error":{"code":"unbound_rows" if state["attempts"]<2 else "needs_user",
+                        "message":"增加显示行需用selection_quote引用原话中的新名次。仅改格式或翻译用reformat，保留已选行。"}}
+        if turn.op=="gap" and not turn.other and len(ordinals)==1:
+            if state["attempts"]<2:
+                return {"error":{"code":"missing_operand","message":"本句只提一个名次，未给第二个差值对象。用read返回指定名次的编号和指标，或澄清。"}}
+            out=fail(state,"missing_operand")
+            out["answer"]={"zh":"想和哪一名比较？","en":"Compare with which rank?","vi":"So với hạng nào?"}[state["lang"]]
+            return {"output":out,"error":None}
+        return {"turn":turn, "validated":candidate,"error":None}
     if candidate.get("intent_type") == "revise_reply" or (
         candidate.get("intent_type") == "query_tool"
         and candidate.get("tool") == "analyze_result"
@@ -310,6 +448,8 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
     updated = _validate(dict(state,scope=scope,plan=plan))
     if updated.get("error") and state["attempts"]<2:
         return updated
+    if state.get("confirmed_action") and not updated.get("error"):
+        updated["confirmed_action"] = state["confirmed_action"]
     return dict(updated,scope=scope)
 
 
@@ -393,6 +533,9 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
     proposed = scope.bind(proposed)
     validated, error = intent_planner.validate_plan(
         proposed, state["agent"].tool_catalog, signals)
+    if error and error.get("code")=="hard_guard" and signals.get("realtime"):
+        return {"validated":{"intent_type":"refuse_out_of_scope", "reason":"realtime_unavailable",
+                             "proposed_intent": proposed.get("intent_type")},"error":None}
     # A low speed is not incident evidence. The curated incident note is the
     # only grounded answer to an accident-confirmation question.
     if (not error and validated and not signals.get("year_out")
@@ -415,16 +558,17 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
     if not error and validated and validated.get("intent_type") == "meta_export" and not (
             chat_export or knowledge.is_chat_export(question)):
         validated = None
-        error = {"code":"missing_export_request","message":"没有明确请求导出对话"}
+        error = {"code":"missing_export_request","message":"结果卡导出使用intent_type=result_action,command={action:export_result,arguments:{format:csv或json}}"}
     if not error and validated and action_context and not chat_export:
         should_use_stored = scope.can_replay() and action_plan.should_handle(question, action_context)
-        if (validated.get("intent_type") != "result_action" and should_use_stored
-                and action_plan.has_ui_operation(question)):
+        if (validated.get("intent_type") == "query_tool" and should_use_stored
+                and validated.get("tool")=="visualize_map" and action_plan.has_ui_operation(question)):
             validated = None
             error = {"code": "stored_result_action_required",
                      "message": "该句是在操作上一份可信结果，不得发起新查询或覆盖旧结果",
                      "expected_intent": "result_action"}
-        elif validated.get("intent_type") == "result_action" and not should_use_stored:
+        elif (validated.get("intent_type") == "result_action" and not should_use_stored
+                and not (scope.can_replay() and proposed.get("command"))):
             validated = None
             error = {"code": "stored_result_action_not_applicable",
                      "message": "该句包含新的计算/知识请求，不是对上一份结果的纯操作",
@@ -465,7 +609,8 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
     # evidence and allow only the explicitly labelled post-failure fallback.
     if error and int(state.get("attempts") or 0) >= 2 and error.get("code") not in (
             "rank_map_conflict", "rank_order_conflict", "range_overflow", "dated_map_required",
-            "rank_map_required", "day_count_mismatch", "single_day_conflict"):
+            "rank_map_required", "day_count_mismatch", "single_day_conflict",
+            "stored_result_action_not_applicable", "stored_result_action_required"):
         error = {"code": "planner_unavailable", "fault_type": "invalid_schema",
                  "message": "model plan failed validation after one repair",
                  "validation_error": error}
@@ -500,6 +645,8 @@ def route_after_validate(state: UnifiedState) -> str:
         return "repair_plan"
     if not error and state.get("output"):
         return "present"
+    if not error and state.get("turn"):
+        return "structured_turn"
     if not error and state.get("jobs"):
         return "execute_task"
     if not error and state.get("messages"):
@@ -585,8 +732,8 @@ def present(state):
     else:
         out = state["output"]
         detail = (state.get("plan") or {}).get("detail")
-        text = result_tools.summary(out, state["lang"], detail, state["question"])
-        if text:
+        text = None if out.get("answer") else result_tools.summary(out, state["lang"], detail, state["question"])
+        if text and not out.get("answer"):
             out = dict(out, answer=text, synth_via="verified-facts")
     if (out.get("trace") or {}).get("analysis_status") == "unavailable":
         out["answer"] += "\n\n" + analysis_note(state["lang"])
@@ -606,7 +753,8 @@ def measured(node_name, fn):
         event = dict(node=node_name, ms=round((monotonic()-start)*1000))
         error = result.get("error") or {}
         if error:
-            event["error"] = (error.get("validation_error") or error).get("code")
+            detail = error.get("validation_error")
+            event["error"] = (detail if isinstance(detail,dict) else error).get("code")
         if result.get("plan"):
             name = result["plan"].get("tool")
             if isinstance(name, str) and (name in intent_planner.TOOL_PARAMS or name == "analyze_result"):
@@ -625,8 +773,15 @@ def after_task(state):
     return "merge_results"
 
 
+def structured_turn(state):
+    from engine.turns import process
+    return {"output":process(state,state["turn"])}
+
+
 def _compile():
     graph = StateGraph(UnifiedState)
+    graph.add_node("structured_turn", measured("structured_turn", structured_turn))
+    graph.add_edge("structured_turn", END)
     graph.add_node("load_context", measured("load_context", load_context))
     graph.add_node("model_plan", measured("model_plan", model_plan))
     graph.add_node("validate", measured("validate", validate))
@@ -645,7 +800,7 @@ def _compile():
     graph.add_edge("load_context", "model_plan")
     graph.add_edge("model_plan", "validate")
     graph.add_conditional_edges("validate", route_after_validate,
-                                ["repair_plan", "execute", "read_result", "execute_task", "conversation", "present"])
+                                ["repair_plan", "execute", "read_result", "execute_task", "conversation", "present","structured_turn"])
     graph.add_edge("conversation", "present")
     graph.add_edge("repair_plan", "validate")
     graph.add_conditional_edges("execute", lambda s: "read_result" if s.get("messages") else "present",
@@ -676,6 +831,25 @@ def run_unified(agent, question, lang="zh", road_context=None):
     state = _COMPILED.invoke(initial,config={"recursion_limit":32})
     out = state["output"]
     trace = out.setdefault("trace", {})
+    actions = out.get("actions") or []
+    body = out.pop("_data_answer", "")
+    result = out.get("result") or {}
+    if (not actions and out.get("via")=="day-map" and result.get("kind")=="daily_speed_map"
+            and result.get("date") and result.get("available") and result.get("show_map")):
+        from uuid import uuid4
+        rid = out.setdefault("result_id",uuid4().hex[:16])
+        body = out["answer"]
+        out["actions"] = actions = [dict(type="open_map", tool="daily_slowest_sensor",
+                                        date=result["date"],result_id=rid,action_id=uuid4().hex)]
+    if actions:
+        approved = len(actions)==1 and (actions[0]["type"]==state.get("confirmed_action") or action_plan.authorized(
+            agent.llm, question, actions[0]["type"],
+            geographic=actions[0]["type"]=="open_map" and bool(actions[0].get("date"))))
+        trace["action_authorized"] = approved
+        if not approved:
+            out["actions"] = []
+            out.pop("action_plan", None)
+            out["answer"] = body or {"zh":"未执行界面操作。","en":"No action taken.","vi":"Không thực hiện thao tác."}[state["lang"]]
     act = (state.get("plan") or {}).get("act")
     if act in dialogue.ACTS:
         trace["dialogue_act"] = act

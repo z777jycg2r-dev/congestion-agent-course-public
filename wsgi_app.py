@@ -305,6 +305,12 @@ class _Bridge:
 def _bridge(environ, start_response):
     # 每次请求按真实 Host 同步 runtime（状态卡如实自述公网/本机）
     _sync_runtime(environ)
+    if environ.get("PATH_INFO")=="/api/upload":
+        size=environ.get("CONTENT_LENGTH") or ""
+        if not size.isascii() or not size.isdigit():
+            return _reply(start_response,"411 Length Required",_bytes({"error":"需要文件长度"}))
+        if len(size)>12 or int(size)>web.upload_service.BODY_LIMIT:
+            return _reply(start_response,"413 Payload Too Large",_bytes({"error":"CSV 上限为 10 MiB"}))
     b = _Bridge(environ)
     handler = web.Handler.__new__(web.Handler)
     handler.__dict__.update(b.__dict__)

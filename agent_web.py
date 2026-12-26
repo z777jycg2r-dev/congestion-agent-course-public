@@ -93,7 +93,7 @@ _RESULT_STORE_MAX = 200        # 超过则淘汰最旧的
 
 
 def _store_result(entry):
-    rid = hashlib.md5(("%s|%s|%s" % (
+    rid = entry.get("result_id") or hashlib.md5(("%s|%s|%s" % (
         entry["question"], entry["tool"],
         datetime.now().isoformat(timespec="microseconds"))).encode("utf-8")).hexdigest()[:16]
     entry["result_id"] = rid
@@ -456,17 +456,12 @@ def _parse_rank_ordinal(question, n_total=None):
     return _cn_to_int(tok)
 
 
-def _action_response(question, context):
-    """结构化动作计划 → 校验 → 最多一次错误回灌；不重算、不改数字。"""
-    if _action_plan.infer_conflict(question):
-        return _action_clarification(
-            {"code": "multiple_actions", "message": "同一句里有多个互斥操作"},
-            question, context)
-    plan = _action_plan.plan_action(Handler.llm, question, context)
-    validated, error = _action_plan.validate_action(plan, context)
-    if error:
-        plan = _action_plan.plan_action(Handler.llm, question, context, error)
-        validated, error = _action_plan.validate_action(plan, context)
+def _action_response(question, context, command=None):
+    """Consume the planner's decision exactly once. Never infer an action from text."""
+    if command is None:
+        # Backwards compatible, read-only re-display when no command was granted.
+        command = {"action":"answer_from_context", "arguments":{}}
+    validated, error = _action_plan.validate_action(command, context)
     if error:
         return _action_clarification(error, question, context)
     action = validated["action"]
@@ -515,7 +510,7 @@ def _action_response(question, context):
         ui_actions = []
     else:
         texts = {
-            "open_map": "已按同一份结果打开地图：数据与上一轮完全一致，没有重新计算。",
+            "open_map": "正在打开对应的地图。",
             "export_result": "收到。我会导出这份结果，导出内容与回答卡使用同一编号。",
             "switch_view": ("收到。正在切到数据视图；问题和结果都保留。" if
                             args.get("target") == "data" else
@@ -539,6 +534,10 @@ def _action_response(question, context):
                 return _action_clarification({"message": "该日期没有可定位的观测结果"}, question, context)
             ui_actions[0]["date"] = observation["date"]
             ui_actions[0]["road"] = observation.get("road")
+            ui_actions[0]["hour"] = observation.get("requested_hour")
+            evidence = observation.get("evidence") or {}
+            if observation.get("road") and evidence.get("sensor_id"):
+                ui_actions[0]["sensor_id"] = str(evidence["sensor_id"])
         if action == "open_map" and context.get("tool") == "dashboard_stats":
             _stored = (context.get("entry") or {}).get("res") or {}
             _top10 = _stored.get("top10") or []
@@ -579,24 +578,23 @@ def _action_response(question, context):
                 ui_actions[0]["date"] = _anchor["date"]
             if not ui_actions[0].get("sensor_id") and _anchor["sensor_id"]:
                 ui_actions[0]["sensor_id"] = _anchor["sensor_id"]
-        # 通用兜底：任何带"用户已选定单日"的结果都能上图。
-        # 地图数据(day_layer)按日期通用生成；把 tool 归一化为前端已认的 daily_slowest_sensor，
-        # 避免为每种工具改前端。date 一律取服务端已存结果，绝不编造。
-        if (action == "open_map" and not ui_actions[0].get("date")):
-            _stored = (context.get("entry") or {}).get("res") or {}
-            _anchor = _result_anchor(_stored)
-            _day = _anchor["date"]
-            if _day and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(_day)):
-                ui_actions[0]["date"] = _day
-                # 前端按 tool 分流入地图页；统一成它认的形态
-                if context.get("tool") != "dashboard_stats":
-                    ui_actions[0]["tool"] = "daily_slowest_sensor"
-                answer = "已按上一份结果的日期（%s）打开当日的传感器速度地图，数据不重算。" % _day
+        if action == "open_map" and context["tool"] in ("daily_profile","observed_speed"):
+            source = context["entry"]["res"]
+            interval = source.get("hours_filter")
+            if interval and interval[1] - interval[0] != 1:
+                return _action_clarification({"message":"地图只能显示单个小时"}, question, context)
+            ui_actions[0].update(date=source.get("date"),sensor_id=source.get("sensor_id"),
+                                 road=source.get("road"),hour=interval[0] if interval else None)
+        if action == "open_map":
+            import uuid
+            ui_actions[0]["action_id"] = uuid.uuid4().hex
+            if not ui_actions[0].get("hour") and ui_actions[0].get("hour") != 0:
+                answer = "正在定位。地图展示逐小时数据。"
         # 2026-12-19 空承诺守卫：open_map 若没有任何可定位参数(date/sensor_id/nodes)，
         # 前端跳不了地图。如实说明，不返回会被前端静默丢弃的动作卡。
         if action == "open_map":
             _a = ui_actions[0]
-            if not (_a.get("date") or _a.get("sensor_id") or _a.get("nodes")):
+            if not (_a.get("date") or _a.get("sensor_id") or _a.get("nodes") or _a.get("sensors")):
                 return _action_clarification(
                     {"code": "no_map_anchor",
                      "message": "上一份结果里没有可用的日期或传感器编号，无法在地图上定位。请给出具体日期或传感器"},
@@ -756,12 +754,12 @@ def _code_build():
                     # 新增的会话持久化/工具契约模块也要计入指纹，否则改了这些
                     # 文件 code_build 不变，外部无法判断托管端是否换包。
                     "static/threads.js", "engine/tools.py",
-                    "engine/session_store.py", "engine/tool_contract.py",
+                    "engine/session_store.py", "engine/upload_service.py", "engine/auxiliary.py", "engine/tool_contract.py",
                     "engine/llm_client.py","engine/knowledge.py","engine/measures.py",
                     "engine/road_search.py","engine/hourly_speed.py","engine/evidence.py",
                     "static/vendor/maplibre-gl.js","static/vendor/maplibre-gl.css",
                     "static/vendor/chart.umd.js","engine/observations.py",
-                    "engine/direct_queries.py","engine/i18n_answer.py","engine/road_flow.py","engine/speed_metrics.py", "engine/result_tools.py", "engine/dialogue.py", "engine/task_graph.py", "engine/reply_state.py", "engine/conversation.py",
+                    "engine/direct_queries.py","engine/i18n_answer.py","engine/road_flow.py","engine/speed_metrics.py", "engine/result_tools.py", "engine/dialogue.py", "engine/task_graph.py", "engine/turn_plan.py", "engine/turns.py", "engine/verified_query.py", "engine/turn_view.py", "engine/reply_state.py", "engine/conversation.py",
                     "engine/grounded.py","engine/retrieval.py","engine/traffic_notes.py","data/topic_vectors.npz","requirements.txt",
                     "i18n_vi.json","data/evidence.sqlite","data/metr_la_tsl/nearest_roads.json"):
             p = os.path.join(base, rel)
@@ -1631,16 +1629,39 @@ class Handler(BaseHTTPRequestHandler):
                 except upload_service.UploadError as exc:
                     self._send(exc.status, exc.payload)
                     return
-                answer = agent.answer(q, lang=lang, fast=fast, session_id=session_id, lang_mode=lang_mode)
+                answer = upload_service.summary(agent, lang)
                 answer.update(dataset_id=agent.ds.version, data_version=agent.ds.version)
                 self._send(200, answer)
                 return
-            # 2026-12-19：统一上下文解析——指代/操作追问自动绑定同 sid 最近结果，
-            # 不再依赖前端传 result_id 或"刚才"字样。跨会话绝不共享。
-            trusted_context = _resolve_session_context(q, session_id, payload.get("context"))
         except Exception:
             self._send(400, {"error": "bad request"})
             return
+        from contextlib import nullcontext
+        guard = getattr(self.agent, "session_turn", None)
+        with guard(session_id) if guard else nullcontext():
+            self._serve_query(q, session_id, payload, lang, lang_mode, fast)
+
+    def _serve_query(self, q, session_id, payload, lang, lang_mode, fast):
+        raw = payload.get("context")
+        trusted_context = _resolve_session_context(q, session_id, raw)
+        # A worker may have an older local card or no copy after a reload.
+        # Reconstruct only the current session's server-owned checkpoint.
+        last = getattr(self.agent, "_last", {}).get(session_id) or {}
+        rid = last.get("result_id")
+        requested = raw.get("result_id") if isinstance(raw, dict) else None
+        if (session_id and rid and last.get("recorded_at") and
+                (last.get("tool")=="verified_query" or last.get("tool") in _action_plan.MAP_CAPABLE_TOOLS)):
+            if (requested and requested != rid) or last.get("pending_scope"):
+                trusted_context = None
+            elif trusted_context and trusted_context.get("result_id")==rid:
+                pass  # Keep the complete original card when present on this worker.
+            elif _time.time() - last.get("recorded_at", 0) <= _RESULT_TTL_SEC:
+                result = last.get("result") or {}
+                entry = dict(result_id=rid, session_id=session_id, result=result, res=result,
+                             tool=last["tool"], question=last.get("question"), answer=last.get("answer_head"))
+                trusted_context = dict(result_id=rid, tool=entry["tool"], question=entry["question"], entry=entry)
+            else:
+                trusted_context = None
         if not q.strip():
             # 空问题必须明确报错：静默当成「没匹配到工具」会让人误以为模型听不懂话
             self._send(400, {"error": "empty question: POST JSON {'q': '...'}"})
@@ -1748,6 +1769,7 @@ class Handler(BaseHTTPRequestHandler):
                      _b52_res.get("kind") in ("unmatched", "out_of_range"))
         if "res" in captured and not _b52_skip:
             rid = _store_result({
+                "result_id": out.get("result_id") if out.get("via") in ("structured-turn","day-map","forecast") else None,
                 "question": q, "tool": captured["tool"], "res": captured["res"],
                 "answer": out.get("answer"),
                 "result": out.get("result"), "trace": out.get("trace"),

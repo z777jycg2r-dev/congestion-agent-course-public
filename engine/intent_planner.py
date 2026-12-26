@@ -205,6 +205,10 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
 界面语言 ui_lang，回复必须使用 answer_lang，哪怕问题用别的语言；manual 跟随所选语言，auto 跟随提问，明确指定仅对本轮优先。
 本轮服务端记录如下，仅作为事实，不直接输出字段名。
 """ + json.dumps(reply_context,ensure_ascii=False)
+    from engine.turn_plan import planner_prompt
+    if "compare_periods" in tool_catalog and "dashboard_stats" in tool_catalog:
+        system = planner_prompt(data_profile or "",reply_context,
+             _catalog_text({k:v for k,v in tool_catalog.items() if k!="compare_periods"}))
     messages = [{"role": "system", "content": system}]
     messages.extend(_hist)
     # Keep the response protocol next to the turn even after a long sequence
@@ -222,10 +226,13 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
                         timeout=12, retries=0)
     if not isinstance(out, dict):
         raise ValueError("intent plan is not an object")
+    if "turn" in out:
+        return {"intent_type":"structured_turn","turn":out["turn"]}
     presentation = reply_state.Presentation.model_validate(out)
     presentation.focus_tools = list(dict.fromkeys(t for t in presentation.focus_tools if t in tool_catalog))
     return {
         **presentation.model_dump(),
+        "command":out.get("command"),
         "intent_type": str(out.get("intent_type") or ""),
         "act": out.get("act") if out.get("act") in ("new","edit_speed","edit_rank","compare_means") else None,
         "analysis": out.get("analysis"),

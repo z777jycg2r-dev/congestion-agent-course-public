@@ -39,7 +39,11 @@ python agent_web.py --data metr-la --host 127.0.0.1 --port 8080
 
 ## 修改和验证
 
-从 `main` 新建分支，修改后提交 Pull Request。没有写入权限时可以先 Fork。网页上传 CSV 和旧版预测回放保存在[历史版本](https://github.com/z777jycg2r-dev/congestion-agent-course-public/tree/627e3740e24c413a082da8dc552991171327f16a)，当前版本聚焦 METR-LA 对话和分析。
+从 `main` 新建分支，修改后提交 Pull Request。没有写入权限时可以先 Fork。旧版预测回放保存在[历史版本](https://github.com/z777jycg2r-dev/congestion-agent-course-public/tree/627e3740e24c413a082da8dc552991171327f16a)。
+
+网页可以上传 CSV 查看本地概览，包括时间范围、记录数和平均拥堵指数。每份最多 10 MiB，数据在当前服务进程中暂存 30 分钟，重启或切换进程可能需要重新上传。完整对话、排名和地图使用默认的 METR-LA 数据。部署时可设置 `SESSION_DB` 指向可写的独立 SQLite 文件，用于保存 METR-LA 会话。多个进程需要共享同一文件系统并支持 POSIX 文件锁。
+
+用 `python tools/codebuild_fingerprint.py .` 核对构建，完整运行目录应显示 `59 / 59`。指纹计入本机生成的 `data/evidence.sqlite` 文件。SQLite 版本或页布局不同可能得到不同指纹。核对源码版本请使用 Git 提交号，核对数据请检查来源与逐小时汇总。标准索引包含 591,192 条测点小时记录、6,519,002 个有效速度样本。
 
 在已准备好数据的目录执行离线测试。
 

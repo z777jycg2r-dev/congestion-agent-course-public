@@ -19,7 +19,26 @@ import threading
 from contextlib import contextmanager
 
 
+_turn_locks = [threading.RLock() for _ in range(256)]
+
+
 class SessionStore:
+    @contextmanager
+    def turn(self, sid):
+        """Serialize read/plan/commit without holding SQLite during model calls."""
+        import zlib
+        bucket = zlib.crc32(sid.encode()) % len(_turn_locks)
+        with _turn_locks[bucket]:
+            if not self.enabled or os.name != "posix":
+                yield
+                return
+            import fcntl
+            folder = os.path.abspath(self.path) + ".locks"
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            with open(os.path.join(folder, str(bucket)), "a") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                yield
+
     def __init__(self, path=None, enabled=True):
         self.path = path or os.environ.get("SESSION_DB") or ""
         # 未配置 DB 路径直接禁用：老测试与未设 SESSION_DB 的部署行为逐字不变，

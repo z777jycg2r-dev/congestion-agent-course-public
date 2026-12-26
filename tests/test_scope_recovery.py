@@ -18,9 +18,10 @@ def agent():
     return TrafficAgent(from_metr_la("data/METR-LA.h5"), llm=Mock())
 
 
-def plan(agent, intent="query_tool"):
-    agent.llm.chat_json.side_effect = lambda *a, **kw: dict(
-        intent_type=intent, tool="visualize_map", params={"hour": 17}, confidence=.97)
+def plan(agent, intent="query_tool", command=None):
+    agent.llm.chat_json.side_effect = lambda *a, **kw: {"grant":command} if '"grant"' in a[0][0]["content"] else dict(
+        intent_type=intent, tool="visualize_map", params={"hour": 17}, confidence=.97,
+        command={"action": command, "arguments": {}} if command else None)
 
 
 @pytest.fixture
@@ -32,8 +33,8 @@ def ask(agent, monkeypatch):
         thread.start()
         sid = uuid4().hex
 
-        def post(question, intent="query_tool"):
-            plan(agent, intent)
+        def post(question, intent="query_tool", command=None):
+            plan(agent, intent, command)
             body = json.dumps(dict(q=question, session_id=sid, lang="zh")).encode()
             req = Request(f"http://127.0.0.1:{server.server_port}/api/ask", body,
                           {"Content-Type": "application/json"})
@@ -53,7 +54,7 @@ def test_map_replay(ask):
     assert first["result"]["date"] == "2012-05-12"
     assert "requested_hour" not in first["result"]
     for q in ["这天最堵的是哪个传感器你标出来", "把它画出来", "刚才那个再标一下"]:
-        again = ask(q, "result_action")
+        again = ask(q, "result_action", "open_map")
         assert again["result_id"] == first["result_id"]
         assert again["actions"][0]["date"] == "2012-05-12"
 
@@ -74,7 +75,7 @@ def test_calendar(agent, q, day, count):
 def test_filter_after_map(ask):
     first = ask("五月第一周哪一天最不堵")
     assert first["result"]["ranked_days"][0]["date"] == "2012-05-06"
-    follow = ask("把它画出来", "result_action")
+    follow = ask("把它画出来", "result_action", "open_map")
     assert follow["actions"][0]["date"] == "2012-05-06"
     filtered = ask("那只看工作日呢", "clarify")
     assert "共 5 天" in filtered["answer"]
@@ -112,7 +113,7 @@ def test_sensor_correction(ask):
     repeated = ask("把刚才的结果解释一下", "result_action")
     assert repeated["result_id"] == filtered["result_id"]
     assert "08:00" in repeated["answer"] and "764858" in repeated["answer"]
-    ask("把它画出来", "result_action")
+    ask("把它画出来", "result_action", "open_map")
     zero = ask("那凌晨0点呢", "result_action")["result"]
     assert zero["hours_filter"] == [0, 1] and zero["mean_mph"] == pytest.approx(65.28, abs=.005)
 
@@ -135,7 +136,7 @@ def test_road_minimum_hour_after_map(ask):
     first = ask("2012-05-13")
     assert first["result"]["road"] == "101"
     assert first["result"]["mean_mph"] == pytest.approx(45.56, abs=.005)
-    assert ask("把它画出来", "result_action")["result_id"] == first["result_id"]
+    assert ask("把它画出来", "result_action", "open_map")["result_id"] == first["result_id"]
     r = ask("那凌晨0点呢", "result_action")["result"]
     assert r["sensor_id"] == "764858" and r["hours_filter"] == [0, 1]
     assert r["mean_mph"] == pytest.approx(65.28, abs=.005)
@@ -159,7 +160,7 @@ def test_dated_observation_with_rank_map_fields(agent, question, metric, expecte
     params = dict(metric=metric, date="2012-05-12", output="map")
     if metric == "day_rank":
         params.update(select_n=1, order="asc")
-    agent.llm.chat_json.side_effect = lambda *a, **kw: dict(
+    agent.llm.chat_json.side_effect = lambda *a, **kw: {"grant":command} if '"grant"' in a[0][0]["content"] else dict(
         intent_type="query_tool", tool="dashboard_stats", params=params, confidence=.9)
     answer = agent.answer(question, session_id=uuid4().hex)
     r = answer["result"]

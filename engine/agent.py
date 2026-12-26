@@ -16,6 +16,7 @@ import json
 import os
 import re
 import threading
+from contextlib import contextmanager
 from functools import lru_cache
 from datetime import datetime, timezone, timedelta
 
@@ -682,7 +683,9 @@ _REQUESTED_LANGUAGE = re.compile(
     r"(?:(?:这次|这回|本次|这条|现在)?(?:请你?|麻烦你?)?(?:只|直接|改)?(?:使用|用|切换到|换成|改成|翻译成|译成)"
     r"|(?:(?:can|could|would) you )?(?:answer|reply|respond|write|explain|say (?:that|it)|translate(?: it)?) (?:in|into)"
     r"|(?:hãy |vui lòng )?(?:trả lời bằng|viết bằng|dịch sang|dùng))"
-    r"\s*(" + "|".join(_LANGUAGE_CODES) + r")", re.IGNORECASE,
+    # A length modifier can sit between a reply instruction and its language.
+    r"\s*(?:(?:[一二两三四五六七八九十]{1,3}|[0-9]{1,3})(?:句|行|段)(?:话)?(?:的)?\s*)?"
+    r"(" + "|".join(_LANGUAGE_CODES) + r")", re.IGNORECASE,
 )
 
 
@@ -984,7 +987,7 @@ class TrafficAgent:
     def _persist_session(self, sid=None):
         """把某会话的 last/focus/history 落盘。DB 未启用时 no-op。"""
         store = getattr(self, "_session_store", None)
-        if not store or not store.enabled:
+        if not store or not store.enabled or getattr(self._local, "in_turn", False):
             return
         sid = sid or self._sid()
         try:
@@ -4722,6 +4725,41 @@ class TrafficAgent:
     def answer(self, question, _composite=True, lang=None, fast=False, on_exec=None,
                session_id=None, road_context=None, action_context=None, action_executor=None,
                lang_mode="auto"):
+        args = (question, _composite, lang, fast, on_exec, session_id, road_context,
+                action_context, action_executor, lang_mode)
+        with self.session_turn(session_id):
+            return self._answer_locked(*args)
+
+    @contextmanager
+    def session_turn(self, session_id):
+        """One owner for web context, query, result ID assignment and commit."""
+        if not hasattr(self, "_session_store") or getattr(self._local, "in_turn", False):
+            yield
+            return
+        sid = str(session_id or "").strip() or self._DEFAULT_SESSION
+        store = self._session_store
+        with store.turn(sid):
+            if store.enabled:
+                data = store.load(sid)
+                if data:
+                    with self._chat_lock:
+                        for field, cache in (("last", self._last), ("focus", self._ctx_focus),
+                                             ("history", self._chat_history)):
+                            if data.get(field) is None:
+                                cache.pop(sid, None)
+                            else:
+                                cache[sid] = data[field]
+                    self._restored_sessions.add(sid)
+            self._local.in_turn = True
+            try:
+                yield
+            finally:
+                self._local.in_turn = False
+            self._persist_session(sid)
+
+    def _answer_locked(self, question, _composite=True, lang=None, fast=False, on_exec=None,
+               session_id=None, road_context=None, action_context=None, action_executor=None,
+               lang_mode="auto"):
         """对外入口：跑完一次回答后记下真实结论，供下一轮追问接得上。
 
         session_id：Web 外壳传来的会话标识（浏览器标签/设备级）。
@@ -4867,6 +4905,13 @@ class TrafficAgent:
             return
         _tool = out.get("tool")
         result = out.get("result") or {}
+        prior=self._last_get()
+        snapshots=out.pop("_snapshots",prior.get("snapshots",[]))
+        if "_pending_scope" in out:
+            self._last_set(dict(prior,pending_scope=out.pop("_pending_scope")))
+        elif out.get("via")=="structured-turn" and _tool=="general":
+            self._last_set(dict(prior, snapshots=snapshots,
+                                projection=result if result.get("compared_scopes") else None))
         if _tool in ("general", "capability") and out.get("via") != "conversation":
             previous = self._last_get()
             if (result.get("kind") == "result_analysis" and result.get("view")
@@ -4892,7 +4937,7 @@ class TrafficAgent:
         if _tool not in ("general", "capability") and not result.get("needs_user"):
             ans = " ".join((out.get("answer") or "").split())
             _res_scope = out.get("result") or {}
-            _rec = {"tool": _tool, "answer_head": ans[:160],
+            _rec = {"tool": _tool, "answer_head": ans[:160], "snapshots":snapshots,
                     "result": out.get("result"),
                     "effective_params": self._effective_params(out)}
             # 2026-12-19：把 scope 提到顶层，供"你有没有上下文"元问题实算报出。
@@ -5114,7 +5159,7 @@ class TrafficAgent:
                 from engine import query_scope
                 return self._unified_trace(query_scope.clarification("filter", lang), validated, "constraint-clarify")
             if executor and context:
-                out = executor(question, context)
+                out = executor(question, context, (state.get("plan") or {}).get("command"))
                 return self._unified_trace(out, validated, "stored-result-action")
             ans, res = self._intent_clarify_answer(question, {
                 "code": "missing_context", "message": "没有可操作的上一份真实结果"}, validated)
@@ -5141,6 +5186,13 @@ class TrafficAgent:
             return respond(state, validated)
         if intent == "knowledge":
             note = knowledge.answer(question, lang=lang, last=self._last_get(), llm=self.llm)
+            if not note and "incident" in knowledge.search(question):
+                record = knowledge.NOTES["incident"]
+                note = dict(tool="general", via="knowledge-search", synth_via="verified-facts",
+                            answer=knowledge._text(record,lang)[1],
+                            result=dict(kind="knowledge", sources=["incident"], citations=[
+                                dict(id="incident", href=record["href"])]),
+                            trace=dict(query_executed=False, matched=["incident"]))
             if note:
                 return self._unified_trace(note, validated, "source-grounded-retrieval")
             ans = ("当前知识库没有找到能支持这条问题的可核验来源，我不编造交通结论。"
@@ -5261,8 +5313,8 @@ class TrafficAgent:
         self._fire_exec(res, tool, question)
         self._remember_focus(tool, res)
         from engine.result_tools import ranked_answer
-        text = ranked_answer(res, lang, validated.get("detail"))
-        if tool == "compare_periods" and validated.get("detail")!="evidence":
+        text = ranked_answer(res, lang, validated.get("detail")) if not validated.get("analysis") else None
+        if tool == "compare_periods" and lang=="zh" and validated.get("detail")!="evidence":
             from engine.result_tools import summary
             text = summary(dict(tool=tool,result=self._trim(tool,res),
                                 trace={"query_executed":True}), lang, validated.get("detail"), question)
@@ -5347,6 +5399,7 @@ class TrafficAgent:
                 # 此时仍要留一个最小记录，避免 result_id 凭空丢失。
                 cur = {"tool": None, "answer_head": ""}
             cur["result_id"] = str(rid)
+            cur["recorded_at"] = datetime.now(timezone.utc).timestamp()
             if question:
                 cur["question"] = question
             self._last[sid] = cur
