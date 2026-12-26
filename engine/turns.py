@@ -4,7 +4,7 @@ import json
 from math import isfinite
 from uuid import uuid4
 
-from engine import turn_view, verified_query
+from engine import turn_state, turn_view, verified_query
 from engine.turn_plan import Query, Turn
 from engine.turn_view import local
 
@@ -107,6 +107,9 @@ def context(last):
                 if i == v
             ],
             "selected": s["selected"],
+            "selected_sensors": [
+                s["rows"][i - 1]["sensor"] for i in s["selected"][:20]
+            ],
             "columns": s.get("columns"),
             "sensors": [r["sensor"] for r in s["rows"][:5]],
         }
@@ -119,6 +122,8 @@ def context(last):
                 "snapshots": refs,
                 "last_comparison": (last.get("projection") or {}).get("parents"),
                 "pending": last.get("pending_scope"),
+                "pending_reason": last.get("pending_reason"),
+                "previous_comparison": last.get("linked_pair"),
             },
             ensure_ascii=False,
         )
@@ -148,6 +153,11 @@ def fail(state, reason, pending=None):
         "I cannot apply all conditions. Please check the date, sensor, hours or ranking.",
         "Không thể áp dụng đủ điều kiện. Vui lòng kiểm tra ngày, cảm biến, giờ hoặc xếp hạng.",
     )
+    message = turn_state.availability(reason, pending, state["lang"])
+    if message:
+        text = message
+    else:
+        pending = state["last"].get("pending_scope")
     return {
         "tool": "general",
         "via": "constraint",
@@ -155,7 +165,11 @@ def fail(state, reason, pending=None):
         "answer": text,
         "actions": [],
         "result": {"kind": "constraint_error", "needs_user": True},
-        "trace": {"constraint_error": reason, "query_executed": False},
+        "trace": {
+            "constraint_error": reason,
+            "query_executed": bool(message and reason != "outside coverage"),
+        },
+        "_pending_reason": reason if message else state["last"].get("pending_reason"),
         "_pending_scope": pending,
     }
 
@@ -173,7 +187,9 @@ def check_bindings(state, scope, excluded=None):
         raise ValueError("cannot substitute a weekly indicator for dated data")
     if raw.hours and tuple(raw.hours) != scope.hours:
         raise ValueError("hours")
-    if raw.sensor and raw.sensor not in (scope.sensor, excluded):
+    if raw.sensors and set(raw.sensors) != set(scope.sensors):
+        raise ValueError("sensor set mismatch")
+    if raw.sensor and raw.sensor not in (scope.sensor, excluded, *scope.sensors):
         raise ValueError("sensor")
     if raw.weekdays and set(scope.weekdays) != set(raw.weekdays):
         raise ValueError("weekdays")
@@ -194,6 +210,31 @@ def check_bindings(state, scope, excluded=None):
         raise ValueError("dataset boundary")
 
 
+def view_query(state, plan, raw):
+    """Bind a standalone view request to the dataset its UI actually displays.
+
+    A map locates an existing record. A daily dashboard consumes a network
+    aggregate, so only the date can be inherited from an individual record.
+    """
+    ui = plan.ui
+    if plan.op != "ui" or ui.mode != "execute" or ui.target != "dashboard":
+        return None
+    if (
+        raw.relative or raw.hours or raw.sensor or raw.sensors or raw.roads
+        or ui.sensor or ui.position or plan.subject or plan.positions or plan.subjects
+    ):
+        raise ValueError("dashboard requires an unfiltered day")
+    day = raw.start
+    if not day:
+        if state["last"].get("pending_scope"):
+            raise ValueError("pending scope")
+        day = lookup(state, plan.source)["scope"]["day"]
+    query = Query(metric="speed", day=day, group="network")
+    if ui.day and query.day != ui.day:
+        raise ValueError("dashboard date mismatch")
+    return query
+
+
 def target(ui, snap, chosen):
     scope = snap["scope"]
     if scope["metric"] != "speed":
@@ -202,6 +243,10 @@ def target(ui, snap, chosen):
     if ui.target == "dashboard":
         if ui.sensor or ui.position or (ui.day and ui.day.isoformat() != day):
             raise ValueError("dashboard is network daily")
+        if ui.mode == "execute" and (
+            scope["group"] != "network" or scope["hours"] or scope["sensor"]
+        ):
+            raise ValueError("dashboard result must cover the network day")
         return {"type": "open_dashboard", "date": day}
     if ui.day and ui.day.isoformat() != day:
         raise ValueError("map date mismatch")
@@ -247,27 +292,55 @@ def process(state, plan: Turn):
     # planner echoed the arguments of the most recent calculation.
     if plan.ui.mode == "ask" and plan.op != "ui":
         plan = Turn(op="ui", source=plan.source, ui=plan.ui)
-    fresh = plan.op in ("query", "edit")
+    # A veto applies to the UI effect only. A projection remains executable
+    # even when the planner encoded it on the cancelled action.
+    if (
+        plan.op == "ui"
+        and plan.ui.mode == "forbid"
+        and (plan.layout.style == "value" or plan.layout.columns)
+    ):
+        plan = Turn(
+            op="read",
+            source=plan.source,
+            layout=plan.layout,
+            ui=plan.ui,
+            subject=plan.ui.sensor,
+            positions=[plan.ui.position] if plan.ui.position else plan.positions,
+        )
     pending = last.get("pending_scope")
     excluded = None
-    raw = state["scope"]
+    condition = None
     try:
+        raw = turn_state.evidence_scope(state, plan)
+        required = view_query(state, plan, raw)
+        fresh = required is not None or plan.op in ("query", "edit")
+        if plan.op == "info":
+            answer = turn_state.information(state, plan)
+            return dict(
+                tool="general",
+                via="fact-projection",
+                synth_via="verified-facts",
+                answer=answer,
+                actions=[],
+                result=dict(kind="information", field=plan.info),
+                trace=dict(
+                    query_executed=False,
+                    intent_plan=plan.model_dump(mode="json", exclude_unset=True),
+                ),
+            )
         if fresh:
-            base = None
-            if plan.op == "edit":
-                if plan.source == "active" and pending:
-                    raise ValueError("pending scope needs an explicit reference")
-                if plan.source == "pending":
-                    base = last.get("pending_scope")
-                    if not base:
-                        raise ValueError("no pending query")
-                else:
-                    base = lookup(state, plan.source)["scope"]
-            pending = {
-                **(base or {}),
-                **plan.change.model_dump(mode="json", exclude_unset=True),
-            }
-            query = plan.change.resolve(base)
+            prior = None
+            if (
+                (plan.op == "edit" or plan.cohort == "selected")
+                and plan.source != "pending"
+                and not (plan.source == "active" and pending)
+            ):
+                prior = lookup(state, plan.source)
+            base, query = (
+                ({}, required)
+                if required is not None
+                else turn_state.bind_edit(plan, prior, pending)
+            )
             pending = query.model_dump(mode="json")
             if (
                 base
@@ -279,7 +352,14 @@ def process(state, plan: Turn):
                 )
                 and (
                     pending["hours"] != base.get("hours")
-                    or pending["sensor"] != base.get("sensor")
+                    or (
+                        not raw.sensors
+                        and plan.cohort == "inherit"
+                        and (
+                            pending["sensor"] != base.get("sensor")
+                            or (base.get("sensors") and not query.sensors)
+                        )
+                    )
                 )
             ):
                 raise ValueError("implicit filter loss")
@@ -299,7 +379,9 @@ def process(state, plan: Turn):
                     )
                     if excluded:
                         break
-            check_bindings(state, query, excluded and excluded["sensor"])
+            check_bindings(
+                dict(state, scope=raw), query, excluded and excluded["sensor"]
+            )
             snap = verified_query.execute(agent.ds, query)
             snap.update(id=uuid4().hex[:16], selected=list(range(1, query.limit + 1)))
             ledger = append_snapshot(ledger, snap)
@@ -333,7 +415,7 @@ def process(state, plan: Turn):
             ]
             if not positions or (plan.positions and positions != plan.positions):
                 raise ValueError("missing subject")
-        if plan.subjects:
+        if plan.subjects and not fresh and not plan.other:
             by_id = {r["sensor"]: i for i, r in enumerate(snap["rows"], 1)}
             if not all(sensor in by_id for sensor in plan.subjects):
                 raise ValueError("unknown subject")
@@ -352,11 +434,42 @@ def process(state, plan: Turn):
         rows = select(snap, positions)
         scope = snap["scope"]
         metric = scope["metric"]
+        if (
+            fresh
+            and scope["complete_pairs"]
+            and plan.layout.style in ("auto", "table")
+            and not plan.layout.columns
+            and not plan.layout.labels
+        ):
+            # The default projection includes the evidence for the filter.
+            # Explicit column selections and scalar outputs take precedence.
+            layout = plan.layout.model_copy(
+                update={"columns": ["sensor", metric, "pairs"]}
+            )
+            plan = plan.model_copy(update={"layout": layout})
         if not fresh and plan.op in ("read", "reformat", "ui", "explain"):
+            if raw.sensors and set(raw.sensors) != {
+                r["sensor"] for r in (candidates if plan.extreme else rows)
+            }:
+                raise ValueError("stale sensor set")
             if raw.start and (
                 raw.start != raw.end or scope["day"] != raw.start.isoformat()
             ):
                 raise ValueError("stale day")
+            # A reformat of a stored comparison may name its two time
+            # windows. It does not need a third concrete time filter.
+            projection_only = (
+                plan.op == "reformat"
+                and last.get("projection")
+                and (
+                    plan.source == "displayed" or "source" not in plan.model_fields_set
+                )
+                and not plan.subject
+            )
+            if raw.issue in ("date", "subject") or (
+                raw.issue == "time" and not projection_only and plan.op != "explain"
+            ):
+                raise ValueError("unresolved constraints")
             if raw.hours and list(raw.hours) != scope["hours"]:
                 raise ValueError("stale hours")
             if raw.weekdays and set(raw.weekdays) != set(scope["weekdays"]):
@@ -401,14 +514,30 @@ def process(state, plan: Turn):
         elif plan.op == "ui":
             answer = ""
         elif plan.op == "explain":
-            answer = turn_view.explain(rows[0], lang)
+            answer = turn_view.explain(rows[0], lang, plan.focus)
             ledger = [
                 dict(s, selected=positions[:1]) if s["id"] == snap["id"] else s
                 for s in ledger
             ]
-        elif plan.op in ("gap", "compare"):
-            if plan.other:
-                other = lookup(state, plan.other)
+        elif plan.op in ("gap", "subtract", "compare"):
+            if plan.other or plan.compare_offset:
+                if plan.compare_offset:
+                    from engine.turn_plan import Change
+
+                    if len(rows) != 1 or not scope["day"] or not scope["sensor"]:
+                        raise ValueError(
+                            "relative comparison needs a single dated sensor"
+                        )
+                    derived = Change(offset=plan.compare_offset).resolve(scope)
+                    other = verified_query.execute(agent.ds, derived)
+                    other.update(id=uuid4().hex[:16], selected=[1])
+                    # The derived observation is a comparison operand. Keep
+                    # the original active result at the end of the ledger.
+                    ledger = append_snapshot(ledger, other)
+                    if ledger[-2]["id"] == snap["id"]:
+                        ledger[-2:] = [other, snap]
+                else:
+                    other = lookup(state, plan.other)
                 if other["id"] == snap["id"]:
                     raise ValueError("same result")
                 if metric != other["scope"]["metric"]:
@@ -458,13 +587,24 @@ def process(state, plan: Turn):
                             return out
             if len(rows) != 2:
                 raise ValueError("need two references")
+            if raw.sensors and set(raw.sensors) != {r["sensor"] for r in rows}:
+                raise ValueError("operand mismatch")
+            if len(parents) == 1:
+                ledger = [
+                    dict(s, selected=positions) if s["id"] == snap["id"] else s
+                    for s in ledger
+                ]
             answer = (
-                turn_view.gap(*rows, metric, plan.layout, lang)
-                if plan.op == "gap"
+                turn_view.gap(
+                    *rows, metric, plan.layout, lang, signed=plan.op == "subtract"
+                )
+                if plan.op in ("gap", "subtract")
                 else turn_view.project(rows, metric, plan.layout, lang)
             )
         else:
             layout = plan.layout
+            if plan.op == "reformat" and not layout.columns and snap.get("columns"):
+                layout = layout.model_copy(update={"columns": snap["columns"]})
             # A single value cannot identify an entry in a multi-sensor ranking.
             # Keep the row key unless the user explicitly requests a scalar.
             if (
@@ -485,6 +625,26 @@ def process(state, plan: Turn):
                 else s
                 for s in ledger
             ]
+        if plan.layout.sort_by and plan.op not in ("gap", "subtract", "ui"):
+            key = {"value": (metric,), "sensor": ("sensor",), "time": ("day", "hours")}[
+                plan.layout.sort_by
+            ]
+            if len(rows) != len(scopes) or any(
+                row.get(k) is None for row in rows for k in key
+            ):
+                raise ValueError("unsupported sort field")
+            ix = sorted(range(len(rows)), key=lambda i: tuple(rows[i][k] for k in key))
+            rows = [rows[i] for i in ix]
+            scopes = [scopes[i] for i in ix]
+            if len(parents) == len(ix):
+                parents = [parents[i] for i in ix]
+            elif len(parents) == 1 and len(positions) == len(ix):
+                positions = [positions[i] for i in ix]
+                ledger = [
+                    dict(s, selected=positions) if s["id"] == snap["id"] else s
+                    for s in ledger
+                ]
+            answer = turn_view.project(rows, metric, plan.layout, lang)
         if plan.layout.style == "sentence" and plan.op in (
             "query",
             "edit",
@@ -493,6 +653,12 @@ def process(state, plan: Turn):
             "reformat",
         ):
             answer = turn_view.narrative(state, rows, scopes, metric, plan.layout)
+        if (
+            plan.layout.summary
+            and len(rows) == 2
+            and (plan.layout.style != "sentence" or plan.layout.with_gap or fresh)
+        ):
+            answer += "\n" + turn_view.comparison(rows, metric, plan.layout, lang)
         if plan.layout.check_tie:
             if len(rows) != 2:
                 raise ValueError("need two ranks")
@@ -504,6 +670,12 @@ def process(state, plan: Turn):
                     lang, "原始值不同。", "Not exactly tied.", "Giá trị gốc khác nhau."
                 )
             )
+            if plan.layout.boolean_only:
+                answer = (
+                    local(lang, "是", "Yes", "Có")
+                    if tied
+                    else local(lang, "不是", "No", "Không")
+                )
         if excluded:
             answer += (
                 f"\n\n{excluded['sensor']} · {excluded['pairs']}/{excluded['possible']} · "
@@ -523,7 +695,34 @@ def process(state, plan: Turn):
                 if plan.ui.mode == "execute" and not fresh:
                     raise
                 action = None
-            if plan.ui.mode == "execute" and action:
+            if plan.ui.condition:
+                if not action or not action.get("sensor_id"):
+                    raise ValueError("no target for threshold")
+                record = next(
+                    r for r in snap["rows"] if r["sensor"] == action["sensor_id"]
+                )
+                condition = dict(
+                    **plan.ui.condition.model_dump(),
+                    speed=record["speed"],
+                    sensor=record["sensor"],
+                    met=plan.ui.condition.evaluate(record["speed"]),
+                )
+            if condition and not condition["met"]:
+                msg = (
+                    local(lang, "无需打开地图。", "No", "Không")
+                    if plan.ui.otherwise == "no"
+                    else local(
+                        lang,
+                        "无需打开地图。",
+                        "No need to open the map.",
+                        "Không cần mở bản đồ.",
+                    )
+                )
+            elif plan.ui.detail == "cancel":
+                msg = local(
+                    lang, "已取消。", "Cancelled.", "Đã hủy."
+                )
+            elif plan.ui.mode == "execute" and action:
                 action.update(result_id=snap["id"], action_id=uuid4().hex)
                 actions.append(action)
                 msg = local(
@@ -556,6 +755,27 @@ def process(state, plan: Turn):
                     if action
                     else local(lang, "不能", "No", "Không")
                 )
+                if action and plan.ui.detail == "target":
+                    msg = " · ".join(
+                        x
+                        for x in [
+                            msg,
+                            action["date"],
+                            rows[0].get("hours"),
+                            action.get("sensor_id"),
+                        ]
+                        if x
+                    )
+                if (
+                    plan.ui.detail in ("scope", "target")
+                    and plan.ui.target == "dashboard"
+                ):
+                    msg = local(
+                        lang,
+                        "看板展示全网全天数据。",
+                        "The dashboard covers the whole network for the day.",
+                        "Bảng điều khiển hiển thị toàn mạng trong cả ngày.",
+                    )
             answer = (answer + "\n\n" + msg).strip()
         if plan.layout.max_chars and len(answer) > plan.layout.max_chars:
             compact = " ".join(r["sensor"] or "" for r in rows).strip()
@@ -584,6 +804,22 @@ def process(state, plan: Turn):
         "format": plan.layout.style,
         "selected": positions,
     }
+    if (
+        fresh
+        and metric == "speed"
+        and len(rows) == 1
+        and (scope.get("sensor") or scope["group"] == "network")
+    ):
+        # Retain the public observation fields for existing clients. Never
+        # summarize a ranking as the mean of one station.
+        row = rows[0]
+        result.update(
+            date=row["day"],
+            hours_filter=scope["hours"],
+            sensor_id=row["sensor"],
+            n_valid=row["count"],
+            mean_mph=row["speed"],
+        )
     tool = "verified_query" if fresh else "general"
     if fresh:
         agent._fire_exec(result, tool, state["question"])
@@ -602,7 +838,8 @@ def process(state, plan: Turn):
         "synthesis_status": "ok",
         "trace": {
             "intent_plan": plan.model_dump(mode="json", exclude_unset=True),
-            "query_executed": fresh or plan.op == "hours",
+            "query_executed": fresh or plan.op == "hours" or bool(plan.compare_offset),
+            "condition": condition,
             "source_result_ids": parents,
             "applied_scope": scope,
             "ui_mode": plan.ui.mode,

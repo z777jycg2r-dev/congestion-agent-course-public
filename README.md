@@ -2,7 +2,7 @@
 
 从洛杉矶 207 个测点的历史速度观测中查询路况、比较日期、回看地图。支持中文、英文、越南语。数据覆盖 2012 年 3 月 1 日至 6 月 27 日，速度单位为 mph。本站没有实时路况。
 
-**从这里开始**　[对话编排](engine/unified_graph.py) · [查询和工具](engine/agent.py) · [结果计算与呈现](engine/result_tools.py) · [聊天页面](static/index.html) · [架构说明](LA_ARCHITECTURE.md) · [测试](tests/)
+**从这里开始**　[对话编排](engine/unified_graph.py) · [查询和工具](engine/agent.py) · [结果计算与呈现](engine/result_tools.py) · [聊天页面](static/index.html) · [架构说明](LA_ARCHITECTURE.md) · [测试](tests/) · [多轮对话契约测试](tests/test_turn_contracts.py)
 
 ## 在本机运行
 
@@ -43,7 +43,7 @@ python agent_web.py --data metr-la --host 127.0.0.1 --port 8080
 
 网页可以上传 CSV 查看本地概览，包括时间范围、记录数和平均拥堵指数。每份最多 10 MiB，数据在当前服务进程中暂存 30 分钟，重启或切换进程可能需要重新上传。完整对话、排名和地图使用默认的 METR-LA 数据。部署时可设置 `SESSION_DB` 指向可写的独立 SQLite 文件，用于保存 METR-LA 会话。多个进程需要共享同一文件系统并支持 POSIX 文件锁。
 
-用 `python tools/codebuild_fingerprint.py .` 核对构建，完整运行目录应显示 `59 / 59`。指纹计入本机生成的 `data/evidence.sqlite` 文件。SQLite 版本或页布局不同可能得到不同指纹。核对源码版本请使用 Git 提交号，核对数据请检查来源与逐小时汇总。标准索引包含 591,192 条测点小时记录、6,519,002 个有效速度样本。
+用 `python tools/codebuild_fingerprint.py .` 核对构建，完整运行目录应显示 `60 / 60`。指纹计入本机生成的 `data/evidence.sqlite` 文件。SQLite 版本或页布局不同可能得到不同指纹。核对源码版本请使用 Git 提交号，核对数据请检查来源与逐小时汇总。标准索引包含 591,192 条测点小时记录、6,519,002 个有效速度样本。
 
 在已准备好数据的目录执行离线测试。
 

@@ -24,7 +24,7 @@ RELS = (
     "static/vendor/maplibre-gl.js", "static/vendor/maplibre-gl.css",
     "static/vendor/chart.umd.js", "engine/observations.py",
     "engine/direct_queries.py", "engine/i18n_answer.py", "engine/road_flow.py",
-    "engine/speed_metrics.py", "engine/result_tools.py", "engine/dialogue.py", "engine/task_graph.py", "engine/turn_plan.py", "engine/turns.py", "engine/verified_query.py", "engine/turn_view.py", "engine/reply_state.py", "engine/conversation.py",
+    "engine/speed_metrics.py", "engine/result_tools.py", "engine/dialogue.py", "engine/task_graph.py", "engine/turn_plan.py", "engine/turn_state.py", "engine/turns.py", "engine/verified_query.py", "engine/turn_view.py", "engine/reply_state.py", "engine/conversation.py",
     "engine/grounded.py", "engine/retrieval.py", "engine/traffic_notes.py",
     "data/topic_vectors.npz", "requirements.txt",
     "i18n_vi.json", "data/evidence.sqlite", "data/metr_la_tsl/nearest_roads.json",

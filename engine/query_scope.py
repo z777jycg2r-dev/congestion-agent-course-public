@@ -20,6 +20,7 @@ class Scope(BaseModel):
     weekdays: tuple[int, ...] = ()
     hours: tuple[int, int] | None = None
     sensor: str | None = None
+    sensors: tuple[str,...] = ()
     roads: tuple[str, ...] = ()
     mean: bool = False
     site_count: int | None = None
@@ -36,11 +37,13 @@ class Scope(BaseModel):
     def can_replay(self):
         return not (
             self.issue
+            or self.sensors
             or self.relative
             or self.weekdays
             or self.start
             or self.hours
             or self.sensor
+            or self.sensors
             or self.roads
         )
 
@@ -93,6 +96,7 @@ class Scope(BaseModel):
         """Bind explicit constraints before validation, never execute a weekly map for a date."""
         if (
             self.issue
+            or self.sensors
             or self.relative
             or self.roads
             or any(
@@ -109,7 +113,7 @@ class Scope(BaseModel):
             )
         ):
             return plan
-        if plan.get("intent_type") not in ("query_tool", "clarify", "result_action"):
+        if plan.get("intent_type") not in ("query_tool", "clarify"):
             return plan
         direction = self.rank_order or day_constraints.explicit_day_order(question)
         params = plan.get("params") if isinstance(plan.get("params"), dict) else {}
@@ -313,6 +317,8 @@ def extract(question):
         r"(?:不要|不看|不是)[一二三四五六七八九十0-9]+月(?=.{0,8}[一二三四五六七八九十0-9]+月)", "", q
     )
 
+    # Whitespace between a numeral and its calendar unit is immaterial.
+    q = re.sub(r"(?<=\d)\s+(?=[年月日号])|(?<=[年月])\s+(?=\d)", "", q)
     # Convert 12-hour units before date extraction (e.g. "4-6 pm" is not April 6).
     def clock12(m):
         def to24(digits, period):
@@ -458,7 +464,8 @@ def extract(question):
         )
     ):
         return Scope(issue="subject", mean=True, start=start, end=end)
-    if len(sensors) > 1 or (sensors and roads):
+    sensors = list(dict.fromkeys(sensors))
+    if sensors and roads:
         return Scope(issue="subject")
     if re.search(
         r"(?:几点|哪个小时|什么时[段候]|什么时候).{0,6}最[堵慢快]|最[慢快堵].{0,6}(?:几点|哪个小时|哪个时段)|(?:worst|best|slowest|fastest) (?:time|hour)",
@@ -472,7 +479,8 @@ def extract(question):
         return Scope(
             start=start,
             end=end,
-            sensor=sensors[0] if sensors else None,
+            sensor=sensors[0] if len(sensors)==1 else None,
+        sensors=tuple(sensors) if len(sensors)>1 else (),
             roads=roads,
             mean=mean,
             issue="time",
@@ -508,9 +516,9 @@ def extract(question):
         period = markers[0] if len(markers) == 1 and len(clocks) == 1 else ""
         for i, m in enumerate(clocks):
             part = q[clocks[i - 1].end() if i else 0 : m.start()]
-            marker = re.search(r"凌晨|早上|上午|下午|晚上|傍晚|中午|晚间|早高峰|晚高峰", part)
-            if marker:
-                period = marker[0]
+            markers = re.findall(r"凌晨|早上|上午|下午|晚上|傍晚|中午|晚间|早高峰|晚高峰", part)
+            if markers:
+                period = markers[-1]
             if period in ("下午", "晚上", "傍晚", "晚间", "中午", "晚高峰") and h[i] < 12:
                 h[i] += 12
         hours = (h[0], h[1] + int(inclusive_end) if len(h) > 1 else h[0] + 1)
@@ -532,7 +540,8 @@ def extract(question):
         hours=hours,
         mean=mean,
         site_count=site_count,
-        sensor=sensors[0] if sensors else None,
+        sensor=sensors[0] if len(sensors)==1 else None,
+        sensors=tuple(sensors) if len(sensors)>1 else (),
         roads=roads,
         relative=bool(_RELATIVE.search(q)),
     )
