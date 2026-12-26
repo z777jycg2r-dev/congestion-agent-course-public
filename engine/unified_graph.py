@@ -269,6 +269,15 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
                 return {"output":auxiliary.forecast(state,candidate.get("params",{})),"error":None}
             except ValueError as exc:
                 return {"error":{"code":"needs_user","message":str(exc)}}
+    # Bind a planned comparison to the session-owned ranked view before
+    # attempting to interpret it as a new query. The view is provided only
+    # for an unchanged scope and matching card ID.
+    if (not snapshots and len(state["views"])==1
+            and candidate.get("intent_type") in ("structured_turn","query_tool","revise_reply")
+            and candidate.get("operation")=="gap"):
+        operands=result_tools.rank_selection(state["question"],state["views"],last,{"intent_type":"structured_turn"})
+        if operands and operands["op"]=="gap":
+            return validate_read(state,dict(intent_type="query_tool",tool="analyze_result",params=operands),state["signals"])
     if (snapshots and state["last"].get("tool")=="verified_query"
             and candidate.get("intent_type")=="result_action"):
         command=candidate.get("command")
@@ -279,7 +288,15 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
             if not action_plan.authorized(state["agent"].llm, state["question"], command_name):
                 return {"error":{"code":"unconfirmed_action" if state["attempts"]<2 else "needs_user",
                     "message":"本轮未授权文件导出或视图切换。不要重放前一动作。若用户想重排当前查询结果，使用turn.op=reformat，单行用layout.style=lines。"}}
-            state = dict(state,confirmed_action=command_name)
+            from engine.turns import fail
+            ctx = getattr(state["agent"]._local,"action_context",None)
+            if (not ctx or ctx.get("result_id")!=last.get("result_id") or last.get("pending_scope")
+                or not action_plan.matches_card(state["scope"],last["result"])
+                or knowledge.explicit_chat_export(state["question"])):
+                return {"output":fail(state,"unbound stored result"),"error":None}
+            # A bound action is terminal. Date/sensor attributes qualify its card,
+            # and cannot become parameters of a different operation.
+            return {"validated":candidate,"confirmed_action":command_name,"error":None}
         if not isinstance(command,dict) or command.get("action") not in ("export_result","switch_view"):
             return {"error":{"code":"unbound_action" if state["attempts"]<2 else "needs_user",
                 "message":"当前卡是已验证快照。重读用turn.op=read，界面操作用turn.op=ui并填写ui.mode与ui.target。"}}
@@ -309,6 +326,22 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
             out = fail(state,"invalid_turn")
             out["trace"]["fields"] = [list(e["loc"]) for e in exc.errors()[:5]]
             return {"output":out,"error":None}
+        if not snapshots and turn.op=="reformat" and state.get("previous_reply"):
+            from engine.turn_state import revision_plan
+            proposal=revision_plan(state,turn)
+            if proposal:
+                return validate(dict(state,plan=proposal))
+        if not snapshots and turn.op in ("gap","read") and state["views"]:
+            selection=result_tools.rank_selection(state["question"],state["views"],last,candidate)
+            if selection:
+                return validate_read(state,dict(intent_type="query_tool",tool="analyze_result",params=selection),state["signals"])
+        if not snapshots and turn.op=="edit" and (last.get("result") or {}).get("kind")=="observed_speed":
+            # An observation card already carries validated filters, so the
+            # existing observation executor can interpret its own edits.
+            candidate=dict(intent_type="query_tool",tool="observed_speed",act="edit_speed",params={},confidence=0.98)
+            return validate(dict(state,plan=candidate))
+        if turn.op=="info":
+            return {"turn":turn,"validated":candidate,"error":None}
         if (turn.op=="ui" and turn.ui.mode=="execute" and turn.ui.target=="dashboard"
                 and not snapshots and state["last"].get("tool") in action_plan.MAP_CAPABLE_TOOLS
                 and state["attempts"]<2):
@@ -316,7 +349,7 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
                 "该卡不支持直接打开看板。绘制选中日或道路用result_action command.action=open_map。"
                 "仅明确要求看板才可用新query绑定全网日期后ui.execute dashboard。"}}
         if (turn.op=="ui" and turn.ui.mode=="execute" and turn.ui.target=="map"
-                and turn.source=="active" and state["last"].get("tool") in action_plan.MAP_CAPABLE_TOOLS):
+                and not turn.ui.condition and turn.source=="active" and state["last"].get("tool") in action_plan.MAP_CAPABLE_TOOLS):
             local = state["agent"]._local
             ctx = getattr(local,"action_context",None)
             executor = getattr(local,"action_executor",None)
@@ -331,12 +364,21 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
         if (not snapshots and turn.op not in ("query","ui") and turn.source!="pending"
                 and state["attempts"]<2 and (state["last"].get("tool") or turn.op=="edit")):
             return {"error":{"code":"no_snapshot","message":"没有turn快照。单句话内自我更正请以最终日期和时段生成完整query，全网均速用group=network。有旧工具时沿用最近工具和参数，使用query_tool修改，日期排名用dashboard_stats，预测用predict_traffic。"}}
+        if turn.op=="compare" and turn.other and not state["scope"].start and turn.layout.style=="sentence":
+            from engine.turn_state import linked_sources
+            turn=linked_sources(state,turn)
+        # A relative comparison is a query over the same subject and time
+        # window, even when a different card happens to exist for that date.
+        if turn.op=="compare" and not turn.compare_offset and snapshots:
+            offset=dialogue.offset(state["question"])
+            if offset and snapshots[-1]["scope"].get("sensor") and not state["scope"].start:
+                turn=turn.model_copy(update={"compare_offset":offset,"other":None,"source":"active"})
         ordinals = result_tools.positions_in(state["question"])
-        if turn.op=="gap" and len(ordinals)==2 and len(set(ordinals))==2:
+        if turn.op in ("gap","subtract") and len(ordinals)==2 and len(set(ordinals))==2:
             if turn.other or sorted(turn.positions)!=sorted(ordinals):
                 return {"error":{"code":"operand_mismatch" if state["attempts"]<2 else "needs_user",
                     "message":f"明确引用了两个不同名次{ordinals}，请用同一查询的positions，不能用跨日期快照代替名次。"}}
-        if turn.op in ("gap", "compare") and not turn.other:
+        if turn.op in ("gap","subtract","compare") and not turn.other and not turn.compare_offset and not turn.subjects:
             from engine.turns import lookup
             try:
                 source = lookup(state, turn.source)
@@ -374,7 +416,7 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
                     (not turn.selection_quote or turn.selection_quote not in state["question"])):
                 return {"error":{"code":"unbound_rows" if state["attempts"]<2 else "needs_user",
                         "message":"增加显示行需用selection_quote引用原话中的新名次。仅改格式或翻译用reformat，保留已选行。"}}
-        if turn.op=="gap" and not turn.other and len(ordinals)==1:
+        if turn.op in ("gap","subtract") and not turn.other and len(ordinals)==1:
             if state["attempts"]<2:
                 return {"error":{"code":"missing_operand","message":"本句只提一个名次，未给第二个差值对象。用read返回指定名次的编号和指标，或澄清。"}}
             out=fail(state,"missing_operand")
@@ -843,7 +885,7 @@ def run_unified(agent, question, lang="zh", road_context=None):
                                         date=result["date"],result_id=rid,action_id=uuid4().hex)]
     if actions:
         approved = len(actions)==1 and (actions[0]["type"]==state.get("confirmed_action") or action_plan.authorized(
-            agent.llm, question, actions[0]["type"],
+            agent.llm, question, actions[0]["type"], condition=trace.get("condition"),
             geographic=actions[0]["type"]=="open_map" and bool(actions[0].get("date"))))
         trace["action_authorized"] = approved
         if not approved:

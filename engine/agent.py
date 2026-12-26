@@ -4908,10 +4908,11 @@ class TrafficAgent:
         prior=self._last_get()
         snapshots=out.pop("_snapshots",prior.get("snapshots",[]))
         if "_pending_scope" in out:
-            self._last_set(dict(prior,pending_scope=out.pop("_pending_scope")))
+            self._last_set(dict(prior,pending_scope=out.pop("_pending_scope"),pending_reason=out.pop("_pending_reason",None)))
         elif out.get("via")=="structured-turn" and _tool=="general":
-            self._last_set(dict(prior, snapshots=snapshots,
-                                projection=result if result.get("compared_scopes") else None))
+            self._last_set(dict(prior, snapshots=snapshots, pending_scope=None, pending_reason=None,
+                                projection=result if result.get("compared_scopes") else None,
+                                linked_pair=result["parents"] if result.get("compared_scopes") else prior.get("linked_pair")))
         if _tool in ("general", "capability") and out.get("via") != "conversation":
             previous = self._last_get()
             if (result.get("kind") == "result_analysis" and result.get("view")
@@ -4938,6 +4939,7 @@ class TrafficAgent:
             ans = " ".join((out.get("answer") or "").split())
             _res_scope = out.get("result") or {}
             _rec = {"tool": _tool, "answer_head": ans[:160], "snapshots":snapshots,
+                    "linked_pair": prior.get("linked_pair") if snapshots else None,
                     "result": out.get("result"),
                     "effective_params": self._effective_params(out)}
             # 2026-12-19：把 scope 提到顶层，供"你有没有上下文"元问题实算报出。
@@ -5155,7 +5157,7 @@ class TrafficAgent:
         if intent == "result_action":
             executor = getattr(self._local, "action_executor", None)
             context = getattr(self._local, "action_context", None)
-            if not state["scope"].can_replay():
+            if not state.get("confirmed_action") and not state["scope"].can_replay():
                 from engine import query_scope
                 return self._unified_trace(query_scope.clarification("filter", lang), validated, "constraint-clarify")
             if executor and context:

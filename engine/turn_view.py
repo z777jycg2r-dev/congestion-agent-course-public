@@ -32,21 +32,37 @@ def value(row, key, digits):
     return format(v, ("+" if key == "delta" else "") + f".{digits}f")
 
 
-def gap(a, b, key, layout, lang):
+def gap(a, b, key, layout, lang, *, signed=False):
     # W1/W0 cards expose index values to 3 decimal places.
     def number(row):
-        return Decimal(value(row, key, 3) if key in ("w0", "w1") else str(row[key]))
+        return Decimal(
+            value(row, key, 3) if not signed and key in ("w0", "w1") else str(row[key])
+        )
 
     diff = number(a) - number(b)
     places = layout.digits if layout.digits is not None else 4
-    text = f"{abs(diff):.{places}f}"
-    if layout.style == "value":
-        return text
+    amount = diff if signed else abs(diff)
+    text = format(amount, ("+" if layout.show_sign else "") + f".{places}f")
     unit = " mph" if key == "speed" else ""
+    if layout.style == "value" or signed or layout.with_unit:
+        return text + (unit if layout.with_unit else "")
     return local(lang, "相差 ", "Difference: ", "Chênh lệch: ") + text + unit
 
 
-def explain(row, lang):
+def explain(row, lang, focus="method"):
+    if focus == "missing_slots":
+        # A single unpaired slot can be absent in both weeks. Count pairs
+        # from the join and timestamps from each week's missing observations.
+        if "pairs" not in row:
+            raise ValueError("weekly pair evidence unavailable")
+        label = local(lang, "缺少 {} 对", "Unmatched pairs: {}", "Số cặp thiếu: {}")
+        return " · ".join(
+            [
+                row["sensor"],
+                label.format(row["possible"] - row["pairs"]),
+                *row["missing"],
+            ]
+        )
     if "pairs" not in row:
         if "speed" in row and row.get("day") and row.get("hours"):
             subject = row.get("sensor") or local(lang, "全网", "Network", "Toàn mạng")
@@ -96,10 +112,44 @@ def project(rows, metric, layout: Layout, lang):
             for line in [headers, ["---"] * len(cols), *values]
         )
     if layout.style in ("value", "lines") or "separator" in layout.model_fields_set:
-        return "\n".join(layout.separator.join(line) for line in values)
+        return layout.row_separator.join(layout.separator.join(line) for line in values)
+    if metric == "speed" and "speed" in cols and not layout.labels:
+        index = cols.index("speed")
+        headers[index] = headers[index].replace(" (mph)", "")
+        for line in values:
+            line[index] += " mph"
     return (" / " if layout.style == "sentence" else "\n\n").join(
         " · ".join(f"{h} {v}" for h, v in zip(headers, line)) for line in values
     )
+
+
+def comparison(rows, metric, layout, lang):
+    if len(rows) != 2:
+        raise ValueError("summary requires two rows")
+    a, b = rows
+    if a[metric] == b[metric]:
+        return local(lang, "相同。", "Equal.", "Bằng nhau.")
+    index = 0 if (a[metric] > b[metric]) == (layout.summary == "higher") else 1
+    identity = next(
+        (k for k in ("sensor", "day", "hours") if a.get(k) != b.get(k)), None
+    )
+    if not identity:
+        raise ValueError("unqualified comparison")
+    label = (
+        local(lang, "更高", "higher", "cao hơn")
+        if layout.summary == "higher"
+        else local(lang, "更低", "lower", "thấp hơn")
+    )
+    if metric == "speed":
+        label = (
+            local(lang, "更快", "faster", "nhanh hơn")
+            if layout.summary == "higher"
+            else local(lang, "更慢", "slower", "chậm hơn")
+        )
+    summary = f"{rows[index][identity]} {label}"
+    if layout.with_gap:
+        summary += " · " + gap(a, b, metric, Layout(digits=layout.digits), lang)
+    return summary
 
 
 def paired_sentence(rows, scopes, metric, layout, lang):
@@ -190,8 +240,9 @@ def narrative(state, rows, scopes, metric, layout):
             fact = f"{row['day']} {row['hours']} · {value(row, metric, None)} mph"
         else:
             fact = f"{local(state['lang'], *LABELS[metric])} {value(row, metric, layout.digits)}"
-        if row["sensor"] and not (
-            metric == "speed" and len({r["sensor"] for r in rows}) == 1
+        if row["sensor"] and (
+            "sensor" in layout.columns
+            or not (metric == "speed" and len({r["sensor"] for r in rows}) == 1)
         ):
             fact = f"{row['sensor']} · {fact}"
         if layout.columns == ["sensor"] or (

@@ -6,7 +6,7 @@ from datetime import timedelta
 from math import isfinite
 from statistics import fmean
 
-from engine import evidence
+from engine import dashboard_data, evidence
 from engine.time_utils import get_windows, to_shanghai, weekday_slot_key
 from engine.turn_plan import Query
 
@@ -21,6 +21,9 @@ def speed(query):
     if query.sensor:
         sql += " AND sensor=?"
         args.append(query.sensor)
+    if query.sensors:
+        sql += " AND sensor IN (" + ",".join("?" for _ in query.sensors) + ")"
+        args.extend(query.sensors)
     groups = defaultdict(list)
     with closing(evidence.connection()) as db:
         for actual, sensor, hour, total, n in db.execute(sql, args):
@@ -57,7 +60,9 @@ def weekly(ds, query):
     series = defaultdict(lambda: {"W0": {}, "W1": {}})
     for record in ds.records:
         sensor = record.road_id.removeprefix("METR-")
-        if query.sensor and query.sensor != sensor:
+        if (query.sensor and query.sensor != sensor) or (
+            query.sensors and sensor not in query.sensors
+        ):
             continue
         ts = to_shanghai(record.timestamp)
         key = weekday_slot_key(ts, step)
@@ -95,7 +100,15 @@ def weekly(ds, query):
 def execute(ds, query: Query):
     if ds.source != "METR-LA":
         raise ValueError("dataset")
+    if query.day:
+        days = dashboard_data.daily()["days"]
+        if not days[0] <= query.day.isoformat() <= days[-1]:
+            raise ValueError("outside coverage")
     rows = list(speed(query) if query.metric == "speed" else weekly(ds, query))
+    if not rows:
+        raise ValueError("no observations")
+    if query.sensors and {r["sensor"] for r in rows} != set(query.sensors):
+        raise ValueError("incomplete cohort")
     if len(rows) < query.limit or len({row["sensor"] for row in rows}) != len(rows):
         raise ValueError("insufficient data")
     for row in rows:
@@ -106,7 +119,10 @@ def execute(ds, query: Query):
         ):
             raise ValueError("scope mismatch")
     sign = -1 if query.order == "desc" else 1
-    rows.sort(key=lambda row: (sign * row[query.metric], row["sensor"]))
+    if query.sensors and query.limit == len(query.sensors):
+        rows.sort(key=lambda row: query.sensors.index(row["sensor"]))
+    else:
+        rows.sort(key=lambda row: (sign * row[query.metric], row["sensor"]))
     return {
         "scope": query.model_dump(mode="json"),
         "rows": rows,

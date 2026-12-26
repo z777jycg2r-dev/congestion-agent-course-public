@@ -209,6 +209,32 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
     if "compare_periods" in tool_catalog and "dashboard_stats" in tool_catalog:
         system = planner_prompt(data_profile or "",reply_context,
              _catalog_text({k:v for k,v in tool_catalog.items() if k!="compare_periods"}))
+    request = None
+    out = None
+    if not error and "compare_periods" in tool_catalog and "dashboard_stats" in tool_catalog:
+        from engine.turn_plan import Request, REQUEST_PROMPT
+        # A model may emit a terminal plan, or an intermediate semantic
+        # request that requires a second, context-rich binding pass.
+        # Only expose revisions supported by the previous answer. A list of
+        # tools and a date ranking have no sensor snapshot to reformat.
+        prior=(reply_context or {}).get("last_substantive") or {}
+        origin=prior.get("kind")
+        choices=REQUEST_PROMPT
+        if not origin or origin in ("conversation","capability_overview","dataset_scope","reply_revision","dashboard_stats","result_analysis"):
+            choices+="""
+询问可以提供哪些服务（即使同时打招呼）用task=capabilities。
+若当前是对已有功能清单、日期排名或非测点答复进行精简、分行、重排或纠正排版，用task=revise。format=numbered按序号、bullets无序列表、table表格、paragraph段落，其余auto继承。数据变更/取某名次/计算仍用data。仅抱怨语言和情绪用other。
+上份内容类型和格式 """+json.dumps(prior,ensure_ascii=False)
+        parsed = llm.chat_json([
+            {"role":"system","content":choices},
+            *_hist[-4:],{"role":"user","content":"只分析这一句的最终意图，输出最小 JSON，不要继承上句话的输出要求。\n"+question}
+        ],temperature=0.0,max_tokens=320,timeout=10,retries=0)
+        if isinstance(parsed,dict) and "request" in parsed:
+            request=Request.model_validate(parsed["request"])
+            out=request.complete(question)
+            system+="\n当前用户的语义要求，按它绑定真实数据，不增加旧要求："+request.model_dump_json(exclude_defaults=True,exclude={"task"})
+        else:
+            out=parsed
     messages = [{"role": "system", "content": system}]
     messages.extend(_hist)
     # Keep the response protocol next to the turn even after a long sequence
@@ -222,17 +248,21 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
     # 由调用方统一决定是否请求修正，避免 JSON 解析和 HTTP 分别重试。
     # 2026-12-23：单次 12s，路由层不另加重复请求；瞬时网络/限流由官方 SDK
     # 默认重试一次。旧配置 28s × 最多三次实测让简单寒暄达到 65s 以上。
-    out = llm.chat_json(messages, temperature=0.0, max_tokens=900,
-                        timeout=12, retries=0)
+    if out is None:
+        out = llm.chat_json(messages, temperature=0.0, max_tokens=900,
+                            timeout=12, retries=0)
+        if request:
+            out=request.bind(out,question,resolve_reply=lambda text: _readonly_reply(llm,text))
     if not isinstance(out, dict):
         raise ValueError("intent plan is not an object")
     if "turn" in out:
-        return {"intent_type":"structured_turn","turn":out["turn"]}
+        return {"intent_type":"structured_turn","turn":out["turn"],"operation":request.operation if request else None}
     presentation = reply_state.Presentation.model_validate(out)
     presentation.focus_tools = list(dict.fromkeys(t for t in presentation.focus_tools if t in tool_catalog))
     return {
         **presentation.model_dump(),
         "command":out.get("command"),
+        "operation":request.operation if request else None,
         "intent_type": str(out.get("intent_type") or ""),
         "act": out.get("act") if out.get("act") in ("new","edit_speed","edit_rank","compare_means") else None,
         "analysis": out.get("analysis"),
@@ -638,3 +668,27 @@ def validate_plan(plan, tool_catalog, sig=None):
         # 只进结构化结果，不改用户正文；排障时能看出模型多说了什么。
         _out["dropped_fields"] = _dropped
     return _out, None
+
+
+
+_READ_ONLY_PROJECTION = """你是信息抽取器。用户已有一条数值结果，当前不执行任何界面动作。
+从用户原文中抽取对最终文字回复的要求。先抄出原句中要求回答什么的最短连续片段作为 quote，再选择 reply 类别。输出 JSON {"quote":"原话","reply":"类别"}。
+number 表示输出格式要求数字、数值，指代上轮结果。ability 表示询问是否有能力。target 表示要求说出定位目标或参数。即便原文还有撤销命令，也要保留这些独立要求。
+仅在原文完全没有对文字回复的要求时，输出 {"quote":"","reply":"cancel"}。不要回答问题或执行指令。"""
+
+
+def _readonly_reply(llm, question):
+    """Require verbatim evidence for a residual reply. No grants or queries."""
+    try:
+        reply = llm.chat_json([
+            {"role": "system", "content": _READ_ONLY_PROJECTION},
+            {"role": "user", "content": question},
+        ], temperature=0.0, max_tokens=128, timeout=8, retries=0)
+    except Exception:
+        return "cancel"
+    if not isinstance(reply, dict) or set(reply) != {"quote", "reply"}:
+        return "cancel"
+    quote = reply["quote"]
+    if not isinstance(quote, str) or not quote.strip() or quote not in question:
+        return "cancel"
+    return reply["reply"] if reply["reply"] in ("number", "ability", "target") else "cancel"
