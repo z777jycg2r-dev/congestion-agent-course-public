@@ -307,6 +307,7 @@ def weekday_filter(q):
 def extract(question):
     q = unicodedata.normalize("NFKC", question).casefold()
     q = re.sub(r"五一(?=那天|当天|节当天|节那天)", "5月1日", q)
+    q = q.replace("点整", "点").replace("时整", "时")
     # Discard a rejected month only when it is followed by a replacement.
     q = re.sub(
         r"(?:不要|不看|不是)[一二三四五六七八九十0-9]+月(?=.{0,8}[一二三四五六七八九十0-9]+月)", "", q
@@ -365,7 +366,9 @@ def extract(question):
     years = re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", q)
     if any(int(year) != first.year for year in years):
         return Scope(issue="date")
-    matches = list(road_search._DATE_IN_QUERY.finditer(q))
+    # Mask clock tokens without changing calendar offsets (08:00-09:00 contains 00-09).
+    calendar_text = _CLOCK.sub(lambda m: " " * len(m[0]), q)
+    matches = list(road_search._DATE_IN_QUERY.finditer(calendar_text))
     try:
         if matches:
             dates = [date.fromisoformat(road_search._date_string(m, days)) for m in matches]
@@ -439,7 +442,7 @@ def extract(question):
             or (sensors and "observed speed" in q)
         )
         and not re.search(
-            r"最(?!后一|末一)|最低|最高|哪个|排名|地图|map|slowest|fastest|lowest|highest|几点|哪条", q
+            r"最(?!后一|末一)|最低|最高|哪个|排名|slowest|fastest|lowest|highest|几点|哪条", q
         )
     )
     roads = tuple(road_search.query_choices(q)) if mean or day_constraints.explicit_day_order(q) else ()
@@ -491,7 +494,8 @@ def extract(question):
                 and not re.search(r"比|差|对照|上午|下午|晚上|早上|凌晨|傍晚|compare", bridge)
             ):
                 clocks = clocks[1:]
-        if len(clocks) > 2 or any(m[2] not in (None, "00") for m in clocks):
+        inclusive_end = len(clocks)==2 and clocks[1][2]=="59"
+        if len(clocks) > 2 or any(m[2] not in (None, "00") for m in (clocks[:1] if inclusive_end else clocks)):
             return unclear_time()
         if len(clocks) == 2 and not re.fullmatch(
             r"\s*(?:到|至|[-~–—]|to|đến)\s*(?:凌晨|上午|下午|晚上|中午)?\s*",
@@ -509,7 +513,7 @@ def extract(question):
                 period = marker[0]
             if period in ("下午", "晚上", "傍晚", "晚间", "中午", "晚高峰") and h[i] < 12:
                 h[i] += 12
-        hours = (h[0], h[1] if len(h) > 1 else h[0] + 1)
+        hours = (h[0], h[1] + int(inclusive_end) if len(h) > 1 else h[0] + 1)
         if not 0 <= hours[0] < hours[1] <= 24:
             return unclear_time()
     elif mean and re.search(r"早高峰|晚高峰|上午|下午|早上|晚上|傍晚|morning|afternoon|evening", q):

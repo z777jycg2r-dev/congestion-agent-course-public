@@ -373,7 +373,7 @@ header{height:58px;background:#fff;color:var(--ink);border-bottom:1px solid var(
 .langsw button.on{background:#fff;color:var(--red);box-shadow:0 1px 3px rgba(16,24,40,.08)}
 .hd-more{position:relative}.hd-more>summary{list-style:none;cursor:pointer;color:var(--ink2);font-size:12px;padding:6px 10px;border:1px solid var(--line);border-radius:16px;white-space:nowrap}
 .hd-more>summary::-webkit-details-marker{display:none}.hd-more>summary:before{content:'··· ';font-size:11px}
-.hd-more-body{position:absolute;right:0;top:36px;z-index:50;width:290px;padding:12px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 34px rgba(16,24,40,.14)}
+.hd-more-body{position:absolute;left:0;top:calc(100% + 4px);z-index:50;width:min(290px,calc(100vw - 20px));padding:12px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 34px rgba(16,24,40,.14)}
 .hd-more-body .pill{margin-top:8px;background:var(--bg);color:var(--ink2);border-radius:8px;white-space:normal}
 .hd-more-body .hdbtn{color:var(--ink2);background:#fff;border-color:var(--line)}
 .hd-more-body a{display:block;margin-top:10px;color:var(--red);font-size:12px;text-decoration:none}
@@ -414,8 +414,8 @@ body.has-history:not(.view-data) .chat-in{padding-top:0}
 }
 @media(max-width:600px){
   header{height:54px;min-height:54px;flex-wrap:nowrap;padding:0 12px}.hd-r{width:auto;flex-wrap:nowrap;margin-left:auto}
-  .hd-mark{display:none}.hd-more-body{right:-4px;width:min(290px,88vw)}
-  #viewnav .vn-in{height:42px;flex-wrap:nowrap;overflow-x:auto}#viewnav .vn{white-space:nowrap;padding:4px 9px}
+  .hd-mark{display:none}
+  #viewnav .vn-in{height:auto;min-height:42px}#viewnav .vn{white-space:nowrap;padding:4px 9px}
   .wrap{height:calc(100vh - 96px)}.hero{padding-top:10px}.hero .tagline{display:none}
   .quick-examples .chip:nth-child(n+3){display:none}.inputbar .in{border-radius:15px}#send{padding:0 15px}
   .hint{display:none}.qbubble{max-width:88vw}.atext{font-size:14px}
@@ -561,6 +561,7 @@ if (selectedDataset) {
 }
 defaultButton.onclick = () => {
   sessionStorage.removeItem(datasetKey);
+  sessionStorage.removeItem('congRoadDraft');sessionStorage.removeItem('congSid');
   location.reload();
 };
 /* 上传：CSV/数据文件可作为当前数据集；其余文件仅作为本次会话的参考附件（见 attachedFiles）。 */
@@ -590,6 +591,7 @@ async function uploadFiles(files){
     if (!response.ok) throw Error(data.error || '上传失败');
     const report = data.report;
     const label = file.name + ' · 接收 ' + report.rows_accepted + ' 行，丢弃 ' + report.rows_dropped + ' 行';
+    sessionStorage.removeItem('congRoadDraft'); sessionStorage.removeItem('congSid');
     sessionStorage.setItem(datasetKey, JSON.stringify({
       id:data.dataset_id, token:data.access_token, label
     }));
@@ -1627,10 +1629,11 @@ function showFocusMap(ids,label,hour){
 /* 首页问答 → 芝加哥地图：把本次回答真正生效的筛选条件全部带过去
    （年份 / 时段 / 街道 / 成因），由地图页自动还原，避免"数字对了、地图没调好"。
    只传回答 context_echo 里真实存在的条件与真实成因枚举，不编造任何值。 */
-function observationMapURL(day,rid,road,hour){
+function observationMapURL(day,rid,road,hour,sensor){
   const params=new URLSearchParams({observation:day});
   if(rid)params.set('result_id',rid);
   if(road)params.set('road',road);
+  if(sensor)params.set('sensor',sensor);
   if(hour!=null)params.set('hour',hour);
   return '/la-real-map?'+params.toString();
 }
@@ -1639,7 +1642,7 @@ function mapLinkHTML(d){
     const r=d.result;
     const day=encodeURIComponent(r.date);
     const sensor=r.sensor_id?'&sensor='+encodeURIComponent(r.sensor_id):'';
-    const map='/la-real-map?observation='+day+sensor+(r.road?'&road='+encodeURIComponent(r.road):'');
+    const map=observationMapURL(r.date,d.result_id,r.road,r.hours_filter?.[0],r.sensor_id);
     const dashboard='/dashboard?date_from='+day+'&date_to='+day+sensor;
     return '<a class="observation-link" href="'+esc(map)+'">'+threadLabel('查看单日地图','Day map','Bản đồ ngày')+'</a>'+
       ' · <a class="observation-link" href="'+esc(dashboard)+'">'+threadLabel('当天全网看板','Daily network dashboard','Bảng toàn mạng theo ngày')+'</a>';
@@ -1743,10 +1746,12 @@ function flatten(o,p,out){
 function csvOf(d,q){
   var rows=[['field','value']];
   rows.push(['question',q||''],['tool',d.tool||''],['via',d.via||''],
-    ['synth_via',d.synth_via||''],['data_version',d.data_version||'']);
+    ['synth_via',d.synth_via||''],['result_id',d.result_id||''],['data_version',d.data_version||'']);
   flatten(d.result,'result',rows);flatten(d.trace,'trace',rows);
   return rows.map(function(r){return r.map(function(c){
-    return '"'+String(c).replace(/"/g,'""')+'"';}).join(',');}).join('\r\n');
+    let v=String(c);
+    if(/^\s*[=+@-]/.test(v)&&!Number.isFinite(Number(v)))v="'"+v;
+    return '"'+v.replace(/"/g,'""')+'"';}).join(',');}).join('\r\n');
 }
 function evidenceText(d){
   const r=d.result||{},e=r.evidence;
@@ -1923,6 +1928,11 @@ function currentResultContext(){
   }
   return null;
 }
+const completedActions = new Set();
+try {
+  JSON.parse(sessionStorage.getItem('traffic.completedActions')||'[]')
+    .slice(-128).forEach(id=>completedActions.add(id));
+} catch(e) {}
 function applyActionPlan(actions){
   (actions||[]).forEach(function(a){
     if(!a||!a.type)return;
@@ -1938,14 +1948,25 @@ function applyActionPlan(actions){
       }
       return;
     }
-    if(a.type==='open_map'&&a.result_id){
+    if(a.type==='open_map'||a.type==='open_dashboard'){
+      if(!a.result_id || !a.action_id || completedActions.has(a.action_id))return;
+      completedActions.add(a.action_id);
+      if(completedActions.size>128)completedActions.delete(completedActions.values().next().value);
+      try{sessionStorage.setItem('traffic.completedActions',JSON.stringify([...completedActions]));}catch(e){}
+      if(a.type==='open_dashboard'){
+        const date=encodeURIComponent(a.date);
+        location.href='/dashboard?date_from='+date+'&date_to='+date;
+        return;
+      }
       // 看板统计结果带 sensor_id → 跳 LA 路段地图定位；其它结果保持原 Chicago 路径。
       // 用后端动作里权威的 a.tool（来自服务端 result store），不要用前端 HISTORY
       // 猜：追问本身的响应 tool 是 general，会把分流误判成 Chicago 地图。
       var _ctx=currentResultContext()||{};
       var _srcTool=a.tool||_ctx.tool||'';
-      if(_srcTool==='daily_slowest_sensor' && a.date){
-        location.href=observationMapURL(a.date,a.result_id,a.road);
+      if(a.date && ['observed_speed','daily_profile','daily_slowest_sensor','dashboard_stats'].includes(_srcTool)){
+        // Road and sensor are mutually exclusive server filters. A road's
+        // winning sensor is evidence, not an additional query predicate.
+        location.href=observationMapURL(a.date,a.result_id,a.road,a.hour,a.road?null:a.sensor_id);
       } else if(_srcTool==='dashboard_stats'&&a.sensor_id){
         location.href='/la-map?sensor='+encodeURIComponent(a.sensor_id)+
           (a.date?('&date='+encodeURIComponent(a.date)):'')+
@@ -2260,13 +2281,16 @@ async function ask(q){
   },8000);
   try{
     const requestLanguageRevision=languageRevision;
+    const requestSession=SESSION_ID;
     const response=await fetch(apiURL('/api/ask'),{
-      method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
-      body:JSON.stringify({q,lang:LANG,lang_mode:LANG_MODE,session_id:SESSION_ID,context:currentResultContext(),road_search:roadDraft,
+      method:'POST',headers:{'Content-Type':'application/json',...datasetHeaders()},signal:controller.signal,
+      body:JSON.stringify({q,dataset_id:selectedDataset?.id,lang:LANG,lang_mode:LANG_MODE,session_id:SESSION_ID,context:currentResultContext(),road_search:roadDraft,
                            attachments:(attachedFiles||[]).map(function(f){return {name:f.name,size:f.size,preview:f.preview||''};})})
     });
     if(!response.ok)throw new Error('HTTP '+response.status);
     const data=await response.json();
+    if(requestSession!==SESSION_ID || switchingThread){pending.remove();return;}
+    if(selectedDataset && data.dataset_id!==selectedDataset.id)throw Error('数据集已变更，请重新上传。');
     if(data.error)throw new Error(data.error);
     pending.remove();
     // A manual change while the answer was in flight wins over the earlier command.
@@ -2285,7 +2309,7 @@ async function ask(q){
       card.querySelector('.acard').setAttribute('data-result-id',data.result_id);
     }
     await lastSave;
-    applyActionPlan(data.actions);
+    if(requestSession===SESSION_ID && !switchingThread)applyActionPlan(data.actions);
     // 2026-12-13：不再每次提问自动下载诊断 JSON；改为按需导出（结果卡「导出诊断」按钮）。
   }catch(e){
     pending.remove();
