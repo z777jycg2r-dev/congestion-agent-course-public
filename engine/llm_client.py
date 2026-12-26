@@ -14,7 +14,12 @@ import json
 import os
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+
+try:
+    from openai import (APIConnectionError, APIStatusError, APITimeoutError,
+                        AuthenticationError, OpenAI, RateLimitError)
+except ImportError:  # Optional legacy runtime; release candidates install openai.
+    OpenAI = None
 
 _ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
 
@@ -31,10 +36,7 @@ def _load_env():
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 k, _, v = line.partition("=")
-                value = v.strip()
-                if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-                    value = value[1:-1]
-                env[k.strip()] = value
+                env[k.strip()] = v.strip()
     except FileNotFoundError:
         pass
     # 环境变量优先于 .env（便于临时覆盖）
@@ -75,7 +77,7 @@ def provider_config():
 def _extract_json(text: str):
     """从模型输出里抠出 JSON：先去 ```json 围栏，再尝试整段与子串解析。"""
     if text is None:
-        raise ValueError("空响应")
+        raise ValueError("empty JSON response")
     s = text.strip()
     if s.startswith("```"):
         # 去掉首行围栏与尾行围栏
@@ -97,13 +99,13 @@ def _extract_json(text: str):
             return json.loads(s[a:b + 1])
         except ValueError:
             pass
-    raise ValueError(f"无法从响应解析 JSON：{text[:200]}")
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Keep bearer credentials confined to the configured endpoint."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+    # Repair syntax only for bounded, complete object envelopes.
+    if s.startswith("{") and s.endswith("}") and len(s) <= 16000:
+        from json_repair import repair_json
+        fixed = repair_json(s, return_objects=True)
+        if isinstance(fixed, dict) and fixed:
+            return fixed
+    raise ValueError("invalid JSON response")
 
 
 class SJTUClient:
@@ -112,15 +114,14 @@ class SJTUClient:
         self.provider = provider
         self.api_key = api_key or cfg_key
         self.base_url = (base_url or cfg_base).rstrip("/")
-        endpoint = urlsplit(self.base_url)
-        if (endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
-                or endpoint.password is not None or endpoint.query or endpoint.fragment):
-            raise RuntimeError("模型地址必须是 HTTPS 根路径，不包含凭据、查询参数或片段")
-        self._opener = urllib.request.build_opener(_NoRedirect())
         self.model = model or cfg_model
         if not self.api_key:
             raise RuntimeError(
                 "缺少 API 密钥（LLM_PROVIDER=%s，检查环境变量或托管端配置）" % provider)
+        self.client_impl = "openai-sdk" if OpenAI is not None else "urllib-fallback"
+        self.last_finish_reason = None
+        self._sdk = (OpenAI(api_key=self.api_key, base_url=self.base_url,
+                            timeout=60, max_retries=0) if OpenAI is not None else None)
 
     @staticmethod
     def active_provider():
@@ -132,22 +133,76 @@ class SJTUClient:
 
         只用于判断「这台主机能不能连到交大端点」，不用于任何分析或路由。
         """
+        if self._sdk is not None:
+            result = self._sdk.with_options(timeout=timeout, max_retries=1).models.list()
+            return result.model_dump() if hasattr(result, "model_dump") else dict(result)
         req = urllib.request.Request(
             self.base_url + "/models",
             headers={"Authorization": f"Bearer {self.api_key}"},
             method="GET",
         )
-        with self._opener.open(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     def chat(self, messages, *, temperature=0.2, max_tokens=1024,
-             timeout=60, response_format=None, retries=1):
+             timeout=60, response_format=None, retries=1, json_task=False):
+        self.last_finish_reason = None
+        if self._sdk is None:
+            return self._chat_urllib(messages, temperature=temperature,
+                                     max_tokens=max_tokens, timeout=timeout,
+                                     response_format=response_format,
+                                     retries=retries, json_task=json_task)
+        # The official SDK implements bounded exponential backoff with jitter for
+        # 429, 5xx and connection failures. Authentication and schema errors are
+        # not retried. One default retry absorbs transient 429/5xx failures
+        # without letting three sequential attempts consume the browser budget.
+        # LLM_HTTP_RETRIES or an explicit per-call value can raise this floor.
+        http_retries = max(int(retries), int(os.environ.get("LLM_HTTP_RETRIES", "1")))
+        payload = {"model": self.model, "messages": messages,
+                   "temperature": temperature, "max_tokens": max_tokens}
+        if response_format:
+            payload["response_format"] = response_format
+        extra_body = None
+        if (json_task and self.base_url in ("https://api.deepseek.com", "https://api.deepseek.com/v1")
+                and self.model in ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro")):
+            extra_body = {"thinking": {"type": "disabled"}}
+        try:
+            response = self._sdk.with_options(
+                timeout=timeout, max_retries=http_retries).chat.completions.create(
+                    **payload, extra_body=extra_body)
+            choice = response.choices[0]
+            finish_reason = getattr(choice, "finish_reason", None)
+            self.last_finish_reason = finish_reason if isinstance(finish_reason, str) else None
+            return choice.message.content
+        except AuthenticationError:
+            kind, status = "auth_failed", 401
+        except RateLimitError:
+            kind, status = "rate_limited", 429
+        except APITimeoutError:
+            raise RuntimeError("%s API timeout [timeout]" % self.provider.upper())
+        except APIConnectionError as exc:
+            raise RuntimeError("%s API connection failed [%s]" %
+                               (self.provider.upper(), type(exc).__name__))
+        except APIStatusError as exc:
+            status = int(exc.status_code)
+            kind = ("insufficient_balance" if status == 402 else
+                    "auth_failed" if status in (401, 403) else
+                    "server_error" if status >= 500 else "http_%d" % status)
+        if status == 402:
+            kind = "insufficient_balance"
+        raise RuntimeError("%s API HTTP %d [%s]" % (self.provider.upper(), status, kind))
+
+    def _chat_urllib(self, messages, *, temperature=0.2, max_tokens=1024,
+                     timeout=60, response_format=None, retries=1, json_task=False):
         payload = {
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if (json_task and self.base_url in ("https://api.deepseek.com", "https://api.deepseek.com/v1")
+                and self.model in ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro")):
+            payload["thinking"] = {"type": "disabled"}
         if response_format:
             payload["response_format"] = response_format
         data = json.dumps(payload).encode("utf-8")
@@ -163,10 +218,13 @@ class SJTUClient:
         last_err = None
         for attempt in range(retries + 1):
             try:
-                with self._opener.open(req, timeout=timeout) as resp:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
                     raw = resp.read().decode("utf-8")
                 obj = json.loads(raw)
-                return obj["choices"][0]["message"]["content"]
+                choice = obj["choices"][0]
+                finish_reason = choice.get("finish_reason")
+                self.last_finish_reason = finish_reason if isinstance(finish_reason, str) else None
+                return choice["message"]["content"]
             except urllib.error.HTTPError as e:
                 body = e.read().decode("utf-8", "ignore")
                 # 分类只用于上层诊断与诚实文案；原文可能含密钥/账户信息，
@@ -189,20 +247,42 @@ class SJTUClient:
                 # 瞬时网络抖动才重试；鉴权/格式错误直接抛
                 if attempt < retries:
                     continue
-        raise RuntimeError(f"{self.provider} API 请求失败：{type(last_err).__name__}")
+        raise RuntimeError(f"SJTU API 请求失败：{type(last_err).__name__} {last_err}")
 
     def chat_json(self, messages, *, temperature=0.0, max_tokens=512,
                   timeout=60, retries=1):
-        """强制 JSON 输出（提示词约束 + 解析兜底，不依赖服务端的 json 模式）。"""
+        """强制 JSON 输出：优先 response_format，网关不支持则去参数重发（fallback）。
+
+        2026-12-13 R2/2.1：openai 兼容网关对 response_format 的反应有三种——
+        忽略 / 400参数错误 / 200但非JSON。第二种会让全站规划器失败，所以
+        捕获 400/422 后去掉该参数重发；LLM_STRICT_JSON=0 可整体关闭。
+        strict_json_fallback 记入实例属性供 trace 标注。
+        """
+        import os
+        strict = os.environ.get("LLM_STRICT_JSON", "1").strip() != "0"
+        self.strict_json_fallback = False
         last_err = None
         for attempt in range(retries + 1):
+            used_strict = strict and attempt == 0
             try:
                 content = self.chat(messages, temperature=temperature,
-                                    max_tokens=max_tokens, timeout=timeout)
+                                    max_tokens=max_tokens, timeout=timeout, json_task=True, retries=0,
+                                    response_format=({"type": "json_object"}
+                                                     if used_strict else None))
                 return _extract_json(content)
             except (ValueError, RuntimeError) as e:
                 last_err = e
-                # 重试时追加一条强约束
+                msg = str(e)
+                # 网关明确拒绝 response_format（400/422）→ 记 fallback，本轮立即去参数重发。
+                if used_strict and ("HTTP 400" in msg or "HTTP 422" in msg):
+                    self.strict_json_fallback = True
+                    try:
+                        content = self.chat(messages, temperature=temperature,
+                                            max_tokens=max_tokens, timeout=timeout, json_task=True, retries=0)
+                        return _extract_json(content)
+                    except (ValueError, RuntimeError) as e2:
+                        last_err = e2
+                # 解析失败追加强约束再试
                 messages = messages + [{
                     "role": "user",
                     "content": "上一次未返回合法 JSON。请只输出一个 JSON 对象，"

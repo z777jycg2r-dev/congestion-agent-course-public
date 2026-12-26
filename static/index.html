@@ -125,11 +125,6 @@ vertical-align:top;word-break:break-all;font-weight:400}
 .map-link{font-size:12px;padding:2px 11px;border:1px solid var(--red);border-radius:14px;
   color:var(--red);text-decoration:none;background:var(--red-soft);white-space:nowrap}
 .map-link:hover{background:var(--red);color:#fff}
-.expl-wait{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted);
-  margin-top:8px;padding:5px 0}
-.expl-wait .th-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:var(--red);
-  animation:thpulse 1.3s ease-in-out infinite}
-.expl-done{display:block;font-size:11px;color:var(--muted);margin-top:6px}
 .exp,.hdbtn{background:var(--card);border:1px solid var(--line);border-radius:14px;
 padding:4px 10px;font-size:11px;color:var(--ink2);cursor:pointer}
 .exp:hover,.hdbtn:hover{border-color:var(--red);color:var(--red);background:var(--red-soft)}
@@ -151,6 +146,11 @@ font-size:14px;max-width:640px;word-break:break-word;box-shadow:0 1px 3px rgba(2
 padding:16px 18px;box-shadow:0 1px 3px rgba(16,24,40,.04)}
 .atext{white-space:pre-wrap;word-break:break-word;font-size:14px;color:var(--ink)}
 .atext b{color:var(--red);font-weight:600}
+.atext .answer-table{max-width:100%;overflow-x:auto;margin:6px 0 10px;white-space:normal}
+.atext .answer-table table{width:100%;border-collapse:collapse;text-align:left;line-height:1.55}
+.atext .answer-table th,.atext .answer-table td{padding:8px 12px;border-bottom:1px solid var(--line2);vertical-align:top}
+.atext .answer-table th{font-weight:600;background:#f6f7fa}
+.atext .answer-table td:first-child{font-variant-numeric:tabular-nums}
 .atext a.site-link{color:var(--red);text-decoration:none;border-bottom:1px solid currentColor}
 .atext a.site-link:hover{opacity:.75}
 .atext .li{display:block;padding-left:14px;position:relative;margin:2px 0}
@@ -359,7 +359,7 @@ body.view-data .msg.a>.avatar{display:none}
 body.view-data .acard>.orig{display:none}
 body.view-data .acard>.atext{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden}
 body.view-data .acard>.chips,body.view-data .acard>.cap-mini,
-body.view-data .expl-done,body.view-data .expl-wait,body.view-data .scope-details,
+body.view-data .scope-details,
 body.view-data #viewnav .vn-note.vn-data{display:none}
 body.view-data .chat{padding-top:14px}
 body.view-data .msg.a .acard{border-radius:9px}
@@ -420,11 +420,34 @@ body.has-history:not(.view-data) .chat-in{padding-top:0}
   .quick-examples .chip:nth-child(n+3){display:none}.inputbar .in{border-radius:15px}#send{padding:0 15px}
   .hint{display:none}.qbubble{max-width:88vw}.atext{font-size:14px}
 }
-.map-action:has(.observation-map){display:block}.observation-map{display:block;width:100%;height:370px;border:1px solid #dfe3e8;border-radius:8px;margin-top:8px}
-.upload-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;margin-bottom:6px}.upload-controls input{max-width:200px}
-</style><link rel="stylesheet" href="/site.css"><script src="/forecast-replay.js"></script></head>
-<body class="aside-collapsed">
-<!--site-header-->
+.upload-status-line{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);min-height:0}
+.upload-status-line:empty,#uploadStatus:empty{display:none}
+#attachBtn{flex:0 0 auto;width:38px;height:44px;border:1px solid #dfe3e8;background:#fff;color:var(--muted);border-radius:13px;font-size:22px;line-height:1;cursor:pointer}
+#attachBtn:hover{border-color:var(--red);color:var(--red)}
+.chat.dragover{outline:2px dashed var(--red);outline-offset:-8px;background:rgba(137,36,59,.04)}
+.map-action:has(.observation-map){display:block}.observation-map{display:block;width:100%;height:500px;border:1px solid #dfe3e8;border-radius:8px;margin-top:8px}
+#newThread,.library-link,#threadList button{font:inherit;display:block;width:100%;text-align:left;border:0;border-radius:8px;padding:9px 12px;box-sizing:border-box;cursor:pointer}
+#newThread{color:white;background:#8e2637;font-weight:600}.library-link{color:#652b36;text-decoration:none;margin:6px 0}
+#threadHeading{font-size:12px;color:#59636e;margin:20px 12px 8px}#threadList button{background:transparent;color:#26333d;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#threadList button:hover,#threadList button[aria-current=true]{background:#f1e8e9;color:#7b1c2b}
+/* 2026-12-14：历史对话逐条删除。此前 #threadList 只有「打开」一个动作，
+   没有任何删除入口（threads.js 也没有 delete 实现），所以"删不掉"不是 bug 而是缺功能。 */
+#threadList .thread-row{display:flex;align-items:center;gap:2px;border-radius:8px}
+#threadList .thread-row>button.thread-open{flex:1 1 auto;min-width:0}
+#threadList button.thread-del{flex:0 0 auto;width:auto;padding:6px 9px;margin:0;border-radius:7px;color:#8a97a3;font-size:15px;line-height:1;text-align:center;opacity:.55}
+#threadList button.thread-del:hover,#threadList button.thread-del:focus-visible{opacity:1;background:#f6dfe2;color:#7b1c2b}
+@media (hover:none){#threadList button.thread-del{opacity:.8}}
+.profile{margin:20px 0;border-top:1px solid #ddd;padding-top:12px}.profile summary{cursor:pointer}.profile #aside{margin-top:14px}
+body.has-history .example-shell,body.has-history .msg:has(.hero){display:none}
+.proof{padding:14px 16px;background:#f7f8fa;border-radius:10px;margin:12px 0}.proof summary{font-weight:600;cursor:pointer}.proof p{margin:8px 0}.proof a,.sources a{color:#89243b}.sources a{margin-right:14px}
+
+/* 2026-12-13 修复：header 三语 span 按 html[lang] 显隐（7ff353f 引入 span 但缺配套规则） */
+html[lang="en"] .ui-zh, html[lang="en"] .ui-vi,
+html[lang="vi"] .ui-zh, html[lang="vi"] .ui-en,
+html[lang="zh-CN"] .ui-en, html[lang="zh-CN"] .ui-vi { display: none !important; }
+</style><link rel="stylesheet" href="/site.css"></head>
+<body class="aside-collapsed"><script src="/vendor/chart.umd.js"></script><script src="/threads.js"></script>
+<header class="site-head" data-noi18n><strong><span class="ui-zh">交通拥堵研判智能体</span><span class="ui-en">Traffic analysis agent</span><span class="ui-vi">Trợ lý phân tích giao thông</span></strong><nav><a href="/" aria-current="page"><span class="ui-zh">智能体问答</span><span class="ui-en">Agent Q&A</span><span class="ui-vi">Hỏi đáp</span></a><a href="/dashboard"><span class="ui-zh">分析看板</span><span class="ui-en">Dashboard</span><span class="ui-vi">Bảng phân tích</span></a><a href="/la-real-map"><span class="ui-zh">真实街道底图</span><span class="ui-en">Real street map</span><span class="ui-vi">Bản đồ đường phố</span></a><a href="/data"><span class="ui-zh">数据说明</span><span class="ui-en">Data guide</span><span class="ui-vi">Dữ liệu</span></a></nav><div id="langsw" class="langsw"><button type="button" data-lang="auto">Auto</button><button type="button" data-lang="zh">中</button><button type="button" data-lang="en">EN</button><button type="button" data-lang="vi">VI</button></div></header>
 <nav id="viewnav">
   <div class="vn-in">
     <details class="hd-more" id="hdMore">
@@ -436,7 +459,7 @@ body.has-history:not(.view-data) .chat-in{padding-top:0}
         <a href="/data">数据说明 →</a>
       </div>
     </details>
-    <button type="button" class="vn-tools" id="asideToggle" aria-expanded="false">数据画像</button>
+    <button type="button" class="vn-tools" id="asideToggle" aria-expanded="false">对话侧栏</button>
     <span class="vn-note vn-agent">当前：智能体问答 · 所有数字来自确定性引擎，可回指溯源</span>
     <span class="vn-note vn-data">当前：数据视图 · 收拢现有结果卡，证据溯源与导出仍可用；数字与问答视图同源</span>
     <div class="vn-links">
@@ -448,20 +471,24 @@ body.has-history:not(.view-data) .chat-in{padding-top:0}
 </nav>
 <div id="dataEmpty" class="vn-empty" hidden>还没有结果卡：请先在「智能体问答」里问一句（例如「W1 最堵的是哪条路」）。<button type="button" id="dataEmptyGo" style="margin-left:8px;padding:3px 10px;border:1px solid #2f6fed;background:#2f6fed;color:#fff;border-radius:5px;cursor:pointer">去智能体问答提问</button></div>
 <div class="wrap">
-  <aside id="aside"></aside>
+  <aside aria-label="对话侧栏">
+    <button type="button" id="newThread">＋ 新对话</button>
+    <a class="library-link" href="/knowledge">研判知识库 ↗</a>
+    <h2 id="threadHeading">历史对话</h2>
+    <nav id="threadList" aria-labelledby="threadHeading" data-noi18n></nav>
+    <small id="historyStatus" role="status"></small>
+    <details class="profile"><summary>数据画像</summary><div id="aside"></div></details>
+  </aside>
   <main>
     <details class="scope-details"><summary>数据说明</summary><div class="scope-bar" id="scopeBar" data-noi18n></div></details>
     <div class="chat" id="chat"><div class="chat-in" id="chatIn"></div></div>
     <div class="inputbar">
-      <div class="upload-controls">
-        <label>上传 CSV <input type="file" id="csvUpload" accept=".csv,text/csv"></label>
-        <span id="uploadStatus" role="status"></span>
-        <button type="button" id="defaultDataset" hidden>切回默认数据</button>
-      </div>
-      <div class="in"><textarea id="t" placeholder="输入问题，例如：哪条路这周恶化最严重？"></textarea>
-      <button id="send">发送</button></div>
+      <div class="in"><button type="button" id="attachBtn" title="添加文件（CSV 等）" aria-label="添加文件">+</button><textarea id="t" placeholder="输入问题，或把 CSV 拖到此处"></textarea>
+      <button id="send" disabled>发送</button></div>
+      <input type="file" id="csvUpload" accept=".csv,text/csv,.json,.txt" multiple hidden>
+      <div class="upload-status-line"><span id="uploadStatus" role="status"></span><button type="button" id="defaultDataset" hidden>切回默认数据</button></div>
       <div class="input-foot">
-        <div class="hint">Enter 发送 · Shift+Enter 换行 · 所有数字来自确定性引擎，可回指溯源</div>
+        <div class="hint">Enter 发送 · Shift+Enter 换行 · 拖入 CSV 或点 + 添加文件 · 所有数字来自确定性引擎，可回指溯源</div>
         <button type="button" class="data-view-toggle" id="dataViewToggle" aria-pressed="false">数据视图</button>
       </div>
     </div>
@@ -483,8 +510,35 @@ const num=(x,d=3)=>typeof x==='number'?x.toFixed(d):(x==null?'—':String(x));
      原 enAnswer()/viAnswer() 模板重排已删除、不再抢发或覆盖正文；
      ③ 界面词条仍由 i18n 词典本地化，正文不参与词典替换；
    ④ 越南语词典在 i18n_vi.json，由 Python 侧注入 VI_DATA，键集合由 check_i18n.py 校验。 */
-var LANG=(function(){try{var v=localStorage.getItem('congLang');
-  return (v==='en'||v==='vi')?v:'zh'}catch(e){return 'zh'}})();
+/* 语言真源优先级：URL ?lang= > localStorage > 默认中文。
+   URL 带语言时同步写回 localStorage，保证后续无参数跳转也记住。 */
+var LANG=(function(){
+  var fromUrl=new URLSearchParams(location.search).get('lang');
+  if(fromUrl==='zh'||fromUrl==='en'||fromUrl==='vi'){try{localStorage.setItem('congLang',fromUrl)}catch(e){}return fromUrl;}
+  try{var v=localStorage.getItem('congLang');return (v==='en'||v==='vi')?v:'zh'}catch(e){return 'zh'}
+})();
+// Keep a manual reply language across reloads. The first visit follows the question.
+var LANG_MODE=(function(){
+  try{
+    const mode=localStorage.getItem('congAnswerMode');
+    if(mode==='manual'||mode==='auto')return mode;
+  }catch(e){}
+  return LANG!=='zh'||new URLSearchParams(location.search).get('lang')==='zh'?'manual':'auto';
+})();
+/* 全站语言保持：给所有站内链接自动附加当前 lang，覆盖导航/知识库/报告/返回等所有跳转。 */
+function applyLangToLinks(){
+  document.querySelectorAll('a[href^="/"]').forEach(function(a){
+    try{
+      var u=new URL(a.getAttribute('href'),location.origin);
+      if(u.origin!==location.origin)return;
+      if(u.pathname==='/knowledge' || u.pathname==='/' || u.pathname==='/dashboard' ||
+         u.pathname==='/data' || u.pathname==='/maps' || u.pathname==='/la-real-map'){
+        u.searchParams.set('lang',LANG);
+        a.setAttribute('href',u.pathname+(u.search?'?'+u.searchParams.toString():'')+(u.hash||''));
+      }
+    }catch(e){}
+  });
+}
 /* 会话 ID：每个浏览器标签页独立、刷新后保持。不同设备/标签的记忆互不共享，
    服务端按此隔离 6 轮对话记忆与「上一轮」上下文。用 sessionStorage 而非
    localStorage，避免同一浏览器多标签互相串话。 */
@@ -493,6 +547,8 @@ var SESSION_ID=(function(){try{
   if(!s){s='s-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10);
     sessionStorage.setItem('congSid',s);}
   return s;}catch(e){return 's-fallback';}})();
+var roadDraft={};
+try{roadDraft=JSON.parse(sessionStorage.getItem('congRoadDraft'))||{};}catch(e){}
 function apiURL(path){return path;}
 const datasetKey = 'traffic.uploadedDataset';
 let selectedDataset = JSON.parse(sessionStorage.getItem(datasetKey) || 'null');
@@ -507,9 +563,23 @@ defaultButton.onclick = () => {
   sessionStorage.removeItem(datasetKey);
   location.reload();
 };
-uploadInput.onchange = async () => {
-  const file = uploadInput.files[0];
-  if (!file) return;
+/* 上传：CSV/数据文件可作为当前数据集；其余文件仅作为本次会话的参考附件（见 attachedFiles）。 */
+var attachedFiles=[];
+async function uploadFiles(files){
+  var fileList=Array.from(files||[]);
+  if(!fileList.length)return;
+  const file=fileList[0];
+  const isData=/\.csv$/i.test(file.name);
+  if(!isData){
+    // 非数据文件：记录到会话附件，供后续对话识别（不触发数据集切换）。
+    var info={name:file.name,size:file.size,type:file.type||'',added_at:new Date().toISOString()};
+    if(/\.(json|txt|md|log)$/i.test(file.name)){
+      try{info.preview=(await file.text()).slice(0,4000);}catch(e){}
+    }
+    attachedFiles.push(info);
+    uploadStatus.textContent=file.name+' · 已添加为参考文件（共 '+attachedFiles.length+' 个）';
+    return;
+  }
   uploadInput.disabled = true;
   uploadStatus.textContent = '正在上传并清洗…';
   try {
@@ -533,16 +603,30 @@ uploadInput.onchange = async () => {
     uploadInput.value = '';
     uploadInput.disabled = false;
   }
-};
+}
+uploadInput.onchange = () => { uploadFiles(uploadInput.files); uploadInput.value=''; };
+document.getElementById('attachBtn').onclick=()=>uploadInput.click();
+/* 拖拽：把数据文件拖到对话区直接识别；拖入文本/文档则作为参考附件。 */
+(function(){
+  const zone=document.getElementById('chat');if(!zone)return;
+  var depth=0;
+  zone.addEventListener('dragenter',e=>{e.preventDefault();depth++;zone.classList.add('dragover');});
+  zone.addEventListener('dragover',e=>{e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='copy';});
+  zone.addEventListener('dragleave',e=>{e.preventDefault();depth--;if(depth<=0){depth=0;zone.classList.remove('dragover');}});
+  zone.addEventListener('drop',e=>{
+    e.preventDefault();depth=0;zone.classList.remove('dragover');
+    if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length)uploadFiles(e.dataTransfer.files);
+  });
+})();
 function datasetHeaders(){
   return selectedDataset ? {'X-Dataset-ID':selectedDataset.id,'X-Dataset-Token':selectedDataset.token} : {};
 }
 function loadInfo(){
   fetch('/api/info',{headers:datasetHeaders()}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
     .then(boot)
-    .catch(function(e){aside.innerHTML='<div class="notice">数据信息加载失败：'+esc(e)+'</div>';});
+    .catch(function(e){aside.innerHTML='<div class="notice">'+L('数据信息加载失败')+'：'+esc(e)+'</div>';});
 }
-/*__VI_DATA__*/
+var VI_DATA={"meta": {"lang": "vi", "label": "Tiếng Việt", "note": "中文为唯一数据源；本文件只提供越南语映射，键集合必须与 agent_web.py 的 EXACT / RULES 完全一致，由 check_i18n.py 校验。"}, "ui": {"html_lang": "vi", "title": "Trợ lý phân tích ùn tắc giao thông", "title_demo": "Trợ lý ùn tắc giao thông · Bản mẫu ngoại tuyến đã sẵn sàng", "orig_label": "Bản gốc tiếng Trung / Chinese original", "offline_placeholder": "Bản mẫu ngoại tuyến: nhấn câu bên dưới để phát lại; muốn hỏi tùy ý hãy chạy start.bat để mở bản tương tác", "offline_unmatched_reason": "Đây là bản mẫu tĩnh ngoại tuyến, không phải dịch vụ hội thoại; câu mới sẽ không gọi máy chủ và tôi sẽ không dùng kết quả không liên quan để lấp chỗ trống."}, "groups": {"研判": "Đánh giá", "时段": "Khung giờ", "异常": "Bất thường", "预测": "Dự báo", "措施": "Biện pháp", "查询": "Truy vấn", "可视化": "Trực quan", "单日": "Theo ngày", "边界": "Giới hạn", "复合": "Tổ hợp", "档案": "Hồ sơ tuyến", "元问题": "Câu hỏi hệ thống"}, "questions": {"有没有特定年份特定日期一天的变化情况": "Có đường biến đổi trong ngày của một ngày và năm cụ thể không?", "看 2012-05-09 这一天的曲线": "Xem đường cong ngày 2012-05-09", "把恶化前三标到地图上": "Đánh dấu 3 tuyến xuống cấp nhất trên bản đồ", "有没有 2019 年的数据？": "Có dữ liệu năm 2019 không?", "温州今天堵不堵": "Ôn Châu hôm nay có tắc không?", "关于 METR-717462 的所有相关信息": "Mọi thông tin hiện có về METR-717462", "你能回答关于这条路的所有相关信息吗": "Bạn có trả lời được mọi thông tin về tuyến này không?", "你能回答所有问题吗": "Bạn có trả lời được mọi câu hỏi không?", "现在是离线还是在线": "Hiện tại đang ngoại tuyến hay trực tuyến?", "能力边界": "Giới hạn năng lực", "最近一周哪些道路的拥堵情况恶化最明显？主要发生在什么时段？有哪些可行的疏导措施？": "Tuần gần đây tuyến nào xuống cấp rõ nhất? Chủ yếu vào khung giờ nào? Có biện pháp giảm ùn tắc nào khả thi?"}, "exact": {"智能体问答": "Hỏi đáp với tác nhân", "数据视图": "Chế độ dữ liệu", "交互地图": "Bản đồ tương tác", "当前：智能体问答 · 所有数字来自确定性引擎，可回指溯源": "Đang ở: Hỏi đáp với tác nhân · mọi con số đều từ bộ máy xác định và có thể truy vết", "当前：数据视图 · 收拢现有结果卡，证据溯源与导出仍可用；数字与问答视图同源": "Đang ở: Chế độ dữ liệu · chỉ gom các thẻ kết quả hiện có; truy vết và xuất vẫn dùng được, số liệu cùng nguồn với hỏi đáp", "还没有结果卡：请先在「智能体问答」里问一句（例如「W1 最堵的是哪条路」），再切回本视图。": "Chưa có thẻ kết quả: hãy đặt một câu ở Hỏi đáp với tác nhân trước (ví dụ đường nào tắc nhất trong W1), rồi quay lại chế độ này.", "持续拥堵段是同一日内连续小时（工作阈值），不是跨多天反复出现；跨日重复请看「跨日时段地图」。": "Đoạn ùn tắc kéo dài là các giờ liên tiếp trong cùng một ngày (ngưỡng làm việc), không phải lặp lại qua nhiều ngày; xem Bản đồ theo giờ liên ngày để phân tích lặp lại.", "交通拥堵研判智能体": "Trợ lý phân tích ùn tắc giao thông", "① 确定性分析引擎 · ② 任务路由与调度 · ③ 真实数据": "① Bộ máy phân tích xác định · ② Định tuyến theo quy tắc · ③ Dữ liệu thực", "加载中…": "Đang tải…", "今天想研判什么？": "Hôm nay muốn phân tích điều gì?", "用中文提问，智能体把问题路由到确定性分析工具，返回带证据溯源的结构化结论。": "Hỏi bằng tiếng Trung; hệ thống định tuyến câu hỏi tới công cụ phân tích xác định và trả về kết quả có truy vết bằng chứng.", "所有数值来自 ① 层引擎；路由与回答由调度层按确定性规则生成，任一环节不可达自动降级。": "Mọi con số đều từ tầng ①; định tuyến và câu trả lời do quy tắc xác định tạo ra, tự động hạ cấp khi một khâu không khả dụng.", "试试这些": "Thử các câu này", "发送": "Gửi", "输入问题，例如：W1 比 W0 哪条路恶化最严重？": "Nhập câu hỏi, ví dụ: Tuyến nào xấu đi nhiều nhất từ W0 đến W1?", "离线样张：点下方问题回放；任意提问请运行 start.bat 打开交互版": "Bản mẫu ngoại tuyến: nhấn câu bên dưới để phát lại; muốn hỏi tùy ý hãy chạy start.bat để mở bản tương tác", "Enter 发送 · Shift+Enter 换行 · 所有数字来自确定性引擎，可回指溯源": "Enter để gửi · Shift+Enter xuống dòng · Mọi con số từ bộ máy xác định, có thể truy vết", "数据画像": "Hồ sơ dữ liệu", "可调用工具": "Công cụ khả dụng", "阈值声明": "Tuyên bố ngưỡng", "异常阈值与拥堵分级均为「项目工作阈值」，非官方等级。": "Ngưỡng bất thường và phân cấp ùn tắc đều là «ngưỡng làm việc của dự án», không phải cấp độ chính thức.", "口径边界": "Giới hạn phương pháp", "缺失处理": "Xử lý dữ liệu thiếu", "观测记录": "Bản ghi quan sát", "道路/传感器": "Tuyến đường / cảm biến", "来源": "Nguồn", "版本": "Phiên bản", "粒度": "Độ chi tiết", "比较窗口": "Cửa sổ so sánh", "指数口径": "Định nghĩa chỉ số", "抽样": "Lấy mẫu", "性质": "Tính chất", "真实观测": "Quan sát thực", "确定性兜底": "Dự phòng xác định", "正在分析": "Đang phân tích", "请求失败：": "Yêu cầu thất bại: ", "证据溯源": "Truy vết bằng chứng", "数据版本": "Phiên bản dữ liệu", "阈值 工作阈值/非官方": "Ngưỡng: dự án tự định / không chính thức", "演示样例未覆盖该问题": "Câu hỏi này chưa có trong bản mẫu minh họa", "超出数据范围": "Ngoài phạm vi dữ liệu", "离线样张未预录": "Chưa ghi trong bản mẫu ngoại tuyến", "未匹配到工具": "Không có công cụ phù hợp", "该地区未接入": "Khu vực chưa được kết nối", "无实时数据": "Không có dữ liệu thời gian thực", "离线静态样张": "Bản mẫu tĩnh ngoại tuyến", "本页只回放预录问答，不连后端；输入任意新句子不会得到真实回答。要真对话，请在本机双击 start.bat，再打开它给出的地址。": "Trang này chỉ phát lại các câu đã ghi sẵn, không kết nối máy chủ; nhập câu mới sẽ không có kết quả thật. Muốn trò chuyện thật, hãy nhấp đúp start.bat trên máy này rồi mở địa chỉ chương trình in ra.", "查看运行状态": "Xem trạng thái hệ thống", "运行状态": "Trạng thái hệ thống", "已自动回放": "Đã tự động phát lại", "组真实问答，向下滚动可看全部图表。": "câu hỏi thật; cuộn xuống để xem mọi biểu đồ.", "实算，不是模型推断": "Đo trực tiếp, không phải suy luận của mô hình", "页面": "Trang", "大模型": "LLM", "数据": "Dữ liệu", "实时路况": "Giao thông thời gian thực", "没有（静态历史观测）": "Không có (quan sát lịch sử tĩnh)", "要真对话": "Để trò chuyện thật", "不包含": "Không bao gồm", "已启用": "Đã bật", "未启用 · 确定性兜底": "Chưa bật · Dự phòng xác định", "本机交互版（HTTP 服务在线，可问任意范围内问题）": "Bản tương tác trên máy (dịch vụ HTTP đang chạy, hỏi được mọi câu trong phạm vi)", "离线静态样张（只回放预录问答，不连后端）": "Bản mẫu tĩnh ngoại tuyến (chỉ phát lại câu đã ghi, không kết nối máy chủ)", "周度恶化对比": "So sánh suy giảm theo tuần", "时段画像": "Hồ sơ khung giờ", "异常识别": "Phát hiện bất thường", "短时预测": "Dự báo ngắn hạn", "疏导建议": "Khuyến nghị giảm ùn tắc", "观测查询": "Truy vấn quan sát", "方案仿真": "Mô phỏng phương án", "拥堵热力图": "Bản đồ nhiệt ùn tắc", "路况地图": "Bản đồ giao thông", "能力概览": "Tổng quan năng lực", "哪条路在变差 · ΔC 排名": "Tuyến nào đang xấu đi · Xếp hạng ΔC", "峰值时段与持续拥堵段": "Khung giờ cao điểm và đoạn ùn tắc kéo dài", "事故尖峰 / 突变（工作阈值）": "Đỉnh sự cố / biến đổi đột ngột (ngưỡng làm việc)", "15/30/60min 基线对照": "Đối chiếu baseline 15/30/60 phút", "条件化措施库 + 缺数据提示": "Thư viện biện pháp có điều kiện + cảnh báo thiếu dữ liệu", "单路原始观测序列": "Chuỗi quan sát thô của một tuyến", "扩展项 · 需 SUMO 仿真引擎": "Tiện ích mở rộng · Cần bộ mô phỏng SUMO", "道路 × 时段，一张图看哪里堵": "Tuyến × khung giờ, một hình nhìn ra chỗ tắc", "真实经纬度路网 · 24 小时时间轴": "Mạng lưới tọa độ thật · Thanh thời gian 24 giờ", "系统介绍与数据画像": "Giới thiệu hệ thống và hồ sơ dữ liệu", "W1 比 W0 哪条路恶化最严重？": "Tuyến nào xấu đi nhiều nhất từ W0 đến W1?", "哪条路绝对最堵？": "Tuyến nào tắc nhất theo giá trị tuyệt đối?", "早高峰一般是几点最堵？": "Cao điểm sáng thường tắc nhất lúc mấy giờ?", "有没有异常或事故尖峰？": "Có bất thường hay đỉnh sự cố nào không?", "对恶化最重的路做短时预测": "Dự báo ngắn hạn cho tuyến xuống cấp nặng nhất", "高峰低速反复出现有什么疏导建议？": "Có biện pháp gì khi tốc độ thấp lặp lại vào cao điểm?", "查询 METR-717462 的数据": "Truy vấn dữ liệu của METR-717462", "给我一张图显示哪条路哪个时段最堵": "Cho tôi biểu đồ tuyến và khung giờ tắc nhất", "把真实路网画出来，像高德那样看 17 点路况": "Vẽ mạng lưới đường thật như bản đồ giao thông, xem lúc 17:00", "ΔC 恶化幅度排名": "Xếp hạng mức suy giảm ΔC", "W1 vs W0 · 仅有效配对": "W1 so với W0 · Chỉ cặp hợp lệ", "参评道路": "Tuyến được xếp hạng", "最大 ΔC": "ΔC lớn nhất", "排名稳定性 90%": "Độ ổn định xếp hạng 90%", "逐路峰值与持续段 · 工作阈值": "Đỉnh và đoạn kéo dài theo tuyến · Ngưỡng làm việc", "异常 / 突变识别": "Phát hiện bất thường / biến đổi", "项目工作阈值 · 非官方等级": "Ngưỡng dự án · Không phải cấp độ chính thức", "W1 记录": "Bản ghi W1", "检出异常": "Bất thường phát hiện", "异常率": "Tỷ lệ bất thường", "短时预测基线": "Baseline dự báo ngắn hạn", "测试样本": "Mẫu kiểm tra", "MAE（指数单位）": "MAE (đơn vị chỉ số)", "条件化疏导建议": "Khuyến nghị giảm ùn tắc có điều kiện", "措施库 · 缺数据必标注": "Thư viện biện pháp · Thiếu dữ liệu luôn được ghi chú", "单路观测查询": "Truy vấn quan sát một tuyến", "拥堵指数": "Chỉ số ùn tắc", "速度": "Tốc độ", "时间": "Thời gian", "值": "Giá trị", "阈值": "Ngưỡng", "等级": "Cấp độ", "道路": "Tuyến đường", "时段": "Khung giờ", "均值": "Trung bình", "样本": "Mẫu", "扩展项 · 未实现": "Tiện ích mở rộng · Chưa hiện thực", "道路 × 24 小时拥堵热力图": "Bản đồ nhiệt ùn tắc tuyến × 24 giờ", "道路 / 时段": "Tuyến / khung giờ", "色阶（项目工作阈值 / 非官方等级）：": "Thang màu (ngưỡng dự án / không chính thức):", "畅通 &lt;2": "Thông thoáng &lt;2", "基本畅通 2–4": "Khá thông thoáng 2–4", "轻度 4–6": "Nhẹ 4–6", "中度 6–8": "Trung bình 6–8", "严重 &gt;8": "Nghiêm trọng &gt;8", "缺测（不插值）": "Thiếu (không nội suy)", "■ 黑框＝最堵 3 格": "■ Viền đen = 3 ô tắc nhất", "最堵时段—道路组合": "Cặp khung giờ–tuyến tắc nhất", "逐路峰值小时": "Giờ cao điểm theo tuyến", "真实经纬路网 · 路况地图": "Mạng tọa độ thật · Bản đồ giao thông", "播放": "Phát", "暂停": "Tạm dừng", "重置视图": "Đặt lại khung nhìn", "全网均值": "Trung bình toàn mạng", "有效传感器": "Cảm biến hợp lệ", "严重拥堵点": "Điểm tắc nghiêm trọng", "路网近邻连线": "Cạnh lân cận mạng lưới", "最堵的 5 个位置": "5 vị trí tắc nhất", "路况色阶（项目工作阈值 / 非官方等级）：": "Thang màu giao thông (ngưỡng dự án / không chính thức):", "全网逐小时均值，点击跳转": "Trung bình toàn mạng theo giờ, nhấn để chuyển", "原始为 2012 年洛杉矶本地钟点、无时区信息；按固定 UTC+8 偏移挂载仅作引擎内部统一。星期—时段配对为相对结构，不受影响；绝对钟点不可作上海或 LA 当地时钟解读。": "Dấu thời gian gốc là giờ địa phương Los Angeles năm 2012, không có thông tin múi giờ; gắn offset UTC+8 cố định chỉ để thống nhất nội bộ. Ghép cặp thứ–khung giờ là cấu trúc tương đối, không bị ảnh hưởng; không được đọc giờ tuyệt đối theo đồng hồ địa phương Thượng Hải hay LA.", "METR-LA 原始时间戳为 2012 年洛杉矶本地钟点、无时区信息；按固定 UTC+8 偏移挂载仅作引擎内部统一。星期—时段配对为相对结构，不受影响；绝对钟点不可作上海或LA当地时钟解读。": "Dấu thời gian gốc của METR-LA là giờ địa phương Los Angeles năm 2012, không có múi giờ; offset UTC+8 cố định chỉ để thống nhất nội bộ. Ghép cặp thứ–khung giờ là tương đối, không bị ảnh hưởng; không đọc giờ tuyệt đối theo đồng hồ Thượng Hải hay LA.", "PEMS-BAY 原始时间戳为 2017 年加州湾区本地钟点、无时区信息；按固定 UTC+8 偏移挂载仅作引擎内部统一。星期—时段配对为相对结构，不受影响；绝对钟点不可作上海或湾区当地时钟解读。": "Dấu thời gian gốc của PEMS-BAY là giờ địa phương vùng vịnh California năm 2017, không có múi giờ; offset UTC+8 cố định chỉ để thống nhất nội bộ. Ghép cặp thứ–khung giờ là tương đối, không bị ảnh hưởng; không đọc giờ tuyệt đối theo đồng hồ Thượng Hải hay vùng vịnh.", "0/NaN 为缺失哨兵，按 §4 不插值、直接剔除": "0/NaN là giá trị báo thiếu; theo §4 loại bỏ trực tiếp, không nội suy", "从 207 抽 12（固定 seed=42 均匀抽样）": "Lấy 12 trong 207 (seed=42 cố định, lấy mẫu đều)", "畅通 <2": "Thông thoáng <2", "严重 >8": "Nghiêm trọng >8", "畅通": "Thông thoáng", "基本畅通": "Khá thông thoáng", "轻度": "Nhẹ", "中度": "Trung bình", "严重": "Nghiêm trọng", "缺测（不着色）": "Thiếu (không tô màu)", "抽样的 12 条路（分析口径）": "12 tuyến được lấy mẫu (phạm vi phân tích)", "其余 195 个传感器（仅地理展示）": "195 cảm biến còn lại (chỉ để hiển thị địa lý)", "拖动时间轴看全天路况": "Kéo thanh thời gian để xem cả ngày", "地理路网数据不可用，请先运行 python build_geo.py": "Chưa có dữ liệu mạng lưới địa lý, hãy chạy python build_geo.py trước", "中文原文 / Original (Chinese)": "Bản gốc tiếng Trung / Chinese original", "单路全景档案": "Hồ sơ toàn diện một tuyến", "单路档案": "Hồ sơ tuyến", "无法生成": "Không tạo được", "道路来源": "Tuyến được xác định bằng", "这份档案不包含": "Hồ sơ này không gồm", "每节标明来源工具与参数，数字可回指 _trace": "Mỗi mục ghi rõ công cụ nguồn và tham số; con số truy được về _trace", "观测概况": "Tổng quan quan sát", "周度变化（W1 vs W0）": "Thay đổi theo tuần (W1 so với W0)", "短时预测基线（30 分钟）": "Baseline dự báo ngắn hạn (30 phút)", "逐小时拥堵（W1 窗口）": "Ùn tắc theo giờ (cửa sổ W1)", "地理位置": "Vị trí địa lý", "恶化排名": "xếp hạng suy giảm", "覆盖": "độ phủ", "全天均值": "trung bình cả ngày", "峰值": "đỉnh", "个突变": "biến đổi", "小时有聚合值": "giờ có giá trị tổng hợp", "纬度": "vĩ độ", "经度": "kinh độ", "条测试样本": "mẫu kiểm tra", "不支持": "không hỗ trợ", " 个可查维度": " khía cạnh có thể tra cứu", "当前数据集共 ": "Bộ dữ liệu hiện có ", " 个传感器": " cảm biến", "条": "bản ghi", ",": ",", "能力边界": "Giới hạn năng lực", "本数据集可查范围": "Phạm vi tra cứu của bộ dữ liệu", " 天有观测": " ngày có quan sát", "当前真正能做的": "Những việc hệ thống thực sự làm được", "可以这样问（点击即查）": "Có thể hỏi thế này (nhấn để chạy)", "离线样张另外预录的问答": "Các câu hỏi khác đã ghi trong bản mẫu ngoại tuyến", "离线样张预录的真实问答": "Câu trả lời thật đã ghi trong bản mẫu ngoại tuyến", "工具调用过程摘要": "Tóm tắt quá trình gọi công cụ", "导出 JSON": "Xuất JSON", "导出 CSV": "Xuất CSV", "导出全部结果": "Xuất tất cả kết quả", "数据说明": "Ghi chú dữ liệu", "复合任务 · 工具调用链": "Tác vụ tổ hợp · Chuỗi gọi công cụ", " 件工具 · 顺序执行": " công cụ · chạy tuần tự", " 项可回指字段）": " trường có thể truy vết)", "第 ": "Bước ", " 步 · ": " · ", "每步独立执行真工具并带 _trace；参数、样本量与计算时间见上方「工具调用过程摘要」。": "Mỗi bước chạy một công cụ thật với _trace riêng; tham số, cỡ mẫu và thời gian tính ở bảng «Tóm tắt quá trình gọi công cụ» phía trên.", "离线样张能回答的问题": "Các câu bản mẫu ngoại tuyến có thể trả lời", "研判": "Đánh giá", "异常": "Bất thường", "预测": "Dự báo", "措施": "Biện pháp", "查询": "Truy vấn", "可视化": "Trực quan", "单日": "Theo ngày", "边界": "Giới hạn", "复合": "Tổ hợp", "档案": "Hồ sơ tuyến", "元问题": "Câu hỏi hệ thống", "单日变化": "Biến đổi trong ngày", "指定日期 0–23 点曲线 · 与周均对照": "Đường cong 0–23 giờ theo ngày · đối chiếu trung bình tuần", "超范围/未匹配时明确拒绝，给出真实可查范围": "Từ chối rõ ràng khi quá phạm vi hoặc không khớp; nêu phạm vi tra cứu thật", "一条路的 7 个可查维度 · 每节标明来源工具": "7 khía cạnh của một tuyến · mỗi mục ghi rõ công cụ nguồn", "复合任务": "Tác vụ tổ hợp", "一句话多个子问题 → 拆解并串联多件工具": "Một câu, nhiều ý → tách và nối nhiều công cụ", "系统介绍": "Giới thiệu hệ thống", "系统能力说明与数据画像": "Năng lực hệ thống và hồ sơ dữ liệu", "在地图上标出这 ": "Đánh dấu ", " 处": " vị trí", "红圈编号对应下方列表，底图沿用 METR-LA 真实经纬度路况": "Vòng đỏ đánh số khớp danh sách bên dưới; nền dùng tọa độ thật METR-LA", "ΔC 恶化前三": "Top 3 suy giảm ΔC", "异常识别对象": "Đối tượng bất thường", "单路档案对象": "Đối tượng hồ sơ tuyến", "热力图最堵组合": "Ô tắc nhất trên bản đồ nhiệt"}, "rules": [["所有数字来自确定性引擎，可回指溯源", "mọi con số đều từ bộ máy xác định và có thể truy vết"], ["基线预测不能推断「改变配时后」的效果；LibCity / 图模型为扩展项。", "Baseline không suy được hiệu quả của việc đổi pha đèn; LibCity / mô hình đồ thị là hướng mở rộng."], ["项目工作阈值 / 非官方等级", "ngưỡng dự án / không chính thức"], ["项目工作阈值，非官方等级", "ngưỡng dự án, không chính thức"], ["窗口内该路该小时跨 7 天的均值", "trung bình 7 ngày cho tuyến và giờ đó trong cửa sổ"], ["窗口内按「道路 × 小时」跨日取均值（聚合非插值）", "trung bình liên ngày theo «tuyến × giờ» trong cửa sổ (tổng hợp, không nội suy)"], ["悬停可看具体数值、等级与样本数。", "Di chuột để xem giá trị, cấp độ và cỡ mẫu."], ["全部格子有观测。", "Mọi ô đều có quan sát."], ["每格是", "Mỗi ô là"], ["红格＝峰值小时", "Ô đỏ = giờ cao điểm"], ["浅红＝持续拥堵段", "Đỏ nhạt = đoạn ùn tắc kéo dài"], ["横轴 0–23 时，纵轴为道路/传感器；", "Trục hoành 0–23 giờ, trục tung là tuyến/cảm biến; "], ["跨日均值", "trung bình liên ngày"], ["聚合，非插值", "tổng hợp, không nội suy"], ["聚合非插值", "tổng hợp không nội suy"], ["不插值、不排名", "không nội suy, không xếp hạng"], ["不插值", "không nội suy"], ["不排名", "không xếp hạng"], ["因覆盖不足排除", "loại do độ phủ thấp"], ["与恶化排名分开", "tách khỏi xếp hạng suy giảm"], ["绝对最堵", "tắc nhất tuyệt đối"], ["无显著持续段", "không có đoạn kéo dài đáng kể"], ["持续拥堵段", "đoạn ùn tắc kéo dài"], ["稳定性：保留", "Độ ổn định: giữ"], ["配对槽", "khe ghép cặp"], ["表示恶化加剧", "nghĩa là suy giảm nặng thêm"], ["表示改善", "nghĩa là cải thiện"], ["缺测格子", "ô thiếu dữ liệu"], ["个，留空。", "ô, để trống."], ["全部格子有观测", "mọi ô đều có quan sát"], ["分级为项目工作阈值，非官方等级。", "Phân cấp là ngưỡng dự án, không phải cấp độ chính thức."], ["分级为项目工作阈值", "Phân cấp là ngưỡng dự án"], ["项目工作阈值", "ngưỡng dự án"], ["非官方等级", "không chính thức"], ["严重拥堵", "Ùn tắc nghiêm trọng"], ["中度拥堵", "Ùn tắc trung bình"], ["轻度拥堵", "Ùn tắc nhẹ"], ["基本畅通", "Khá thông thoáng"], ["畅通", "Thông thoáng"], ["最堵的时段—道路组合：", "Cặp khung giờ–tuyến tắc nhất: "], ["最堵", "tắc nhất"], ["逐路峰值小时见下方热力图；颜色越红越堵。", "Giờ cao điểm theo tuyến xem ở bản đồ nhiệt bên dưới; càng đỏ càng tắc."], ["缺数据：", "Thiếu dữ liệu: "], ["缺测", "thiếu"], ["传感器", "Cảm biến"], ["峰值", "Đỉnh"], ["持续", "Kéo dài"], ["均值", "Trung bình"], ["等级", "Cấp độ"], ["样本", "Mẫu"], ["指数", "Chỉ số"], ["范围", "phạm vi"], ["道路", "Tuyến"], ["时段", "Khung giờ"], ["条路，两者范围不同。", " tuyến; phạm vi hai bên khác nhau."], ["其余分析结论基于抽样", "Các kết luận khác dựa trên mẫu"], ["仅预览前", "Chỉ xem trước"], ["条；速度为数据源原始单位（METR-LA 为 mph）。", " bản ghi; tốc độ theo đơn vị gốc của nguồn (METR-LA dùng mph)."], ["（与恶化排名分开）", "(tách khỏi xếp hạng suy giảm)"], ["（聚合，非插值）", "(tổng hợp, không nội suy)"], ["（留空，不插值）", "(để trống, không nội suy)"], ["（工作阈值）", "(ngưỡng làm việc)"], ["(公开)", " (công khai)"], ["公开", "công khai"], ["LLM 在线 · ", "LLM trực tuyến · "], ["LLM 在线", "LLM trực tuyến"], ["阈值 工作阈值/非官方", "Ngưỡng: dự án tự định / không chính thức"], ["数据版本", "Phiên bản dữ liệu"], ["路由 ", "Định tuyến "], ["合成 ", "Tổng hợp "], ["样本 ", "Mẫu "], ["抽样分析", "lấy mẫu để phân tích"], ["口径：", "Phương pháp: "], ["指数 ", "Chỉ số "], ["全网", "Toàn mạng"], ["实测", "đo thực"], ["缺测（不插值）", "Thiếu (không nội suy)"], ["工作阈值 / 非官方等级", "ngưỡng làm việc / không chính thức"], ["「", "\""], ["」", "\""]]};
 var EXACT_VI=VI_DATA.exact||{},RULES_VI=VI_DATA.rules||[],
     GROUP_VI=VI_DATA.groups||{},VI_UI=VI_DATA.ui||{};
 var EXACT={
@@ -560,7 +644,7 @@ var EXACT={
 '用中文提问，智能体把问题路由到确定性分析工具，返回带证据溯源的结构化结论。':'Ask in Chinese — the agent routes your question to a deterministic tool and returns a structured answer with evidence provenance.',
 '所有数值来自 ① 层引擎；路由与回答由调度层按确定性规则生成，任一环节不可达自动降级。':'All figures come from the Layer-1 engine; routing and answers are produced by deterministic rules, with graceful degradation at every stage.',
 '试试这些':'Try these','发送':'Send',
-'输入问题，例如：哪条路这周恶化最严重？':'Ask a question, e.g. Which road deteriorated most this week?',
+'输入问题，例如：W1 比 W0 哪条路恶化最严重？':'Ask a question, e.g. Which road deteriorated most from W0 to W1?',
 '离线样张：点下方问题回放；任意提问请运行 start.bat 打开交互版':'Offline sample: click a question below to replay; for arbitrary questions run start.bat to open the interactive server',
 'Enter 发送 · Shift+Enter 换行 · 所有数字来自确定性引擎，可回指溯源':'Enter to send · Shift+Enter for newline · All figures come from the deterministic engine and are traceable',
 '数据画像':'Data profile','可调用工具':'Available tools','阈值声明':'Threshold disclaimer',
@@ -591,13 +675,13 @@ var EXACT={
 '哪条路在变差 · ΔC 排名':'Which roads are worsening · ΔC ranking',
 '峰值时段与持续拥堵段':'Peak hours and sustained blocks',
 '事故尖峰 / 突变（工作阈值）':'Incident spikes / change points (working thresholds)',
-'15/30/60min 基线对照':'15/30/60 min baseline comparison',
+'15 分钟短时预测（30/60 分钟样本不足）':'15-min short-term forecast (30/60 min: insufficient samples)',
 '条件化措施库 + 缺数据提示':'Conditional measure library + missing-data flags',
 '单路原始观测序列':'Raw series for one road','扩展项 · 需 SUMO 仿真引擎':'Extension · requires a SUMO-class engine',
 '道路 × 时段，一张图看哪里堵':'Road × hour, where it is congested',
 '真实经纬度路网 · 24 小时时间轴':'Real coordinates · 24-hour time slider',
 '系统介绍与数据画像':'System overview and data profile',
-'哪条路这周恶化最严重？':'Which road deteriorated most this week?',
+'W1 比 W0 哪条路恶化最严重？':'Which road deteriorated most from W0 to W1?',
 '哪条路绝对最堵？':'Which road is most congested in absolute terms?',
 '早高峰一般是几点最堵？':'When is the morning peak usually worst?',
 '有没有异常或事故尖峰？':'Any anomaly or incident spikes?',
@@ -642,7 +726,7 @@ var EXACT={
 '每节标明来源工具与参数，数字可回指 _trace':'Each section names its source tool and parameters; every figure is traceable',
 '观测概况':'Observations','周度变化（W1 vs W0）':'Weekly change (W1 vs W0)',
 '时段画像':'Time-slot profile','异常 / 突变识别':'Anomaly / spike detection',
-'短时预测基线（30 分钟）':'Short-term baseline (30 min)',
+'短时预测基线（15 分钟）':'Short-term baseline (15 min)',
 '逐小时拥堵（W1 窗口）':'Hourly congestion (W1)','地理位置':'Location',
 '观测记录':'Observations','恶化排名':'deterioration rank','覆盖':'coverage',
 '全天均值':'daily mean','峰值':'peaks','个突变':'anomalies','异常率':'anomaly rate',
@@ -696,8 +780,10 @@ var RULES=[
 ['数据版本','Data version'],['路由 ','Route '],['合成 ','Synthesis '],['样本 ','Sample '],
 ['抽样分析','sampled for analysis'],['口径：','Caliber: '],
 ['指数 ','Index '],['全网','Network-wide'],['实测','observed'],['缺测（不插值）','Missing (no interpolation)'],
-['工作阈值 / 非官方等级','working thresholds / not official grades'],
-['。','. '],['；','; '],['，',', '],['：',': '],['（',' ('],['）',') '],['「','"'],['」','"']
+['工作阈值 / 非官方等级','working thresholds / not official grades']
+/* 2026-12-13 R1：删除纯标点替换项（。；，：（）「」）。
+   这些规则会把中文正文的标点改成英文，产生「你好, 我在.」这种中英混排。
+   界面词条替换不应碰正文标点；正文已由 data-noi18n 保护，不再需要标点规则。 */
 ];
 var Q_EN={};Object.keys(EXACT).forEach(function(k){if(/[？?]$/.test(k)||k.indexOf('查询 ')===0||k.indexOf('给我')===0||k.indexOf('把真实')===0||k.indexOf('对恶化')===0)Q_EN[k]=EXACT[k];});
 Q_EN['有没有特定年份特定日期一天的变化情况']='Is there a daily profile for a specific date?';
@@ -735,10 +821,54 @@ EXACT['数据版本']='Data version';
 Q_EN['最近一周哪些道路的拥堵情况恶化最明显？主要发生在什么时段？有哪些可行的疏导措施？']=
   'Which roads deteriorated most this week? At what times? What mitigation measures are feasible?';
 EXACT['离线样张能回答的问题']='Questions this offline demo can answer';
+/* 2026-12-13 R1：按 0.2 DOM 清单补漏译 key（EN/VI）。 */
+EXACT['分析看板']='Dashboard';EXACT['真实街道底图']='Real street map';
+EXACT['数据说明 →']='Data notes →';EXACT['切回默认数据']='Restore default data';
+EXACT['看板统计']='Dashboard statistics';
+EXACT['全量 207 路 · 有效观测/均速/低速 Top10']='All 207 roads · valid observations / mean speed / slowest Top10';
+EXACT['Enter 发送 · Shift+Enter 换行 · 拖入 CSV 或点 + 添加文件 · 所有数字来自确定性引擎，可回指溯源']=
+  'Enter to send · Shift+Enter for newline · drop a CSV or click + to add a file · all figures come from the deterministic engine and are traceable';
+EXACT_VI['分析看板']='Bảng phân tích';EXACT_VI['真实街道底图']='Bản đồ đường phố';
+EXACT_VI['数据说明 →']='Ghi chú dữ liệu →';EXACT_VI['切回默认数据']='Khôi phục dữ liệu mặc định';
+EXACT_VI['看板统计']='Thống kê bảng điều khiển';
+EXACT_VI['全量 207 路 · 有效观测/均速/低速 Top10']='Tất cả 207 tuyến · quan sát hợp lệ / tốc độ tb / chậm nhất Top10';
+EXACT_VI['输入问题，或把 CSV 拖到此处']='Đặt câu hỏi hoặc thả tệp CSV vào đây';
+EXACT_VI['Enter 发送 · Shift+Enter 换行 · 拖入 CSV 或点 + 添加文件 · 所有数字来自确定性引擎，可回指溯源']=
+  'Enter để gửi · Shift+Enter xuống dòng · thả CSV hoặc nhấn + để thêm tệp · mọi con số từ bộ máy xác định và có thể truy vết';
+EXACT['输入问题，或把 CSV 拖到此处']='Ask a question, or drop a CSV here';
+/* EN/VI 补漏：aria-label/title/空态整句/scope 标签（整句 key 优先于片段替换，避免混排）。 */
+EXACT['添加文件']='Add file';EXACT['添加文件（CSV 等）']='Add file (CSV, etc.)';
+EXACT['对话侧栏']='Conversations';EXACT['去智能体问答提问']='Go ask in Agent Q&A';
+EXACT['还没有结果卡：请先在「智能体问答」里问一句（例如「W1 最堵的是哪条路」）。']=
+  'No result card yet: ask a question in Agent Q&A first (e.g. "Which road was most congested in W1?").';
+EXACT['城市']='City';EXACT['数据集']='Dataset';EXACT['可查范围']='Date range';EXACT['无实时']='No realtime';
+EXACT_VI['添加文件']='Thêm tệp';EXACT_VI['添加文件（CSV 等）']='Thêm tệp (CSV, v.v.)';
+EXACT_VI['对话侧栏']='Hội thoại';EXACT_VI['去智能体问答提问']='Đến hỏi đáp để đặt câu';
+EXACT_VI['城市']='Thành phố';EXACT_VI['数据集']='Dữ liệu';EXACT_VI['可查范围']='Phạm vi ngày';EXACT_VI['无实时']='Không thời gian thực';
+/* 证据溯源链接 label（对应知识库条目） */
+EXACT['小时均速与缺测']='Hourly mean speed & missing data';EXACT['最近道路']='Nearest road';
+EXACT['数据原始说明']='Data source notes';EXACT['周度恶化与绝对拥堵']='Weekly deterioration & absolute congestion';
+EXACT['措施模板与适用条件']='Measure templates & applicability';
+EXACT_VI['小时均速与缺测']='Tốc độ tb theo giờ & dữ liệu thiếu';EXACT_VI['最近道路']='Đường gần nhất';
+EXACT_VI['数据原始说明']='Ghi chú nguồn dữ liệu';EXACT_VI['周度恶化与绝对拥堵']='Suy giảm tuần & ùn tắc tuyệt đối';
+EXACT_VI['措施模板与适用条件']='Mẫu biện pháp & điều kiện áp dụng';
+/* 示例句改成带对象形式后的三语映射（chip 用 Q_EN/Q_VI，这里同步 EXACT 供其它路径）。
+   2026-12-13 热修：Q_VI 原先在下方 847 行才 var 声明，这里先写会因变量提升
+   得到 undefined 并抛 TypeError，整段脚本中断 → 发送按钮永久禁用、页面卡在
+   「加载中…」。声明必须前移到所有写入之前。 */
+var Q_VI={};
+Q_EN['METR-717462 有没有异常尖峰？']='Any anomaly spike for METR-717462?';
+Q_EN['预测 METR-717462 未来15分钟']='Forecast METR-717462 for the next 15 minutes';
+Q_VI['METR-717462 有没有异常尖峰？']='METR-717462 có đỉnh bất thường không?';
+Q_VI['预测 METR-717462 未来15分钟']='Dự báo METR-717462 15 phút tới';
+EXACT['METR-717462 有没有异常尖峰？']=Q_EN['METR-717462 有没有异常尖峰？'];
+EXACT['预测 METR-717462 未来15分钟']=Q_EN['预测 METR-717462 未来15分钟'];
+EXACT_VI['METR-717462 有没有异常尖峰？']=Q_VI['METR-717462 有没有异常尖峰？'];
+EXACT_VI['预测 METR-717462 未来15分钟']=Q_VI['预测 METR-717462 未来15分钟'];
 var GROUP_EN={'研判':'Assessment','时段':'Time of day','异常':'Anomalies','预测':'Forecast',
 '措施':'Measures','查询':'Query','可视化':'Visualisation','单日':'Daily',
 '边界':'Limits','复合':'Composite','档案':'Road dossier','元问题':'Meta'};
-var Q_VI={};Object.keys(EXACT_VI).forEach(function(k){
+Object.keys(EXACT_VI).forEach(function(k){
   if(/[？?]$/.test(k)||k.indexOf('查询 ')===0||k.indexOf('给我')===0||
      k.indexOf('把真实')===0||k.indexOf('对恶化')===0)Q_VI[k]=EXACT_VI[k];});
 Object.keys(VI_DATA.questions||{}).forEach(function(k){Q_VI[k]=VI_DATA.questions[k];});
@@ -772,34 +902,90 @@ function localize(root){
   var w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null,false),n;
   while(n=w.nextNode()){
     var p=n.parentNode;if(!p||/^(SCRIPT|STYLE|TEXTAREA)$/.test(p.nodeName))continue;
-    if(p.closest&&p.closest('[data-noi18n]'))continue;
+    if(p.closest&&p.closest('[data-noi18n],.atext,.qbubble'))continue;
     if(n.__zh==null){if(!/[\u4e00-\u9fa5]/.test(n.nodeValue))continue;n.__zh=n.nodeValue;}
     var out=xText(n.__zh);if(out!==n.nodeValue)n.nodeValue=out;
   }
   if(!root.querySelectorAll)return;
-  root.querySelectorAll('[title],[placeholder]').forEach(function(el){
+  root.querySelectorAll('[title],[placeholder],[aria-label]').forEach(function(el){
+    if(el.closest('[data-noi18n],.atext,.qbubble'))return;
     if(el.hasAttribute('title')){if(el.__zt==null)el.__zt=el.getAttribute('title');el.setAttribute('title',xText(el.__zt));}
     if(el.hasAttribute('placeholder')){if(el.__zp==null)el.__zp=el.getAttribute('placeholder');el.setAttribute('placeholder',xText(el.__zp));}
+    if(el.hasAttribute('aria-label')){if(el.__za==null)el.__za=el.getAttribute('aria-label');el.setAttribute('aria-label',xText(el.__za));}
   });
 }
 function delocalize(){
   var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null,false),n;
   while(n=w.nextNode())if(n.__zh!=null)n.nodeValue=n.__zh;
-  document.querySelectorAll('[title],[placeholder]').forEach(function(el){
+  document.querySelectorAll('[title],[placeholder],[aria-label]').forEach(function(el){
     if(el.__zt!=null)el.setAttribute('title',el.__zt);
     if(el.__zp!=null)el.setAttribute('placeholder',el.__zp);
+    if(el.__za!=null)el.setAttribute('aria-label',el.__za);
   });
 }
+/* 2026-12-13 R1/1.3：动态内容自动本地化。
+   折叠展开、新卡片、跳转后渲染的内容，不再手动逐个调 localize。
+   - 只监听 childList+subtree（不监听 characterData：localize 改 nodeValue 属 characterData，
+     监听它会自触发死循环）；
+   - localize 用 __zh 缓存幂等，重复处理同一节点不会二次替换；
+   - REPLAY（历史回放）期间暂停，回放结束无条件重连，避免回放后界面停在中文。 */
+var I18N_OBS=null;
+function startI18nObserver(){
+  if((typeof LANG!=='undefined'&&LANG==='zh')||I18N_OBS||typeof MutationObserver==='undefined')return;
+  I18N_OBS=new MutationObserver(function(muts){
+    if(typeof LANG==='undefined'||LANG==='zh'||typeof REPLAY!=='undefined'&&REPLAY)return;
+    for(var i=0;i<muts.length;i++){
+      var m=muts[i];
+      for(var j=0;j<m.addedNodes.length;j++){
+        var node=m.addedNodes[j];
+        if(node.nodeType===1)localize(node);
+      }
+    }
+  });
+  I18N_OBS.observe(document.body,{childList:true,subtree:true});
+}
+function stopI18nObserver(){if(I18N_OBS){I18N_OBS.disconnect();I18N_OBS=null;}}
 
-/* 轻量 Markdown：粗体 + 「- 」列表 */
+// Only build known tags from escaped text. Never process generated HTML as Markdown.
+function inlineAnswer(text){
+  const tokens=/\*\*([^*\n]+)\*\*|\[([^\[\]\n]+)\]\((\/(?!\/)[^)\s\\<>"'\u0000-\u001f]*)\)/g;
+  let html='',start=0;
+  for(const m of text.matchAll(tokens)){
+    html+=esc(text.slice(start,m.index));
+    if(m[1])html+='<b>'+esc(m[1])+'</b>';
+    else if(new URL(m[3],location.origin).origin===location.origin)
+      html+='<a class="site-link" href="'+esc(m[3])+'">'+esc(m[2])+'</a>';
+    else html+=esc(m[0]);
+    start=m.index+m[0].length;
+  }
+  return html+esc(text.slice(start));
+}
+
 function rich(s){
-  /* 站内相对路径链接：只允许 / 开头，杜绝 javascript:/外链注入。
-     确定性回答里的「打开看板 / 打开地图」靠这个变成可点击。 */
-  return esc(s).replace(/\[([^\]]+)\]\((\/[^)\s]*)\)/g,
-      function(_,txt,href){return '<a href="'+href+'" class="site-link">'+txt+'</a>';})
-    .replace(/\*\*(.+?)\*\*/g,'<b>$1</b>')
-    .split('\n').map(l=>/^\s*[-·]\s+/.test(l)?'<span class="li">'+l.replace(/^\s*[-·]\s+/,'')+'</span>':l)
-    .join('\n');
+  const lines=String(s??'').split(/\r?\n/),out=[];
+  function cells(line){
+    const row=(line||'').trim();
+    return row.startsWith('|')&&row.endsWith('|')?row.slice(1,-1).split('|').map(c=>c.trim()):[];
+  }
+  function tableRow(values,tag){
+    const open=tag==='th'?'<th scope="col">':'<td>';
+    return '<tr>'+values.map(v=>open+inlineAnswer(v)+'</'+tag+'>').join('')+'</tr>';
+  }
+  for(let i=0;i<lines.length;i++){
+    const head=cells(lines[i]),rule=cells(lines[i+1]);
+    if(head.length>=2&&head.length===rule.length&&rule.every(x=>/^:?-{3,}:?$/.test(x))
+        &&cells(lines[i+2]).length===head.length){
+      const rows=[];
+      i++;
+      while(cells(lines[i+1]).length===head.length)rows.push(tableRow(cells(lines[++i]),'td'));
+      out.push('<div class="answer-table"><table><thead>'+tableRow(head,'th')+'</thead><tbody>'+
+        rows.join('')+'</tbody></table></div>');
+    }else{
+      const bullet=/^\s*[-·•]\s+/.exec(lines[i]);
+      out.push(bullet?'<span class="li">'+inlineAnswer(lines[i].slice(bullet[0].length))+'</span>':inlineAnswer(lines[i]));
+    }
+  }
+  return out.join('\n');
 }
 
 /* ---------- 侧栏 ---------- */
@@ -860,6 +1046,11 @@ function dossierLine(s){
 function renderResult(tool,r){
   if(!r)return '';
   let h='';
+  if(tool==='general'&&r.kind==='intent_clarify'&&r.suggestions?.length){
+    return '<div class="chips">'+r.suggestions.map(function(q){
+      return '<button class="chip demo-chip" data-q="'+esc(q)+'">'+esc(chipText(q))+'</button>';
+    }).join('')+'</div>';
+  }
   if(tool==='general'&&r.kind==='runtime_status'){
     var d=r.dataset||{};
     /* 状态卡三语：后端实算给出三语字段，前端只按 LANG 选，不翻译数字与结论 */
@@ -1404,7 +1595,7 @@ function showFocusMap(ids,label,hour){
        按钮看起来就是"点不动"——已改为确定性接口 + 可见状态 + 如实报错。 */
     {
       var st=document.getElementById('mqStatus');
-      if(st)st.textContent='正在取真实路网底图并标注…';
+      if(st)st.textContent=L('正在取真实路网底图并标注…');
       fetch(apiURL('/api/map_base'),{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({hour:(hour==null?17:hour)})}).then(function(r){
           if(!r.ok)throw new Error('HTTP '+r.status+'（后端是改动前启动的旧进程？请重启）');
@@ -1436,16 +1627,27 @@ function showFocusMap(ids,label,hour){
 /* 首页问答 → 芝加哥地图：把本次回答真正生效的筛选条件全部带过去
    （年份 / 时段 / 街道 / 成因），由地图页自动还原，避免"数字对了、地图没调好"。
    只传回答 context_echo 里真实存在的条件与真实成因枚举，不编造任何值。 */
-function observationMapURL(day,rid){
+function observationMapURL(day,rid,road,hour){
   const params=new URLSearchParams({observation:day});
   if(rid)params.set('result_id',rid);
+  if(road)params.set('road',road);
+  if(hour!=null)params.set('hour',hour);
   return '/la-real-map?'+params.toString();
 }
 function mapLinkHTML(d){
+  if(d?.tool==='observed_speed'){
+    const r=d.result;
+    const day=encodeURIComponent(r.date);
+    const sensor=r.sensor_id?'&sensor='+encodeURIComponent(r.sensor_id):'';
+    const map='/la-real-map?observation='+day+sensor+(r.road?'&road='+encodeURIComponent(r.road):'');
+    const dashboard='/dashboard?date_from='+day+'&date_to='+day+sensor;
+    return '<a class="observation-link" href="'+esc(map)+'">'+threadLabel('查看单日地图','Day map','Bản đồ ngày')+'</a>'+
+      ' · <a class="observation-link" href="'+esc(dashboard)+'">'+threadLabel('当天全网看板','Daily network dashboard','Bảng toàn mạng theo ngày')+'</a>';
+  }
   if(d && d.tool==='daily_slowest_sensor'){
     const r=d.result;
     if(!r || !(r.matches||[]).some(p=>p.lat!=null))return '';
-    const url=esc(observationMapURL(r.date,d.result_id));
+    const url=esc(observationMapURL(r.date,d.result_id,r.road,r.requested_hour));
     const label={zh:'查看当天的传感器位置',en:'View sensor location for this date',vi:'Xem vị trí cảm biến ngày này'}[LANG];
     return '<a class="observation-link" href="'+url+'">'+esc(label)+'</a>'+
       (r.show_map?'<iframe class="observation-map" title="'+esc(label)+'" src="'+url+'"></iframe>':'');
@@ -1517,6 +1719,7 @@ document.addEventListener('click',function(e){
    以下两个全局变量原先夹在模板函数之间，必须保留：EXPORTS 是导出/结果卡索引，
    TCN 是工具名中文标签。 */
 var EXPORTS=[];
+var EXPORT_Q=[]; /* 2026-12-10：导出问句按结果卡自己存 */
 var TCN={compare_periods:'周度恶化对比',analyze_time_slots:'时段画像',
   detect_anomalies:'异常识别',predict_traffic:'短时预测',retrieve_measures:'疏导建议',
   query_traffic:'观测查询',simulate_options:'方案仿真',visualize_heatmap:'拥堵热力图',
@@ -1545,10 +1748,68 @@ function csvOf(d,q){
   return rows.map(function(r){return r.map(function(c){
     return '"'+String(c).replace(/"/g,'""')+'"';}).join(',');}).join('\r\n');
 }
+function evidenceText(d){
+  const r=d.result||{},e=r.evidence;
+  if(d.tool==='observed_speed'){
+    const sum=r.hourly.reduce((total,row)=>total+row.total,0);
+    return [r.date+' · '+r.scope_label+' · METR-LA.h5',
+      threadLabel('按原始钟面小时分组，只计有限正速度。空白处表示缺测。','Source clock hours, positive finite readings only. Gaps indicate missing data.','Theo giờ gốc, chỉ tính tốc độ dương hữu hạn. Khoảng trống là dữ liệu thiếu.'),
+      sum.toFixed(4)+' ÷ '+r.n_valid+' ≈ '+r.mean_mph.toFixed(2)+' mph'];
+  }
+  if(d.tool==='compare_periods' && r.ranking_top?.length){
+    const first=r.ranking_top[0];
+    return [threadLabel('按星期和时槽配对，计算共同有效槽的拥堵指数差值，再取平均。',
+      'Pair matching weekdays and time slots, then average the index differences.',
+      'Ghép theo thứ và khung giờ rồi lấy trung bình mức thay đổi chỉ số.'),
+      first.road_id+' · ΔC = '+first.delta_c+' · '+
+      threadLabel('有效配对','Valid pairs','Cặp hợp lệ')+' '+first.n_valid_pairs+' / '+(d.trace?.possible_pairs??'—')];
+  }
+  if(!e?.readings?.length)return [];
+  const sum=e.readings.reduce((a,b)=>a+b,0);
+  return [
+    threadLabel('比较范围','Comparison','Phạm vi')+' · '+[r.date,r.road,e.source_file].filter(Boolean).join(' / '),
+    threadLabel('传感器数 / 有效传感器小时组数','Sensors / valid sensor-hours','Cảm biến / nhóm giờ hợp lệ')+
+      ' · '+r.sensors+' / '+e.eligible_groups,
+    threadLabel('只对有限且大于零的速度求小时均值，取所有有效组的最低值。',
+      'Use finite positive readings for each hourly mean, then take the lowest mean.',
+      'Tính trung bình theo giờ từ tốc độ hữu hạn dương, rồi lấy giá trị thấp nhất.'),
+    e.sensor_id+' · '+String(e.hour).padStart(2,'0')+':00 · '+sum.toFixed(6)+' ÷ '+e.readings.length+' ≈ '+r.mean_mph.toFixed(2)+' mph',
+    threadLabel('本组有效读数','Valid readings','Các mẫu hợp lệ')+' · '+e.readings.map(n=>String(n)).join(', ')
+  ];
+}
+const methodNotes={
+  observed_speed:[['pooled','日均速度与最慢点'],['speed','小时均速与缺测'],['roads','最近道路'],['dataset','数据原始说明']],
+  daily_slowest_sensor:[['speed','小时均速与缺测'],['roads','最近道路'],['dataset','数据原始说明']],
+  compare_periods:[['weeks','周度恶化与绝对拥堵']],retrieve_measures:[['measures','措施模板与适用条件']]
+};
+function notesFor(d){
+  const notes=(methodNotes[d.tool]||[]).filter(([id])=>id!=='roads'||d.result?.road);
+  if(d.tool==='retrieve_measures' && d.result?.matches?.some(m=>m.id==='M01'))
+    notes.push(['signals','SUMO 感应信号手册']);
+  return notes;
+}
+function evidencePanel(d){
+  const lines=evidenceText(d), notes=notesFor(d);
+  if(!notes.length)return '';
+  const links=notes.map(([id,label])=>'<a href="/knowledge?lang='+LANG+'#'+id+'">'+esc(L(label))+'</a>').join(' ');
+  return '<details class="proof"><summary>'+threadLabel('计算依据与资料','Method and sources','Cách tính và nguồn')+
+    '</summary>'+lines.map(x=>'<p>'+esc(x)+'</p>').join('')+'<div class="sources">'+links+'</div></details>';
+}
 function exportOne(eid,kind){
   var d=EXPORTS[eid];if(!d)return;
   var tag=String(d.tool||'result').replace(/[^a-z0-9_-]/gi,'_');
-  var q=(HISTORY.length?HISTORY[HISTORY.length-1].q:PENDING_Q)||'';
+  var q=HISTORY.find(it=>it.d===d)?.q||PENDING_Q||'';
+  if(kind==='diagnose'){autoDiagnose();return;}
+  if(kind==='report'){
+    const turnIndex=HISTORY.findIndex(it=>it.d===d);
+    let start=turnIndex;
+    while(d.result?.road && start>0 && HISTORY[start-1].d.result?.road_search)start--;
+    const request=turnIndex<0?q:HISTORY.slice(start,turnIndex+1).map(it=>it.q).join(' → ');
+    const report=['# 交通研判报告',request,d.answer,...evidenceText(d),
+      ...notesFor(d).map(([id,label])=>label+' · '+new URL('/knowledge?lang='+LANG+'#'+id,location.origin)),
+      '数据版本 '+(d.data_version||'—')+' · '+(d.result_id||'')];
+    dl(tag+'-report.md',report.join('\n\n'),'text/markdown');return;
+  }
   if(kind==='csv'){dl(tag+'.csv',csvOf(d,q),'text/csv');return;}
   // GPT 第五轮：导出必须带原响应的 result_id 与 query_id，
   // 才能与后台响应、地图按同一结果编号直接核对（此前两份文件编号对不上）。
@@ -1565,6 +1826,37 @@ function exportAll(){
   dl('congestion_agent_session.json',JSON.stringify({
     generated_at:new Date().toISOString(),n_turns:turns.length,turns:turns},null,2),
     'application/json');
+}
+/* 每次提问后自动导出诊断包（无需按钮）：整场对话 + 意图/结果/trace + 附件 + JS 错误，
+   供离线分析问题。文件名含轮次与时间戳，便于对照。 */
+var DIAG_JS_ERRORS=[];
+window.addEventListener('error',function(e){DIAG_JS_ERRORS.push({msg:String(e.message),src:e.filename,line:e.lineno,at:new Date().toISOString()});});
+function autoDiagnose(){
+  try{
+    var turns=HISTORY.map(function(x,i){var d=x.d||{};
+      return {n:i+1,q:x.q,display_q:x.dq,answer:d.answer,tool:d.tool||null,via:d.via||null,
+        synth_via:d.synth_via||null,data_version:d.data_version||null,result_id:d.result_id||null,
+        needs_user:!!(d.result&&d.result.needs_user),clarify:!!(d.result&&d.result.kind==='intent_clarify'),
+        result:d.result||null,trace:d.trace||null};});
+    var _lhist=HISTORY.map(function(x,i){
+      const tr=x.d?.trace||{};
+      return {turn:i+1,lang:tr.ui_lang||x.lang||null,lang_mode:tr.lang_mode||null,
+        answer_lang:tr.lang||null,detected_lang:tr.detected_lang||null,
+        lang_source:tr.lang_source||null,lang_match:tr.lang_match??null,q:String(x.q||'').slice(0,40)};
+    });
+    var payload={kind:'congestion_agent_diagnostics',generated_at:new Date().toISOString(),
+      session_id:SESSION_ID,lang:LANG,lang_mode:LANG_MODE,lang_history:_lhist,
+      n_turns:turns.length,turns:turns,attached_files:(attachedFiles||[]),
+      dataset:(selectedDataset?{id:selectedDataset.id,label:selectedDataset.label}:null),
+      js_errors:DIAG_JS_ERRORS,page:{url:location.href,
+        // 2026-12-14：原先写死 '7ff353f-i18n'，与真实部署版本脱钩，导致每次复核都
+        // 拿不到版本锚点（第四批已上线与否无法从包里判定）。改读 /api/info 的
+        // status.code_build；取不到时标 unknown，不假装知道。
+        code_version:((window.CURINFO&&CURINFO.status&&CURINFO.status.code_build)||'unknown'),
+        code_version_source:'/api/info.status.code_build'}};
+    var stamp=new Date().toISOString().replace(/[:.]/g,'-');
+    dl('diagnose-'+turns.length+'turns-'+stamp+'.json',JSON.stringify(payload,null,2),'application/json');
+  }catch(e){}
 }
 function procPanel(d){
   var rows=[],tr=d.trace||{};
@@ -1603,33 +1895,16 @@ function evdTags(d){
   return s;
 }
 
-/* 生成式回答等待期的趣味进度语：只轮播"正在做什么"这类流程话术，
-   不编造任何真实数字或中间结论；真实步骤在回答后的「查看分析过程」里逐项可回指。
-   语言随 LANG 切换，因此不进 EXACT 词典、不影响 233 键对齐。 */
-var THINK_SAYS={
-  zh:['正在翻数据的小本本，稍等一下～','数字们正在排队做体检…','正在把 3 万多条记录捋成一句话…',
-      '正在给道路量体温，马上就好…','正在从时空里捞出答案…','正在认真算，绝不含糊…'],
-  en:['Flipping through the data notebook…','Giving the numbers a quick check-up…',
-      'Untangling 31,000 records into one answer…','Taking the roads’ temperature…',
-      'Fishing the answer out of space and time…','Crunching carefully — no shortcuts…'],
-  vi:['Đang lật sổ dữ liệu một chút…','Các con số đang được kiểm tra sức khỏe…',
-      'Đang gom 31.000 bản ghi thành một câu trả lời…','Đang đo “nhiệt độ” của các con đường…',
-      'Đang vớt câu trả lời từ không gian và thời gian…','Đang tính cẩn thận, không gian lận…']
-};
 function thinkingHTML(){
-  var arr=THINK_SAYS[LANG]||THINK_SAYS.zh;
+  var waiting = {
+    zh:'正在等待分析结果…',
+    en:'Waiting for analysis…',
+    vi:'Đang chờ kết quả phân tích…'
+  };
   return '<div class="thinking" role="status" aria-live="polite">'+
-    '<div class="th-line"><span class="th-dot"></span><span class="th-say">'+esc(arr[0])+'</span></div>'+
+    '<div class="th-line"><span class="th-dot"></span><span class="th-say">'+esc(waiting[LANG])+'</span></div>'+
     '<div class="th-bar"><i></i></div></div>';
 }
-function startThinking(el){
-  var arr=THINK_SAYS[LANG]||THINK_SAYS.zh, i=0;
-  var say=el.querySelector('.th-say');
-  if(!say||arr.length<2)return el;
-  el._thTimer=setInterval(function(){i=(i+1)%arr.length;say.textContent=arr[i];},2600);
-  return el;
-}
-function stopThinking(el){if(el&&el._thTimer){clearInterval(el._thTimer);el._thTimer=null;}}
 
 function addMsg(role,html){
   const m=document.createElement('div');m.className='msg '+role;
@@ -1638,6 +1913,7 @@ function addMsg(role,html){
     (role==='q'?'<div class="avatar">我</div>':'');
   chatIn.appendChild(m);chat.scrollTop=chat.scrollHeight;return m.querySelector('.mbody');
 }
+var lastSave=Promise.resolve();
 var HISTORY=[],PENDING_Q='',PENDING_DQ='',REPLAY=false,CURINFO=null;
 /* 动作计划上下文：只把页面真实渲染过的结果 ID 交给后端，后端仍会二次核验。 */
 function currentResultContext(){
@@ -1650,11 +1926,15 @@ function currentResultContext(){
 function applyActionPlan(actions){
   (actions||[]).forEach(function(a){
     if(!a||!a.type)return;
-    if(a.type==='open_forecast'){location.href=ForecastReplay.url(a.target,a.params);return;}
     if(a.type==='switch_view'){setView(a.target||'agent');return;}
     if(a.type==='export_result'){
       for(var i=EXPORTS.length-1;i>=0;i--){
-        if(EXPORTS[i]&&EXPORTS[i].result_id===a.result_id){exportOne(i,a.format||'json');return;}
+        const source=EXPORTS[i];
+        // Acknowledgements reuse the original card ID, but contain no data.
+        if(source && source.result_id===a.result_id && !['action-plan','result-analysis'].includes(source.via)
+           && source.result?.kind!=='action_plan'){
+          exportOne(i,a.format||'json');return;
+        }
       }
       return;
     }
@@ -1665,7 +1945,7 @@ function applyActionPlan(actions){
       var _ctx=currentResultContext()||{};
       var _srcTool=a.tool||_ctx.tool||'';
       if(_srcTool==='daily_slowest_sensor' && a.date){
-        location.href=observationMapURL(a.date,a.result_id);
+        location.href=observationMapURL(a.date,a.result_id,a.road);
       } else if(_srcTool==='dashboard_stats'&&a.sensor_id){
         location.href='/la-map?sensor='+encodeURIComponent(a.sensor_id)+
           (a.date?('&date='+encodeURIComponent(a.date)):'')+
@@ -1687,22 +1967,53 @@ function addQ(q,display){
   PENDING_Q=q||'';PENDING_DQ=display||q||'';
   addMsg('q','<div class="qbubble" data-noi18n>'+esc(PENDING_DQ)+'</div>');
 }
+function drawHourlySpeed(container,result){
+  const frame=document.createElement('div');
+  frame.style.cssText='height:230px;position:relative;margin:16px 0';
+  const canvas=document.createElement('canvas');
+  canvas.setAttribute('role','img');
+  canvas.setAttribute('aria-label',result.date+' · '+result.scope_label+' · mph');
+  frame.append(canvas);
+  container.querySelector('.atext').after(frame);
+  const rows=result.hourly;
+  new Chart(canvas,{
+    type:'line',
+    data:{
+      labels:rows.map(row=>String(row.hour).padStart(2,'0')+':00'),
+      datasets:[{data:rows.map(row=>row.mean),label:'mph',spanGaps:false,
+        borderColor:'#92243a',backgroundColor:'#92243a12',fill:true,borderWidth:2,
+        pointBackgroundColor:'#92243a',pointRadius:2,pointHoverRadius:5}]
+    },
+    options:{
+      responsive:true,maintainAspectRatio:false,animation:false,
+      interaction:{mode:'index',intersect:false},
+      plugins:{
+        legend:{display:false},
+        tooltip:{callbacks:{label:ctx=>ctx.parsed.y.toFixed(2)+' mph · n = '+rows[ctx.dataIndex].n_valid}}
+      },
+      scales:{
+        x:{grid:{display:false},ticks:{maxTicksLimit:8,maxRotation:0}},
+        y:{beginAtZero:true,title:{display:true,text:'mph'}}
+      }
+    }
+  });
+}
+
 function addA(d){
   document.body.classList.add('has-history');
-  const b=addMsg('a','<div class="acard">'+thinkingHTML()+'</div>');
-  stopThinking(b.querySelector('.thinking'));
+  const b=addMsg('a','<div class="acard"></div>');
   const ac=b.querySelector('.acard');
-  /* 2026-11-24：三语正文一律直接渲染后端本轮输出。
-     原 enAnswer/viAnswer 是模板函数，会绕过模型、按工具名拼接固定业务答复，
-     已停用；后端按 lang 生成本轮正文，中文原文不再被模板覆盖或替换。 */
-  var body='<div class="atext">'+rich(d.answer)+'</div>';
-  // loc 只用于界面词条本地化（按钮/标题），不参与正文渲染：
-  // 正文一律直接渲染后端本轮输出，不套模板、不替换。
+  // Historical replies are immutable. Render the same text that exports and diagnostics record.
+  const uiLang=d.trace?.ui_lang||LANG;
+  var body='<div class="atext" data-noi18n>'+rich(d.answer)+'</div>';
   var loc=LANG!=='zh';
   const eid=EXPORTS.push(d)-1;
+  EXPORT_Q[eid]=PENDING_Q||((d.result||{}).question)||PENDING_DQ||'';
   var expBtns='<span class="exp-wrap" data-noi18n>'+
     '<button class="exp" data-eid="'+eid+'" data-kind="json">'+L('导出 JSON')+'</button>'+
-    '<button class="exp" data-eid="'+eid+'" data-kind="csv">'+L('导出 CSV')+'</button></span>';
+    '<button class="exp" data-eid="'+eid+'" data-kind="csv">'+L('导出 CSV')+'</button>'+
+    '<button class="exp" data-eid="'+eid+'" data-kind="diagnose">'+threadLabel('导出诊断','Export diagnostics','Xuất chẩn đoán')+'</button>'+
+    (d.result_id?'<button class="exp" data-eid="'+eid+'" data-kind="report">'+threadLabel('下载研判报告','Download report','Tải báo cáo')+'</button>':'')+'</span>';
   /* 示例随数据切换：问过芝加哥后，就地给出该数据集可问的问题（GPT 审阅建议
      "不知道当前能问什么"是普通用户最大短板）。这些 chip 点击即走 ask，
      与首页示例同一机制，不新增后端。 */
@@ -1726,44 +2037,60 @@ function addA(d){
     data.textContent=JSON.stringify(d.result,null,2);
     details.append(summary,data);
     ac.append(answer,details);
-    if(!REPLAY)HISTORY.push({q:PENDING_Q,dq:PENDING_DQ,d:d});
+    if(!REPLAY)HISTORY.push({q:PENDING_Q,dq:PENDING_DQ,d:d,lang:uiLang});
     return b;
   }
   ac.innerHTML=body+'<div class="evd map-action">'+mapLinkHTML(d)+'</div>'+
     '<details class="answer-meta"><summary>证据溯源</summary><div class="evd">'+
-    evdTags(d)+expBtns+'</div></details>'+procPanel(d)+renderResult(d.tool,d.result)+follow;
-  if(d.tool==='forecast_replay' && d.result?.available){
-    ForecastReplay.render(ac.querySelector('.map-action'),d.result,'chat');
-    ForecastReplay.navigation(d.result.params);
-  }else if(d.tool!=='general')ForecastReplay.navigation(null);
-  if(!REPLAY)HISTORY.push({q:PENDING_Q,dq:PENDING_DQ,d:d});
+    evdTags(d)+expBtns+'</div></details>'+evidencePanel(d)+procPanel(d)+renderResult(d.tool,d.result)+follow;
+  if(d.tool==='observed_speed' && window.Chart)drawHourlySpeed(ac,d.result);
+  if(!REPLAY){
+    const turn={q:PENDING_Q,dq:PENDING_DQ,d,lang:uiLang};
+    HISTORY.push(turn);
+    lastSave=persistTurn(SESSION_ID,HISTORY[0].q,turn);
+  }
   var de=document.getElementById('dataEmpty');if(de)de.hidden=true;
   initMaps();
   if(loc)localize(b);
   chat.scrollTop=chat.scrollHeight;
-  return b;  // 供"结果先出"定位卡片、后补解释用
+  return b;
 }
 function addErr(e){addMsg('a','<div class="acard"><div class="atext">请求失败：'+esc(e)+'</div></div>');}
 
 function applyStatic(){
+  document.getElementById('newThread').textContent=threadLabel('＋ 新对话','＋ New chat','＋ Hội thoại mới');
+  document.getElementById('asideToggle').textContent=threadLabel('对话侧栏','Conversations','Hội thoại');
+  document.getElementById('threadHeading').textContent=threadLabel('历史对话','Chat history','Lịch sử');
+  document.querySelector('.library-link').textContent=threadLabel('研判知识库 ↗','Knowledge library ↗','Thư viện ↗');
   document.documentElement.lang=LANG==='en'?'en':(LANG==='vi'?'vi':'zh-CN');
   document.title=LANG==='en'?'Traffic Congestion Analysis Agent':
     (LANG==='vi'?(VI_UI.title||'Trợ lý phân tích ùn tắc giao thông'):'交通拥堵研判智能体');
   document.querySelectorAll('#langsw button').forEach(function(b){
-    b.classList.toggle('on',b.dataset.lang===LANG);});
+    const auto=b.dataset.lang==='auto';
+    const active=auto?LANG_MODE==='auto':LANG_MODE==='manual'&&b.dataset.lang===LANG;
+    b.classList.toggle('on',active);
+    b.setAttribute('aria-pressed',String(active));
+    b.title=auto?threadLabel('回答跟随提问语言','Match the question language','Trả lời theo ngôn ngữ câu hỏi'):
+      threadLabel('界面和后续回答语言','Interface and future replies','Giao diện và câu trả lời tiếp theo');
+  });
+  applyLangToLinks();
 }
 /* 三视图切换：只改显示，不移动结果卡、不改数字、不影响导出与语言回放。
    「交互地图」只跳一个入口 /maps（传感器 / 跨日时段 / 事故许可 三个标签页）。 */
+function syncViewControls(){
+  const isData=document.body.classList.contains('view-data');
+  const toggle=document.getElementById('dataViewToggle');
+  toggle.textContent=L(isData?'智能体问答':'数据视图');
+  toggle.setAttribute('aria-pressed',String(isData));
+  document.getElementById('dataEmpty').hidden=!isData || HISTORY.length>0;
+}
 function setView(v,persist=true){
   if(v==='map'){location.href='/maps';return;}
   var isData=(v==='data');
   document.body.classList.toggle('view-data',isData);
   document.querySelectorAll('#viewnav .vn').forEach(function(b){
     b.classList.toggle('on',b.dataset.view===(isData?'agent':v));});
-  var dt=document.getElementById('dataViewToggle');
-  if(dt){dt.textContent=isData?'智能体问答':'数据视图';dt.setAttribute('aria-pressed',isData?'true':'false');}
-  var e=document.getElementById('dataEmpty');
-  if(e)e.hidden=!(isData&&!HISTORY.length);
+  syncViewControls();
   try{if(persist)localStorage.setItem('congView',isData?'data':'agent')}catch(err){}
   chat.scrollTop=chat.scrollHeight;
 }
@@ -1787,7 +2114,7 @@ function setView(v,persist=true){
   /* 可分享深链接：?view=data 直接进数据视图，?view=map 直接进唯一地图入口 /maps。 */
   try{var vm=location.search.match(/[?&]view=(agent|data|map)\b/);if(vm)v=vm[1];}catch(err){}
   if(v==='map'){location.href='/maps';return;}
-  if(v==='data')setView('data');
+  setView(v,false);
 })();
 /* 页面加载即跑的视图自测，写入隐藏 <pre>，供 Chrome dump-dom 外部读取。
    与 B 档原型的 window.__bSelfTest / #selftestOut 同一模式；只改显示态，跑完恢复。 */
@@ -1808,12 +2135,15 @@ function setView(v,persist=true){
     ok(!!e,'data-empty hint node');
     setView('data',false);
     ok(document.body.classList.contains('view-data'),'data view toggles body class');
-    ok(document.querySelector('.site-head nav a[aria-current]')&&
-       document.getElementById('dataViewToggle').textContent==='智能体问答',
+    var toggle=document.getElementById('dataViewToggle');
+    ok(document.querySelector('.site-head nav a[href="/"][aria-current="page"]') &&
+       toggle.textContent===L('智能体问答') && toggle.getAttribute('aria-pressed')==='true',
        'agent stays active + toggle offers return');
     ok(!!e&&!e.hidden,'empty hint visible when no history');
     setView('agent',false);
-    ok(!document.body.classList.contains('view-data'),'agent view toggles back');
+    ok(!document.body.classList.contains('view-data') &&
+       toggle.textContent===L('数据视图') && toggle.getAttribute('aria-pressed')==='false',
+       'agent view toggles back');
     ok(!!e&&e.hidden,'empty hint hidden again');
     setView(initData?'data':'agent',false);
     ok(document.body.classList.contains('view-data')===initData,
@@ -1826,10 +2156,38 @@ function setView(v,persist=true){
                   pass+'/'+items.length+'\n'+items.join('\n');
   document.body.appendChild(pre);
 })();
+function redrawConversation(){
+  if(window.Chart)chatIn.querySelectorAll('canvas').forEach(c=>Chart.getChart(c)?.destroy());
+  syncViewControls();
+  document.querySelectorAll('.gmap').forEach(map=>clearInterval(map.__timer));
+  chatIn.replaceChildren();EXPORTS=[];
+  document.body.classList.toggle('has-history',Boolean(HISTORY.length));
+  if(!HISTORY.length && CURINFO)renderHero(CURINFO);
+  stopI18nObserver();          // 回放期间暂停，避免边插边改
+  REPLAY=true;
+  try{
+    for(const turn of HISTORY){addQ(turn.q,turn.dq);addA(turn.d);}
+  }finally{REPLAY=false;startI18nObserver();}  // 无条件重连（评审 2.2）
+  chat.scrollTop=chat.scrollHeight;
+}
+// 2026-12-13 修复：mapRoute / routeMap 供 setLang 使用；此前合并丢失导致切换语言报未定义。
 const mapRoute=/^\/(maps|la-map|la-real-map)(\.html)?$/.test(location.pathname);
 let routeMap=null;
+let languageRevision=0;
 function setLang(next,force){
-  if(next===LANG&&!force)return;
+  if(!force){
+    languageRevision++;
+    LANG_MODE=next==='auto'?'auto':'manual';
+    if(next==='auto')next=LANG;
+    try{localStorage.setItem('congAnswerMode',LANG_MODE)}catch(e){}
+    // A stale query parameter must not revert a manual selection on refresh.
+    const url=new URL(location.href);
+    if(url.searchParams.has('lang')){
+      url.searchParams.set('lang',next);
+      history.replaceState(history.state,'',url);
+    }
+  }
+  if(next===LANG&&!force){applyStatic();return;}
   document.querySelectorAll('.gmap').forEach(function(x){
     if(x.__timer){clearInterval(x.__timer);x.__timer=null;}});
   const mapSlider=mapRoute && chatIn.querySelector('.gm-slider');
@@ -1837,23 +2195,20 @@ function setLang(next,force){
   delocalize();
   LANG=next;try{localStorage.setItem('congLang',LANG)}catch(e){}
   applyStatic();
-  var hist=HISTORY.slice();
-  REPLAY=true;HISTORY=[];chatIn.innerHTML='';
-  if(CURINFO){renderAside(CURINFO);renderHero(CURINFO);}
-  var QM=LANG==='en'?Q_EN:(LANG==='vi'?Q_VI:null);
-  hist.forEach(function(it){
-    var dq=QM?(QM[it.q]||xText(it.q)):(it.q||'');
-    addQ(it.q,dq);addA(it.d);
-  });
-  REPLAY=false;
+  if(CURINFO){renderAside(CURINFO);renderScopeBar(CURINFO);}
+  // A redraw would destroy the in-flight question and alter PENDING_Q.
+  if(!send.disabled)redrawConversation();
   if(LANG!=='zh')localize(document.body);
+  startI18nObserver();         // 非中文态开启动态内容本地化；中文态内部自动跳过
+  applyLangToLinks();
   chat.style.scrollBehavior='auto';
   var qs=chatIn.querySelectorAll('.msg.q'),last=qs[qs.length-1];
   if(last)chat.scrollTop=last.getBoundingClientRect().top-
     chat.getBoundingClientRect().top+chat.scrollTop-10;
 }
 document.querySelectorAll('#langsw button').forEach(function(b){
-  b.onclick=function(){setLang(b.dataset.lang);};
+  // 语言切换不应被「发送按钮禁用」或线程切换挡住；仅避免切换中重复点击。
+  b.onclick=function(){if(!switchingThread)setLang(b.dataset.lang);};
 });
 
 function renderHero(info){
@@ -1876,7 +2231,7 @@ function renderHero(info){
   var offNote = '';
   addMsg('a','<div class="hero">'+offNote+'<h1>今天想研判什么？</h1>'+
     '<p>用中文提问，智能体把问题路由到确定性分析工具，返回带证据溯源的结构化结论。</p>'+
-    '<div class="tagline">'+L('所有数值来自 ① 层引擎；路由与回答由调度层按确定性规则生成，任一环节不可达自动降级。')+'</div></div>');
+    '</div>');
   var quick=(info.examples||[]).slice(0,3).map(function(x){
     return '<button class="chip" data-q="'+esc(x.q)+'">'+esc(chipText(x.q))+'</button>';}).join('');
   const h=document.createElement('div');h.className='example-shell';
@@ -1886,119 +2241,118 @@ function renderHero(info){
   chatIn.querySelectorAll('.chip').forEach(b=>b.onclick=()=>ask(b.dataset.q));
 }
 
-var ASK_SEQ=0;  // 请求序号：快速切换时丢弃晚到的旧解释，绝不覆盖新回答
 async function ask(q){
-  if(!q||!q.trim())return;
-  var MY_SEQ=++ASK_SEQ;
-  /* 数据视图会把提问气泡与"正在分析"文字隐藏（只看结果卡）。
-     若用户在这种状态下提问，先切回问答视图，否则会出现"白框、看不到自己问了什么、
-     以为卡死"的体验 —— 提问就应当看到对话。 */
+  q=q.trim();
+  if(!q||send.disabled||switchingThread||!CURINFO)return;
   if(document.body.classList.contains('view-data'))setView('agent');
   var QM=LANG==='en'?Q_EN:(LANG==='vi'?Q_VI:null);
-  addQ(q.trim(),QM?(QM[q.trim()]||q.trim()):q.trim());
+  addQ(q,QM?(QM[q]||q):q);
   t.value='';send.disabled=true;
-  /* 结果先出（GPT 审阅建议）：工具算数实测中位 45ms、LLM 合成 21s。
-     先发 fast=1 拿确定性结果立即渲染（数字/图表/来源都在），再异步补模型解释；
-     解释超时或失败，已出的结果仍完整可读。加载句显示真实步骤，不用假百分比。 */
-  const ph=addMsg('a','<div class="acard">'+thinkingHTML()+'</div>');
-  startThinking(ph.querySelector('.thinking'));
-  var say=ph.querySelector('.th-say');
-  if(say)say.textContent=(LANG==='en'?'Identifying the question and running the tool…':
-    (LANG==='vi'?'Đang nhận diện câu hỏi và chạy công cụ…':'正在识别问题并调用工具…'));
+  const pending=addMsg('a','<div class="acard">'+thinkingHTML()+'</div>').parentNode;
+  const controller=new AbortController();
+  const deadline=setTimeout(()=>controller.abort(),180000);
+  const waitNotice=setTimeout(()=>{
+    pending.querySelector('.th-say').textContent={
+      zh:'服务器响应较慢，正在等待结果。',
+      en:'The server is taking longer to respond.',
+      vi:'Máy chủ đang phản hồi chậm.'
+    }[LANG];
+  },8000);
   try{
-    // 阶段 1：确定性结果（路由+工具，跳过 LLM）
-    const fr=await fetch(apiURL('/api/ask'),{method:'POST',headers:{'Content-Type':'application/json',...datasetHeaders()},
-      body:JSON.stringify({q:q.trim(),lang:LANG,session_id:SESSION_ID,
-                           ...(selectedDataset ? {dataset_id:selectedDataset.id} : {}),context:currentResultContext()})});
-    const fd=await fr.json();
-    if(!fr.ok)throw new Error(fd.error || "HTTP "+fr.status);
-    if(fd.error)throw new Error(fd.error);
-    stopThinking(ph.querySelector('.thinking'));
-    ph.parentNode.remove();
-    const card=addA(fd);
-    applyActionPlan(fd.actions);
-    // 卡片/解释/导出/追问共用同一份结果：fd.result 已由 addA 渲染并进 HISTORY。
-    // 阶段 2：只按 result_id 取同一份结果补解释（/api/explain 只 synthesize，
-    // 不重新路由/计算）。前端只接受 result_id 与当前卡片一致、且序号最新的解释。
-    if(card&&fd.result_id&&fd.tool!=='general'&&fd.tool!=='daily_slowest_sensor'&&fd.tool!=='forecast_replay'){
-      var rid=fd.result_id;
-      // 绑定 result_id 到卡片（mbody 与 acard 都放，导出/追话/验收都能找到）
-      card.setAttribute('data-result-id',rid);
-      var _ac=card.querySelector('.acard');if(_ac)_ac.setAttribute('data-result-id',rid);
-      var tip=document.createElement('div');
-      tip.className='expl-wait';tip.setAttribute('data-noi18n','');
-      tip.innerHTML='<span class="th-dot"></span>'+
-        (LANG==='en'?'Statistics ready. Generating explanation…':
-         (LANG==='vi'?'Số liệu đã sẵn. Đang tạo giải thích…':'统计已完成，正在生成解释…'));
-      var at=card.querySelector('.atext');
-      if(at&&at.parentNode)at.parentNode.insertBefore(tip,at.nextSibling);
-      var timer=setTimeout(function(){if(tip.parentNode&&MY_SEQ===ASK_SEQ)
-        tip.textContent=(LANG==='en'?'Explanation is taking longer; the statistics above remain valid.':
-          (LANG==='vi'?'Giải thích chậm hơn; số liệu ở trên vẫn đúng.':'解释较慢，上方统计结果仍然有效。'));},12000);
-      fetch(apiURL('/api/explain'),{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({result_id:rid})})
-        .then(function(r){return r.json();})
-        .then(function(ex){
-          clearTimeout(timer);
-          // 乱序守门：序号变了（用户又提了新问）→ 丢弃这次解释
-          if(MY_SEQ!==ASK_SEQ)return;
-          if(ex.error||!ex.answer||ex.result_id!==rid)return;
-          // 一致性守门：解释返回的 result 必须与卡片当前展示的逐字一致
-          if(JSON.stringify(ex.result)!==JSON.stringify(fd.result))return;
-          /* 本轮正文已由后端模型生成并渲染，/api/explain 不再覆盖它。
-             解释接口只作一致性核对：结果一致才算"解释已补充"，
-             避免模板/重排文本抢掉本轮生成正文。 */
-          var a2=card.querySelector('.atext');
-          if(a2 && ex.answer && a2.textContent.trim()!==ex.answer.trim()){
-            a2.setAttribute('data-explain-checked','1');
-          }
-          if(tip.parentNode){
-            var note=document.createElement('span');note.className='expl-done';
-            note.textContent=(LANG==='en'?' · explanation added':
-              (LANG==='vi'?' · đã thêm giải thích':' · 解释已补充'));
-            tip.parentNode.replaceChild(note,tip);
-          }
-          // 不替换 HISTORY 的 d：卡片、解释、导出、追问始终用同一份 fd.result
-        })
-        .catch(function(){clearTimeout(timer);
-          if(tip.parentNode&&MY_SEQ===ASK_SEQ)tip.textContent=
-          (LANG==='en'?'Explanation unavailable; the statistics above are complete.':
-           (LANG==='vi'?'Không có giải thích; số liệu ở trên vẫn đầy đủ.':'解释未生成；上方统计结果完整可用。'));});
+    const requestLanguageRevision=languageRevision;
+    const response=await fetch(apiURL('/api/ask'),{
+      method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+      body:JSON.stringify({q,lang:LANG,lang_mode:LANG_MODE,session_id:SESSION_ID,context:currentResultContext(),road_search:roadDraft,
+                           attachments:(attachedFiles||[]).map(function(f){return {name:f.name,size:f.size,preview:f.preview||''};})})
+    });
+    if(!response.ok)throw new Error('HTTP '+response.status);
+    const data=await response.json();
+    if(data.error)throw new Error(data.error);
+    pending.remove();
+    // A manual change while the answer was in flight wins over the earlier command.
+    const requestedLanguage=data.trace?.switch_lang;
+    if(requestLanguageRevision===languageRevision && ['zh','en','vi'].includes(requestedLanguage)){
+      setLang(requestedLanguage);
     }
+    // 2026-12-13 按需导出：用户明确说「导出本次对话/历史 json」时（后端 via=meta-export），
+    // 此刻才真正下载一次完整诊断包，而不是每次提问都下载。
+    if(data.via==='meta-export'){autoDiagnose();}
+    roadDraft=data.result?.road_search||{};
+    try{sessionStorage.setItem('congRoadDraft',JSON.stringify(roadDraft));}catch(e){}
+    const card=addA(data);
+    if(data.result_id){
+      card.setAttribute('data-result-id',data.result_id);
+      card.querySelector('.acard').setAttribute('data-result-id',data.result_id);
+    }
+    await lastSave;
+    applyActionPlan(data.actions);
+    // 2026-12-13：不再每次提问自动下载诊断 JSON；改为按需导出（结果卡「导出诊断」按钮）。
   }catch(e){
-    if(ph.isConnected){
-      stopThinking(ph.querySelector('.thinking'));
-      ph.parentNode.remove();
-    }
+    pending.remove();
     if(!t.value)t.value=q;
-    const message=e instanceof TypeError && /fetch|network|load failed/i.test(e.message)
-      ? {zh:'浏览器没有收到服务器响应。请重试当前问题。',en:'No server response. Please retry this question.',vi:'Chưa nhận được phản hồi. Vui lòng thử lại câu hỏi.'}[LANG]
-      : e.message;
+    let message=e.message;
+    if(e.name==='AbortError'){
+      message={
+        zh:'等待服务器响应超过 180 秒。问题已保留，可以重试。',
+        en:'The server took over 180 seconds to respond. Your question is ready to retry.',
+        vi:'Máy chủ phản hồi quá 180 giây. Câu hỏi đã được giữ lại để thử lại.'
+      }[LANG];
+    }else if(e instanceof TypeError && /fetch|network|load failed/i.test(e.message)){
+      message={zh:'浏览器没有收到服务器响应。请重试当前问题。',en:'No server response. Please retry this question.',vi:'Chưa nhận được phản hồi. Vui lòng thử lại câu hỏi.'}[LANG];
+    }
     addErr(message);
+  }finally{
+    clearTimeout(deadline);
+    clearTimeout(waitNotice);
+    send.disabled=false;t.focus();
   }
-  send.disabled=false;t.focus();
 }
 send.onclick=()=>ask(t.value);
-t.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();ask(t.value);}};
+t.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();ask(t.value);}};
 
 /* 固定范围条：GPT 审阅要求"问答上方一眼看清当前数据边界"。
    城市 / 数据集 / 日期窗口 / 是否样本 / 无实时。全部来自实算 info.meta，不编造。 */
 function renderScopeBar(info){
   var el=document.getElementById('scopeBar');if(!el)return;
   var m=(info&&info.meta)||{}, t=(LANG==='en'?{
-    city:'City',set:'Dataset',win:'Window',sample:'Sample',nrt:'No realtime'}:
+    city:'City',set:'Dataset',win:'Analysis window',sample:'Sample',nrt:'No realtime'}:
     (LANG==='vi'?{city:'Thành phố',set:'Dữ liệu',win:'Khoảng',sample:'Mẫu',nrt:'Không thời gian thực'}:
-     {city:'城市',set:'数据集',win:'可查范围',sample:'样本',nrt:'无实时'}));
+     // 2026-12-14：meta.window 是默认分析窗口（W0+W1 各 7 天 = 14 天），
+     // 原先标成「可查范围」，与回答里的「覆盖 2012-04-16 起」看着矛盾。
+     // 改成「分析窗口」，真实可查范围交给下面 coverage 三行分别说明。
+     {city:'城市',set:'数据集',win:'分析窗口',sample:'样本',nrt:'无实时'}));
   var parts=[];
   if(m.city)parts.push('<span class="sc">'+t.city+' <b>'+esc(m.city)+'</b></span>');
   if(m.source)parts.push('<span class="sc">'+t.set+' <b>'+esc(m.source)+'</b></span>');
   if(m.window)parts.push('<span class="sc">'+t.win+' <b>'+esc(m.window)+'</b></span>');
   if(m.sampling)parts.push('<span class="sc warn">'+t.sample+' <b>'+esc(m.sampling)+'</b></span>');
   parts.push('<span class="sc warn">'+t.nrt+'</span>');
+  // 2026-12-13 R3：三层口径显式分隔，避免"14天/28天/119天"自相矛盾。
+  var cov=info&&info.coverage;
+  if(cov){
+    var ct=(LANG==='en'?{def:'Default window',raw:'Raw series',dash:'Dashboard full',mix:'not comparable'}:
+      (LANG==='vi'?{def:'Cửa sổ mặc định',raw:'Chuỗi thô',dash:'Bảng đầy đủ',mix:'không so sánh được'}:
+       {def:'默认分析窗口',raw:'单路原始序列',dash:'看板全量',mix:'不可混算'}));
+    var d=cov.default_window||{},r=cov.raw_observations||{},f=cov.dashboard_full||{};
+    var line=[];
+    // 2026-12-14：上面那颗 chip 已经改成「分析窗口」并显示 default_window，
+    // 这一行不再重复同一对日期，只留另外两层口径，避免同一数字打印两遍。
+    if(r.from&&r.to)line.push(ct.raw+' '+r.from+'~'+r.to);
+    if(f.from&&f.to)line.push(ct.dash+' '+f.from+'~'+f.to+(f.sensors?' ('+f.sensors+')':''));
+    if(line.length)parts.push('<span class="sc" data-noi18n style="display:block;font-size:10px;margin-top:4px">'
+      +esc(line.join(' · '))+' · '+ct.mix+'</span>');
+  }
   el.innerHTML=parts.join('');
 }
-function boot(info){
-  CURINFO=info;renderAside(info);renderHero(info);renderScopeBar(info);applyStatic();
+async function boot(info){
+  await restoreThreads();
+  CURINFO=info;renderAside(info);renderScopeBar(info);applyStatic();redrawConversation();
+  send.disabled=false;
+  document.getElementById('newThread').onclick=()=>switchThread(null);
+  if(!matchMedia('(max-width:860px)').matches){
+    document.body.classList.remove('aside-collapsed');
+    document.getElementById('asideToggle').setAttribute('aria-expanded','true');
+  }
   if(LANG!=='zh')setLang(LANG,true);
   if(mapRoute){
     const query=new URLSearchParams(location.search);

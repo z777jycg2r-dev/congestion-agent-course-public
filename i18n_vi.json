@@ -43,6 +43,7 @@
     "智能体问答": "Hỏi đáp với tác nhân",
     "数据视图": "Chế độ dữ liệu",
     "交互地图": "Bản đồ tương tác",
+    "数据说明": "Ghi chú dữ liệu",
     "当前：智能体问答 · 所有数字来自确定性引擎，可回指溯源": "Đang ở: Hỏi đáp với tác nhân · mọi con số đều từ bộ máy xác định và có thể truy vết",
     "当前：数据视图 · 收拢现有结果卡，证据溯源与导出仍可用；数字与问答视图同源": "Đang ở: Chế độ dữ liệu · chỉ gom các thẻ kết quả hiện có; truy vết và xuất vẫn dùng được, số liệu cùng nguồn với hỏi đáp",
     "还没有结果卡：请先在「智能体问答」里问一句（例如「W1 最堵的是哪条路」），再切回本视图。": "Chưa có thẻ kết quả: hãy đặt một câu ở Hỏi đáp với tác nhân trước (ví dụ đường nào tắc nhất trong W1), rồi quay lại chế độ này.",
@@ -55,7 +56,7 @@
     "所有数值来自 ① 层引擎；路由与回答由调度层按确定性规则生成，任一环节不可达自动降级。": "Mọi con số đều từ tầng ①; định tuyến và câu trả lời do quy tắc xác định tạo ra, tự động hạ cấp khi một khâu không khả dụng.",
     "试试这些": "Thử các câu này",
     "发送": "Gửi",
-    "输入问题，例如：哪条路这周恶化最严重？": "Nhập câu hỏi, ví dụ: Tuyến nào xuống cấp nhiều nhất tuần này?",
+    "输入问题，例如：W1 比 W0 哪条路恶化最严重？": "Nhập câu hỏi, ví dụ: Tuyến nào xấu đi nhiều nhất từ W0 đến W1?",
     "离线样张：点下方问题回放；任意提问请运行 start.bat 打开交互版": "Bản mẫu ngoại tuyến: nhấn câu bên dưới để phát lại; muốn hỏi tùy ý hãy chạy start.bat để mở bản tương tác",
     "Enter 发送 · Shift+Enter 换行 · 所有数字来自确定性引擎，可回指溯源": "Enter để gửi · Shift+Enter xuống dòng · Mọi con số từ bộ máy xác định, có thể truy vết",
     "数据画像": "Hồ sơ dữ liệu",
@@ -117,14 +118,14 @@
     "哪条路在变差 · ΔC 排名": "Tuyến nào đang xấu đi · Xếp hạng ΔC",
     "峰值时段与持续拥堵段": "Khung giờ cao điểm và đoạn ùn tắc kéo dài",
     "事故尖峰 / 突变（工作阈值）": "Đỉnh sự cố / biến đổi đột ngột (ngưỡng làm việc)",
-    "15/30/60min 基线对照": "Đối chiếu baseline 15/30/60 phút",
+    "15 分钟短时预测（30/60 分钟样本不足）": "Dự báo 15 phút (thiếu mẫu cho 30/60 phút)",
     "条件化措施库 + 缺数据提示": "Thư viện biện pháp có điều kiện + cảnh báo thiếu dữ liệu",
     "单路原始观测序列": "Chuỗi quan sát thô của một tuyến",
     "扩展项 · 需 SUMO 仿真引擎": "Tiện ích mở rộng · Cần bộ mô phỏng SUMO",
     "道路 × 时段，一张图看哪里堵": "Tuyến × khung giờ, một hình nhìn ra chỗ tắc",
     "真实经纬度路网 · 24 小时时间轴": "Mạng lưới tọa độ thật · Thanh thời gian 24 giờ",
     "系统介绍与数据画像": "Giới thiệu hệ thống và hồ sơ dữ liệu",
-    "哪条路这周恶化最严重？": "Tuyến nào xuống cấp nhiều nhất tuần này?",
+    "W1 比 W0 哪条路恶化最严重？": "Tuyến nào xấu đi nhiều nhất từ W0 đến W1?",
     "哪条路绝对最堵？": "Tuyến nào tắc nhất theo giá trị tuyệt đối?",
     "早高峰一般是几点最堵？": "Cao điểm sáng thường tắc nhất lúc mấy giờ?",
     "有没有异常或事故尖峰？": "Có bất thường hay đỉnh sự cố nào không?",
@@ -210,7 +211,7 @@
     "每节标明来源工具与参数，数字可回指 _trace": "Mỗi mục ghi rõ công cụ nguồn và tham số; con số truy được về _trace",
     "观测概况": "Tổng quan quan sát",
     "周度变化（W1 vs W0）": "Thay đổi theo tuần (W1 so với W0)",
-    "短时预测基线（30 分钟）": "Baseline dự báo ngắn hạn (30 phút)",
+    "短时预测基线（15 分钟）": "Dự báo cơ sở (15 phút)",
     "逐小时拥堵（W1 窗口）": "Ùn tắc theo giờ (cửa sổ W1)",
     "地理位置": "Vị trí địa lý",
     "恶化排名": "xếp hạng suy giảm",
@@ -227,37 +228,6 @@
     "当前数据集共 ": "Bộ dữ liệu hiện có ",
     " 个传感器": " cảm biến",
     "条": "bản ghi",
-    ",": ",",
-    "能力边界": "Giới hạn năng lực",
-    "本数据集可查范围": "Phạm vi tra cứu của bộ dữ liệu",
-    " 天有观测": " ngày có quan sát",
-    "当前真正能做的": "Những việc hệ thống thực sự làm được",
-    "可以这样问（点击即查）": "Có thể hỏi thế này (nhấn để chạy)",
-    "离线样张另外预录的问答": "Các câu hỏi khác đã ghi trong bản mẫu ngoại tuyến",
-    "离线样张预录的真实问答": "Câu trả lời thật đã ghi trong bản mẫu ngoại tuyến",
-    "工具调用过程摘要": "Tóm tắt quá trình gọi công cụ",
-    "导出 JSON": "Xuất JSON",
-    "导出 CSV": "Xuất CSV",
-    "导出全部结果": "Xuất tất cả kết quả",
-    "数据说明": "Ghi chú dữ liệu",
-    "复合任务 · 工具调用链": "Tác vụ tổ hợp · Chuỗi gọi công cụ",
-    " 件工具 · 顺序执行": " công cụ · chạy tuần tự",
-    " 项可回指字段）": " trường có thể truy vết)",
-    "第 ": "Bước ",
-    " 步 · ": " · ",
-    "每步独立执行真工具并带 _trace；参数、样本量与计算时间见上方「工具调用过程摘要」。": "Mỗi bước chạy một công cụ thật với _trace riêng; tham số, cỡ mẫu và thời gian tính ở bảng «Tóm tắt quá trình gọi công cụ» phía trên.",
-    "离线样张能回答的问题": "Các câu bản mẫu ngoại tuyến có thể trả lời",
-    "研判": "Đánh giá",
-    "异常": "Bất thường",
-    "预测": "Dự báo",
-    "措施": "Biện pháp",
-    "查询": "Truy vấn",
-    "可视化": "Trực quan",
-    "单日": "Theo ngày",
-    "边界": "Giới hạn",
-    "复合": "Tổ hợp",
-    "档案": "Hồ sơ tuyến",
-    "元问题": "Câu hỏi hệ thống",
     "单日变化": "Biến đổi trong ngày",
     "指定日期 0–23 点曲线 · 与周均对照": "Đường cong 0–23 giờ theo ngày · đối chiếu trung bình tuần",
     "超范围/未匹配时明确拒绝，给出真实可查范围": "Từ chối rõ ràng khi quá phạm vi hoặc không khớp; nêu phạm vi tra cứu thật",
@@ -272,94 +242,373 @@
     "ΔC 恶化前三": "Top 3 suy giảm ΔC",
     "异常识别对象": "Đối tượng bất thường",
     "单路档案对象": "Đối tượng hồ sơ tuyến",
-    "热力图最堵组合": "Ô tắc nhất trên bản đồ nhiệt"
+    "热力图最堵组合": "Ô tắc nhất trên bản đồ nhiệt",
+    "能力边界": "Giới hạn năng lực",
+    "本数据集可查范围": "Phạm vi tra cứu của bộ dữ liệu",
+    " 天有观测": " ngày có quan sát",
+    "当前真正能做的": "Những việc hệ thống thực sự làm được",
+    "可以这样问（点击即查）": "Có thể hỏi thế này (nhấn để chạy)",
+    "离线样张另外预录的问答": "Các câu hỏi khác đã ghi trong bản mẫu ngoại tuyến",
+    "离线样张预录的真实问答": "Câu trả lời thật đã ghi trong bản mẫu ngoại tuyến",
+    "工具调用过程摘要": "Tóm tắt quá trình gọi công cụ",
+    "导出 JSON": "Xuất JSON",
+    "导出 CSV": "Xuất CSV",
+    "导出全部结果": "Xuất tất cả kết quả",
+    "复合任务 · 工具调用链": "Tác vụ tổ hợp · Chuỗi gọi công cụ",
+    " 件工具 · 顺序执行": " công cụ · chạy tuần tự",
+    " 项可回指字段）": " trường có thể truy vết)",
+    "第 ": "Bước ",
+    " 步 · ": " · ",
+    "每步独立执行真工具并带 _trace；参数、样本量与计算时间见上方「工具调用过程摘要」。": "Mỗi bước chạy một công cụ thật với _trace riêng; tham số, cỡ mẫu và thời gian tính ở bảng «Tóm tắt quá trình gọi công cụ» phía trên.",
+    "离线样张能回答的问题": "Các câu bản mẫu ngoại tuyến có thể trả lời",
+    "分析看板": "Bảng phân tích",
+    "真实街道底图": "Bản đồ đường phố",
+    "数据说明 →": "Mô tả dữ liệu →",
+    "切回默认数据": "Quay về dữ liệu mặc định",
+    "看板统计": "Thống kê tổng quan",
+    "全量 207 路 · 有效观测/均速/低速 Top10": "207 cảm biến · Quan sát hợp lệ, tốc độ trung bình và 10 điểm chậm nhất",
+    "Enter 发送 · Shift+Enter 换行 · 拖入 CSV 或点 + 添加文件 · 所有数字来自确定性引擎，可回指溯源": "Enter để gửi · Shift+Enter xuống dòng · Kéo CSV hoặc nhấn + · Có thể kiểm tra nguồn số liệu",
+    "输入问题，或把 CSV 拖到此处": "Nhập câu hỏi hoặc kéo CSV vào đây",
+    "添加文件": "Thêm tệp",
+    "添加文件（CSV 等）": "Thêm tệp (CSV...)",
+    "对话侧栏": "Hội thoại",
+    "去智能体问答提问": "Đặt câu hỏi",
+    "还没有结果卡：请先在「智能体问答」里问一句（例如「W1 最堵的是哪条路」）。": "Chưa có kết quả. Hãy đặt câu hỏi, ví dụ đoạn nào ùn tắc nhất trong W1?",
+    "城市": "Thành phố",
+    "数据集": "Bộ dữ liệu",
+    "可查范围": "Phạm vi",
+    "无实时": "Không có dữ liệu trực tiếp",
+    "小时均速与缺测": "Tốc độ trung bình giờ và dữ liệu thiếu",
+    "最近道路": "Đường gần nhất",
+    "数据原始说明": "Tài liệu nguồn",
+    "周度恶化与绝对拥堵": "Mức xấu đi theo tuần và ùn tắc tuyệt đối",
+    "措施模板与适用条件": "Biện pháp và điều kiện áp dụng",
+    "METR-717462 有没有异常尖峰？": "METR-717462 có đỉnh bất thường không?",
+    "预测 METR-717462 未来15分钟": "Dự báo METR-717462 trong 15 phút tới",
+    "研判": "Đánh giá",
+    "异常": "Bất thường",
+    "预测": "Dự báo",
+    "措施": "Biện pháp",
+    "查询": "Truy vấn",
+    "可视化": "Trực quan",
+    "单日": "Theo ngày",
+    "边界": "Giới hạn",
+    "复合": "Tổ hợp",
+    "档案": "Hồ sơ tuyến",
+    "元问题": "Câu hỏi hệ thống"
   },
   "rules": [
-    ["所有数字来自确定性引擎，可回指溯源", "mọi con số đều từ bộ máy xác định và có thể truy vết"],
-    ["基线预测不能推断「改变配时后」的效果；LibCity / 图模型为扩展项。", "Baseline không suy được hiệu quả của việc đổi pha đèn; LibCity / mô hình đồ thị là hướng mở rộng."],
-    ["项目工作阈值 / 非官方等级", "ngưỡng dự án / không chính thức"],
-    ["项目工作阈值，非官方等级", "ngưỡng dự án, không chính thức"],
-    ["窗口内该路该小时跨 7 天的均值", "trung bình 7 ngày cho tuyến và giờ đó trong cửa sổ"],
-    ["窗口内按「道路 × 小时」跨日取均值（聚合非插值）", "trung bình liên ngày theo «tuyến × giờ» trong cửa sổ (tổng hợp, không nội suy)"],
-    ["悬停可看具体数值、等级与样本数。", "Di chuột để xem giá trị, cấp độ và cỡ mẫu."],
-    ["全部格子有观测。", "Mọi ô đều có quan sát."],
-    ["每格是", "Mỗi ô là"],
-    ["红格＝峰值小时", "Ô đỏ = giờ cao điểm"],
-    ["浅红＝持续拥堵段", "Đỏ nhạt = đoạn ùn tắc kéo dài"],
-    ["横轴 0–23 时，纵轴为道路/传感器；", "Trục hoành 0–23 giờ, trục tung là tuyến/cảm biến; "],
-    ["跨日均值", "trung bình liên ngày"],
-    ["聚合，非插值", "tổng hợp, không nội suy"],
-    ["聚合非插值", "tổng hợp không nội suy"],
-    ["不插值、不排名", "không nội suy, không xếp hạng"],
-    ["不插值", "không nội suy"],
-    ["不排名", "không xếp hạng"],
-    ["因覆盖不足排除", "loại do độ phủ thấp"],
-    ["与恶化排名分开", "tách khỏi xếp hạng suy giảm"],
-    ["绝对最堵", "tắc nhất tuyệt đối"],
-    ["无显著持续段", "không có đoạn kéo dài đáng kể"],
-    ["持续拥堵段", "đoạn ùn tắc kéo dài"],
-    ["稳定性：保留", "Độ ổn định: giữ"],
-    ["配对槽", "khe ghép cặp"],
-    ["表示恶化加剧", "nghĩa là suy giảm nặng thêm"],
-    ["表示改善", "nghĩa là cải thiện"],
-    ["缺测格子", "ô thiếu dữ liệu"],
-    ["个，留空。", "ô, để trống."],
-    ["全部格子有观测", "mọi ô đều có quan sát"],
-    ["分级为项目工作阈值，非官方等级。", "Phân cấp là ngưỡng dự án, không phải cấp độ chính thức."],
-    ["分级为项目工作阈值", "Phân cấp là ngưỡng dự án"],
-    ["项目工作阈值", "ngưỡng dự án"],
-    ["非官方等级", "không chính thức"],
-    ["严重拥堵", "Ùn tắc nghiêm trọng"],
-    ["中度拥堵", "Ùn tắc trung bình"],
-    ["轻度拥堵", "Ùn tắc nhẹ"],
-    ["基本畅通", "Khá thông thoáng"],
-    ["畅通", "Thông thoáng"],
-    ["最堵的时段—道路组合：", "Cặp khung giờ–tuyến tắc nhất: "],
-    ["最堵", "tắc nhất"],
-    ["逐路峰值小时见下方热力图；颜色越红越堵。", "Giờ cao điểm theo tuyến xem ở bản đồ nhiệt bên dưới; càng đỏ càng tắc."],
-    ["缺数据：", "Thiếu dữ liệu: "],
-    ["缺测", "thiếu"],
-    ["传感器", "Cảm biến"],
-    ["峰值", "Đỉnh"],
-    ["持续", "Kéo dài"],
-    ["均值", "Trung bình"],
-    ["等级", "Cấp độ"],
-    ["样本", "Mẫu"],
-    ["指数", "Chỉ số"],
-    ["范围", "phạm vi"],
-    ["道路", "Tuyến"],
-    ["时段", "Khung giờ"],
-    ["条路，两者范围不同。", " tuyến; phạm vi hai bên khác nhau."],
-    ["其余分析结论基于抽样", "Các kết luận khác dựa trên mẫu"],
-    ["仅预览前", "Chỉ xem trước"],
-    ["条；速度为数据源原始单位（METR-LA 为 mph）。", " bản ghi; tốc độ theo đơn vị gốc của nguồn (METR-LA dùng mph)."],
-    ["（与恶化排名分开）", "(tách khỏi xếp hạng suy giảm)"],
-    ["（聚合，非插值）", "(tổng hợp, không nội suy)"],
-    ["（留空，不插值）", "(để trống, không nội suy)"],
-    ["（工作阈值）", "(ngưỡng làm việc)"],
-    ["(公开)", " (công khai)"],
-    ["公开", "công khai"],
-    ["LLM 在线 · ", "LLM trực tuyến · "],
-    ["LLM 在线", "LLM trực tuyến"],
-    ["阈值 工作阈值/非官方", "Ngưỡng: dự án tự định / không chính thức"],
-    ["数据版本", "Phiên bản dữ liệu"],
-    ["路由 ", "Định tuyến "],
-    ["合成 ", "Tổng hợp "],
-    ["样本 ", "Mẫu "],
-    ["抽样分析", "lấy mẫu để phân tích"],
-    ["口径：", "Phương pháp: "],
-    ["指数 ", "Chỉ số "],
-    ["全网", "Toàn mạng"],
-    ["实测", "đo thực"],
-    ["缺测（不插值）", "Thiếu (không nội suy)"],
-    ["工作阈值 / 非官方等级", "ngưỡng làm việc / không chính thức"],
-    ["。", ". "],
-    ["；", "; "],
-    ["，", ", "],
-    ["：", ": "],
-    ["（", " ("],
-    ["）", ") "],
-    ["「", "\""],
-    ["」", "\""]
+    [
+      "所有数字来自确定性引擎，可回指溯源",
+      "mọi con số đều từ bộ máy xác định và có thể truy vết"
+    ],
+    [
+      "基线预测不能推断「改变配时后」的效果；LibCity / 图模型为扩展项。",
+      "Baseline không suy được hiệu quả của việc đổi pha đèn; LibCity / mô hình đồ thị là hướng mở rộng."
+    ],
+    [
+      "项目工作阈值 / 非官方等级",
+      "ngưỡng dự án / không chính thức"
+    ],
+    [
+      "项目工作阈值，非官方等级",
+      "ngưỡng dự án, không chính thức"
+    ],
+    [
+      "窗口内该路该小时跨 7 天的均值",
+      "trung bình 7 ngày cho tuyến và giờ đó trong cửa sổ"
+    ],
+    [
+      "窗口内按「道路 × 小时」跨日取均值（聚合非插值）",
+      "trung bình liên ngày theo «tuyến × giờ» trong cửa sổ (tổng hợp, không nội suy)"
+    ],
+    [
+      "悬停可看具体数值、等级与样本数。",
+      "Di chuột để xem giá trị, cấp độ và cỡ mẫu."
+    ],
+    [
+      "全部格子有观测。",
+      "Mọi ô đều có quan sát."
+    ],
+    [
+      "每格是",
+      "Mỗi ô là"
+    ],
+    [
+      "红格＝峰值小时",
+      "Ô đỏ = giờ cao điểm"
+    ],
+    [
+      "浅红＝持续拥堵段",
+      "Đỏ nhạt = đoạn ùn tắc kéo dài"
+    ],
+    [
+      "横轴 0–23 时，纵轴为道路/传感器；",
+      "Trục hoành 0–23 giờ, trục tung là tuyến/cảm biến; "
+    ],
+    [
+      "跨日均值",
+      "trung bình liên ngày"
+    ],
+    [
+      "聚合，非插值",
+      "tổng hợp, không nội suy"
+    ],
+    [
+      "聚合非插值",
+      "tổng hợp không nội suy"
+    ],
+    [
+      "不插值、不排名",
+      "không nội suy, không xếp hạng"
+    ],
+    [
+      "不插值",
+      "không nội suy"
+    ],
+    [
+      "不排名",
+      "không xếp hạng"
+    ],
+    [
+      "因覆盖不足排除",
+      "loại do độ phủ thấp"
+    ],
+    [
+      "与恶化排名分开",
+      "tách khỏi xếp hạng suy giảm"
+    ],
+    [
+      "绝对最堵",
+      "tắc nhất tuyệt đối"
+    ],
+    [
+      "无显著持续段",
+      "không có đoạn kéo dài đáng kể"
+    ],
+    [
+      "持续拥堵段",
+      "đoạn ùn tắc kéo dài"
+    ],
+    [
+      "稳定性：保留",
+      "Độ ổn định: giữ"
+    ],
+    [
+      "配对槽",
+      "khe ghép cặp"
+    ],
+    [
+      "表示恶化加剧",
+      "nghĩa là suy giảm nặng thêm"
+    ],
+    [
+      "表示改善",
+      "nghĩa là cải thiện"
+    ],
+    [
+      "缺测格子",
+      "ô thiếu dữ liệu"
+    ],
+    [
+      "个，留空。",
+      "ô, để trống."
+    ],
+    [
+      "全部格子有观测",
+      "mọi ô đều có quan sát"
+    ],
+    [
+      "分级为项目工作阈值，非官方等级。",
+      "Phân cấp là ngưỡng dự án, không phải cấp độ chính thức."
+    ],
+    [
+      "分级为项目工作阈值",
+      "Phân cấp là ngưỡng dự án"
+    ],
+    [
+      "项目工作阈值",
+      "ngưỡng dự án"
+    ],
+    [
+      "非官方等级",
+      "không chính thức"
+    ],
+    [
+      "严重拥堵",
+      "Ùn tắc nghiêm trọng"
+    ],
+    [
+      "中度拥堵",
+      "Ùn tắc trung bình"
+    ],
+    [
+      "轻度拥堵",
+      "Ùn tắc nhẹ"
+    ],
+    [
+      "基本畅通",
+      "Khá thông thoáng"
+    ],
+    [
+      "畅通",
+      "Thông thoáng"
+    ],
+    [
+      "最堵的时段—道路组合：",
+      "Cặp khung giờ–tuyến tắc nhất: "
+    ],
+    [
+      "最堵",
+      "tắc nhất"
+    ],
+    [
+      "逐路峰值小时见下方热力图；颜色越红越堵。",
+      "Giờ cao điểm theo tuyến xem ở bản đồ nhiệt bên dưới; càng đỏ càng tắc."
+    ],
+    [
+      "缺数据：",
+      "Thiếu dữ liệu: "
+    ],
+    [
+      "缺测",
+      "thiếu"
+    ],
+    [
+      "传感器",
+      "Cảm biến"
+    ],
+    [
+      "峰值",
+      "Đỉnh"
+    ],
+    [
+      "持续",
+      "Kéo dài"
+    ],
+    [
+      "均值",
+      "Trung bình"
+    ],
+    [
+      "等级",
+      "Cấp độ"
+    ],
+    [
+      "样本",
+      "Mẫu"
+    ],
+    [
+      "指数",
+      "Chỉ số"
+    ],
+    [
+      "范围",
+      "phạm vi"
+    ],
+    [
+      "道路",
+      "Tuyến"
+    ],
+    [
+      "时段",
+      "Khung giờ"
+    ],
+    [
+      "条路，两者范围不同。",
+      " tuyến; phạm vi hai bên khác nhau."
+    ],
+    [
+      "其余分析结论基于抽样",
+      "Các kết luận khác dựa trên mẫu"
+    ],
+    [
+      "仅预览前",
+      "Chỉ xem trước"
+    ],
+    [
+      "条；速度为数据源原始单位（METR-LA 为 mph）。",
+      " bản ghi; tốc độ theo đơn vị gốc của nguồn (METR-LA dùng mph)."
+    ],
+    [
+      "（与恶化排名分开）",
+      "(tách khỏi xếp hạng suy giảm)"
+    ],
+    [
+      "（聚合，非插值）",
+      "(tổng hợp, không nội suy)"
+    ],
+    [
+      "（留空，不插值）",
+      "(để trống, không nội suy)"
+    ],
+    [
+      "（工作阈值）",
+      "(ngưỡng làm việc)"
+    ],
+    [
+      "(公开)",
+      " (công khai)"
+    ],
+    [
+      "公开",
+      "công khai"
+    ],
+    [
+      "LLM 在线 · ",
+      "LLM trực tuyến · "
+    ],
+    [
+      "LLM 在线",
+      "LLM trực tuyến"
+    ],
+    [
+      "阈值 工作阈值/非官方",
+      "Ngưỡng: dự án tự định / không chính thức"
+    ],
+    [
+      "数据版本",
+      "Phiên bản dữ liệu"
+    ],
+    [
+      "路由 ",
+      "Định tuyến "
+    ],
+    [
+      "合成 ",
+      "Tổng hợp "
+    ],
+    [
+      "样本 ",
+      "Mẫu "
+    ],
+    [
+      "抽样分析",
+      "lấy mẫu để phân tích"
+    ],
+    [
+      "口径：",
+      "Phương pháp: "
+    ],
+    [
+      "指数 ",
+      "Chỉ số "
+    ],
+    [
+      "全网",
+      "Toàn mạng"
+    ],
+    [
+      "实测",
+      "đo thực"
+    ],
+    [
+      "缺测（不插值）",
+      "Thiếu (không nội suy)"
+    ],
+    [
+      "工作阈值 / 非官方等级",
+      "ngưỡng làm việc / không chính thức"
+    ]
   ]
 }

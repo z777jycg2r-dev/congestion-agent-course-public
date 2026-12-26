@@ -63,6 +63,17 @@ def parse_range(question):
         return (a, b) if a <= b else (b, a)
     if len(ds) == 1:
         return ds[0], ds[0]
+    # 2026-12-21 B40 值守补：省略年份的 M-D 区间（如「5-01到5-10最拥堵三天」）。
+    # 完整年份分支未命中时原逻辑直接返回 (None,None)，但 n_days=3 仍判 distinct，
+    # 静默退化为全期排名、答出区间外日期（与完整年份写法行为不一致，违反
+    # check_params 第3条「排名不得跑出用户给的起止日期」）。仅在「成对 M-D + 区间
+    # 连接词」时补数据集年份 2012 限定区间；单个 M-D / 纯数字 / 中文月日均不碰。
+    _m = re.search(r"(?<!\d)(\d{1,2})-(\d{1,2})(?:到|至|~|—|－)(\d{1,2})-(\d{1,2})(?!\d)",
+                   _norm(question))
+    if _m:
+        a = "2012-%02d-%02d" % (int(_m.group(1)), int(_m.group(2)))
+        b = "2012-%02d-%02d" % (int(_m.group(3)), int(_m.group(4)))
+        return (a, b) if a <= b else (b, a)
     return None, None
 
 
@@ -252,3 +263,34 @@ def context_facts(question, last_result):
                      "这是代码解析的只读事实，可直接作为查询参数。" %
                      (question, d, idx + 1))
     return "\n".join(lines), d, idx
+
+
+def day_directions(question):
+    """Keep both polarities and their order for multi-goal plans."""
+    q = question.lower()
+    hits = []
+    for m in re.finditer(
+        r"(?P<high>最不(?:拥)?堵|最畅通|最通畅|最快|均速最高|最高日均速|least congested|fastest|ít (?:ùn tắc|kẹt xe) nhất)"
+        r"|(?P<low>最堵|最拥堵|最慢|均速最低|最低日均速|most congested|slowest|(?:ùn tắc|kẹt xe) nhất)", q):
+        if m.lastgroup not in hits:
+            hits.append(m.lastgroup)
+    return hits
+
+
+def explicit_day_order(question):
+    """Positive evidence of a new daily ranking, independent of presentation."""
+    q = _norm(question).lower()
+    if not (parse_day_count(q) or " day" in (question or "").lower() or "ngày" in q or any(w in q for w in
+            ("一天", "哪天", "那天", "的日子", "最堵日", "最慢日"))):
+        return None
+    slow = any(w in q for w in ("最堵", "最拥堵", "最慢", "均速最低", "mostcongested"))
+    slow = slow or bool(re.search(r"(?<!ít)(?:ùntắc|kẹtxe)nhất", q))
+    fast = any(w in q for w in ("最不堵", "最不拥堵", "最畅通", "最通畅", "均速最高", "leastcongested", "ítùntắcnhất", "ítkẹtxenhất"))
+    if slow == fast:
+        return None
+    return "asc" if slow else "desc"
+
+
+def requests_map(question):
+    return any(w in (question or "").lower() for w in
+               ("地图", "标出", "标注", "画出来", "路况图", "显示在图", "map", "bản đồ"))

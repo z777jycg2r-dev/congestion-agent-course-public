@@ -18,3 +18,16 @@ experiments/**/full_results/
 *.csv
 *.zip
 *private-review*
+
+!/resources/topic_vectors.npz
+*.sqlite*
+*.db
+*.log
+.pytest_cache/
+
+*.pyz
+*.jsonl
+
+key.txt
+diagnose-*.json
+general*.json

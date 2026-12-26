@@ -86,16 +86,14 @@ def compare_periods(dataset, metric="delta_c", pairing="weekday-slot"):
     }
 
 
-def analyze_time_slots_tool(dataset, road_ids=None, granularity="hour", *, hour_range=None):
-    res = analyze_time_slots(dataset, road_ids=road_ids, hour_range=hour_range)
-    params = {"road_ids": road_ids, "granularity": granularity}
-    if hour_range is not None:
-        params["hour_range"] = hour_range
+def analyze_time_slots_tool(dataset, road_ids=None, granularity="hour"):
+    res = analyze_time_slots(dataset, road_ids=road_ids)
     return {
         "granularity": granularity,
         "per_road": res,
         "_trace": _trace("analyze_time_slots",
-                        params, dataset, {"n_roads": len(res)}),
+                        {"road_ids": road_ids, "granularity": granularity},
+                        dataset, {"n_roads": len(res)}),
     }
 
 
@@ -176,9 +174,25 @@ def detect_anomalies_tool(dataset, road_id, k=3.5):
 
 
 def visualize_heatmap_tool(dataset, window="W1"):
-    """道路 × 24 小时拥堵热力图（可视化数据，非文本分析）。"""
-    res = road_hour_heatmap(dataset, window=window)
-    res["_trace"] = _trace("visualize_heatmap", {"window": window}, dataset,
+    """道路 × 24 小时拥堵热力图（可视化数据，非文本分析）。
+
+    2026-12-14 P0-1 配套：window 只接受 W1/W0。此前直接把参数透传给
+    road_hour_heatmap，模型传进来一个任意字符串（例如把用户给的日期
+    区间当成 window）就会抛 ValueError → 整轮 500。
+    现在改成结构化拒绝：说明可选窗口，不渲染、不抛异常。
+    """
+    _w = str(window or "W1").strip().upper()
+    if _w not in ("W1", "W0"):
+        msg = ("热力图窗口只有 W1 / W0 两种固定口径，收到 %r。"
+               "本轮拒绝渲染 —— 用一个不存在的窗口名凑一张图没有意义。"
+               % (window,))
+        return {"supported": False, "error": msg, "rejection": msg,
+                "kind": "invalid_window", "window": None,
+                "requested_window": window, "supported_windows": ["W1", "W0"],
+                "_trace": _trace("visualize_heatmap", {"window": window}, dataset,
+                                 {"rejected": True, "reason": "invalid_window"})}
+    res = road_hour_heatmap(dataset, window=_w)
+    res["_trace"] = _trace("visualize_heatmap", {"window": _w}, dataset,
                            {"n_cells": res["n_cells"],
                             "n_missing_cells": res["n_missing_cells"],
                             "value_min": res["value_min"],

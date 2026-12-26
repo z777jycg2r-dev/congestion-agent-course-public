@@ -41,11 +41,8 @@ import agent_web as web
 HDF5 = os.path.join(HERE, "data", "METR-LA.h5")
 
 _args = SimpleNamespace(
-    data=os.environ.get("TRAFFIC_DATA", "metr-la"), metr_la=HDF5,
-    csv=os.environ.get("TRAFFIC_CSV"), feed=os.environ.get("TRAFFIC_FEED"),
-    city=os.environ.get("TRAFFIC_CITY"), field_map=os.environ.get("TRAFFIC_FIELD_MAP"),
-    records_path=os.environ.get("TRAFFIC_RECORDS_PATH"), cutoff=os.environ.get("TRAFFIC_CUTOFF"),
-    slot=int(os.environ.get("TRAFFIC_SLOT", "15")), seed=42, version=os.environ.get("TRAFFIC_VERSION"),
+    data="metr-la", metr_la=HDF5, csv=None, city=None,
+    cutoff="2026-11-06", slot=15, seed=42, version=None,
 )
 ENV_FILE = os.path.join(HERE, ".env")
 LLM_SWITCH = {}
@@ -89,13 +86,13 @@ def _build_llm(env_file=None):
     keys = read_env_keys(path)
     # 按当前后端认密钥：交大=文件/环境变量 SJTU_API_KEY；
     # deepseek=托管端环境变量 DEEPSEEK_API_KEY（不上传 .env、不打印值）。
-    from engine.llm_client import _load_env
-    provider = (_load_env().get("LLM_PROVIDER") or "sjtu").strip().lower()
-    key_name = ("LLM_API_KEY" if provider == "openai-compatible" else
-                "DEEPSEEK_API_KEY" if provider in ("deepseek", "deepseek-official", "ds")
-                else "SJTU_API_KEY")
-    has_file_key = bool(keys.get(key_name))
-    has_env_key = bool(os.environ.get(key_name, "").strip())
+    provider = (os.environ.get("LLM_PROVIDER", "").strip().lower() or "sjtu")
+    if provider in ("deepseek", "deepseek-official", "ds"):
+        has_file_key = bool(keys.get("DEEPSEEK_API_KEY"))
+        has_env_key = bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
+    else:
+        has_file_key = bool(keys.get("SJTU_API_KEY"))
+        has_env_key = bool(os.environ.get("SJTU_API_KEY", "").strip())
     env_exists = os.path.isfile(path)
 
     if flag in ("0", "false", "no", "off"):
@@ -113,7 +110,7 @@ def _build_llm(env_file=None):
         "env_file_exists": env_exists,
         "key_in_env_file": has_file_key,
         "key_in_environment": has_env_key,
-        "env_file_keys": [key_name] if has_file_key else [],
+        "env_file_keys": sorted(keys),  # 只给键名
         "probe": _flag("SJTU_LLM_PROBE") in ("1", "true", "yes", "on"),
         "llm_active": False, "model": None,
     })
@@ -143,9 +140,6 @@ def _build_llm(env_file=None):
 
 
 _ds = web.build_dataset(_args)
-if _args.data in ("csv", "json") and os.environ.get("TRAFFIC_LOCATIONS"):
-    from engine.geo import attach_locations
-    attach_locations(_ds, os.environ["TRAFFIC_LOCATIONS"])
 _llm = _build_llm()
 _agent = web.TrafficAgent(_ds, llm=_llm)
 _agent.suggestions = [q for g, q in web.EXAMPLES if g != "边界"]
@@ -190,7 +184,7 @@ def _sync_runtime(environ):
     host = (environ.get("HTTP_HOST") or "").strip()
     hostname = host.split(":")[0].lower()
     public = _is_public_host(hostname)
-    override = os.environ.get("PUBLIC_BASE_URL", "").strip()
+    override = (os.environ.get("PUBLIC_BASE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").strip()
     if override:
         base, public = override, True
     elif public:
@@ -229,11 +223,13 @@ def application(environ, start_response):
     局域网功能逐字一致：地图 / 数据视图 / 导出 / result_id / 会话隔离 /
     Chicago 旁路 / 结构化动作链全部可用，不再是一份自己重写的精简路由。
     """
+    if environ.get("PATH_INFO")=="/healthz" and environ.get("REQUEST_METHOD") in ("GET","HEAD"):
+        return _reply(start_response,"200 OK",b'{"ready":true}')
     try:
         return _bridge(environ, start_response)
     except Exception as e:
         # 不让托管平台看到裸 traceback，也不吞掉错误
-        print("[wsgi_app] unhandled error:", type(e).__name__, file=sys.stderr)
+        print("[wsgi_app] unhandled error:", repr(e), file=sys.stderr)
         return _reply(start_response, "500 Internal Server Error",
                       _bytes({"error": "internal error"}))
 
@@ -265,7 +261,8 @@ class _Bridge:
         raw_path = environ.get("PATH_INFO", "/") or "/"
         qs = environ.get("QUERY_STRING") or ""
         self.path = raw_path + (("?" + qs) if qs else "")
-        self.rfile = environ["wsgi.input"]
+        n = int(environ.get("CONTENT_LENGTH") or 0)
+        self.rfile = _io.BytesIO(environ["wsgi.input"].read(n) if n > 0 else b"{}")
         self.headers = _Headers(environ)
         self.wfile = _io.BytesIO()
         self._status = "200 OK"
@@ -336,7 +333,7 @@ def _bridge(environ, start_response):
             return _reply(start_response, "405 Method Not Allowed",
                           _bytes({"error": "use GET/POST"}))
     except Exception as e:
-        print("[wsgi_app] handler error:", type(e).__name__, file=sys.stderr)
+        print("[wsgi_app] handler error:", repr(e), file=sys.stderr)
         return _reply(start_response, "500 Internal Server Error",
                       _bytes({"error": "internal error"}))
     return b._finish(start_response)

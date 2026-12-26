@@ -67,11 +67,9 @@ def retrieve_measures(problem_type: str, known_evidence=None):
     known_evidence: 已掌握的字段列表，用于判断措施是否「可落地」。
     """
     known = set(known_evidence or [])
-    # 双向包含：既支持传规范类型（"高峰低速反复出现"），也支持传自然语言整句
-    # （"高峰低速反复出现有什么疏导建议？"）。空串不再误命中全部条目。
-    hits = [m for m in MEASURES
-            if problem_type and (problem_type in m["problem_type"] or
-                                 m["problem_type"] in problem_type)]
+    from engine.evidence import search
+    by_id = {item["id"]:item for item in MEASURES}
+    hits = [by_id[key] for key in search("measure", problem_type)]
     out = []
     for m in hits:
         missing = [d for d in m["required_data"] if d not in known]

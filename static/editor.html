@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>前端代码编辑器</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+  #bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: #1f2430; color: #eee; }
+  #bar label { font-size: 13px; }
+  #bar select, #bar button { font-size: 13px; padding: 5px 10px; border: 0; border-radius: 6px; cursor: pointer; }
+  #bar button { background: #3b82f6; color: #fff; }
+  #bar button.sec { background: #374151; color: #eee; }
+  #status { margin-left: auto; font-size: 12px; color: #9ca3af; }
+  #main { display: flex; height: calc(100% - 46px); }
+  #pane { width: 50%; display: flex; flex-direction: column; border-right: 1px solid #333; }
+  #editor { flex: 1; overflow: hidden; }
+  .CodeMirror { height: 100%; font-size: 13px; }
+  #frame { width: 50%; background: #fff; }
+  #frame iframe { width: 100%; height: 100%; border: 0; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <label>文件
+    <select id="file">
+      <option value="index.html">static/index.html（主页前端）</option>
+      <option value="recurrence_b.tpl">recurrence_b.tpl（跨日页）</option>
+      <option value="i18n_vi.json">i18n_vi.json（越南语词典）</option>
+    </select>
+  </label>
+  <button id="save">保存并刷新预览</button>
+  <button id="reloadEdit" class="sec">重新载入文件</button>
+  <button id="reloadPrev" class="sec">刷新预览</button>
+  <span id="status">就绪</span>
+</div>
+<div id="main">
+  <div id="pane"><div id="editor"><textarea id="ta"></textarea></div></div>
+  <div id="frame"><iframe id="prev" src="/"></iframe></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/xml/xml.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/css/css.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/htmlmixed/htmlmixed.min.js"></script>
+<script>
+var ALLOW = { "index.html": "htmlmixed", "recurrence_b.tpl": "htmlmixed", "i18n_vi.json": "javascript" };
+var cm = null;
+var ta = document.getElementById("ta");
+var status = document.getElementById("status");
+function setStatus(t){ status.textContent = t; }
+function loadFile(name){
+  setStatus("载入 " + name + " ...");
+  fetch("/api/file?name=" + encodeURIComponent(name))
+    .then(function(r){ return r.text(); })
+    .then(function(txt){
+      if (cm){ cm.setValue(txt); } else { ta.value = txt; }
+      setStatus("已载入 " + name + "（" + txt.length + " 字符）");
+    })
+    .catch(function(e){ setStatus("载入失败：" + e); });
+}
+document.getElementById("file").addEventListener("change", function(e){
+  var name = e.target.value;
+  if (cm){ cm.setOption("mode", ALLOW[name]); }
+  loadFile(name);
+});
+document.getElementById("save").addEventListener("click", function(){
+  var name = document.getElementById("file").value;
+  var content = cm ? cm.getValue() : ta.value;
+  setStatus("保存 " + name + " ...");
+  fetch("/api/save_file", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: name, content: content })
+  }).then(function(r){ return r.json(); }).then(function(j){
+    if (j.ok){ setStatus("已保存 ✓ 预览刷新中…"); document.getElementById("prev").contentWindow.location.reload(); }
+    else { setStatus("保存失败：" + (j.error || "未知")); }
+  }).catch(function(e){ setStatus("保存失败：" + e); });
+});
+document.getElementById("reloadEdit").addEventListener("click", function(){ loadFile(document.getElementById("file").value); });
+document.getElementById("reloadPrev").addEventListener("click", function(){ document.getElementById("prev").contentWindow.location.reload(); });
+function init(){
+  if (window.CodeMirror){
+    cm = CodeMirror.fromTextArea(ta, { mode: ALLOW["index.html"], lineNumbers: true, lineWrapping: true });
+    loadFile("index.html");
+  } else {
+    setStatus("CDN 未加载，已降级为纯文本框（功能正常）");
+    loadFile("index.html");
+  }
+}
+if (window.CodeMirror){ init(); }
+else {
+  var t = setInterval(function(){ if (window.CodeMirror){ clearInterval(t); init(); } }, 300);
+  setTimeout(function(){ if (!window.CodeMirror){ clearInterval(t); init(); } }, 5000);
+}
+</script>
+</body></html>

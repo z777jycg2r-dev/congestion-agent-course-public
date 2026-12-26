@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from engine.adapters import from_mapped_json
 from engine.agent import TrafficAgent
@@ -28,6 +29,49 @@ class ActiveDataTests(unittest.TestCase):
         self.assertIn("天气观测", answer["answer"])
         self.assertNotIn("芝加哥", answer["answer"])
         self.assertFalse(answer["trace"]["query_executed"])
+
+    def test_ambiguous_queries_ask_for_the_missing_detail(self):
+        cases = (("帮我看看有哪里比较慢", "metric"),
+                 ("查一下拥堵", "metric"),
+                 ("那段路怎么样", "road"),
+                 ("那天最堵的是哪段", "date"))
+        for model_enabled in (False, True):
+            llm = Mock() if model_enabled else None
+            if llm is not None:
+                # A bare Mock is not a valid model response: it must produce a
+                # parse_error, not a clarification. Supply explicit structured
+                # plans so this test checks clarification rather than the mock.
+                llm.chat_json.side_effect = [
+                    {"intent_type": "clarify", "confidence": 0.9,
+                     "missing_fields": ["road_id" if missing == "road" else missing],
+                     "reason": "缺少必要条件"}
+                    for _, missing in cases
+                ]
+            agent = TrafficAgent(self.ds, llm=llm)
+            for q, missing in cases:
+                with self.subTest(q=q, model_enabled=model_enabled):
+                    answer = agent.answer(q)
+                    expected_code = "needs_user" if model_enabled else "missing_" + missing
+                    self.assertEqual(answer["result"]["error"]["code"], expected_code)
+                    self.assertFalse(answer["trace"]["query_executed"])
+                    if model_enabled:
+                        expected_field = "road_id" if missing == "road" else missing
+                        self.assertEqual(answer["result"]["plan"]["missing_fields"], [expected_field])
+                        self.assertTrue(answer["trace"]["model_judged"])
+            if llm is not None:
+                # Every typed clarification must first go through model understanding.
+                self.assertEqual(llm.chat_json.call_count, len(cases))
+
+    def test_model_clarification_with_low_confidence_needs_only_one_call(self):
+        model = Mock()
+        model.chat_json.return_value = {
+            "intent_type": "clarify", "confidence": 0.4,
+            "missing_fields": ["要比较的时段"],
+        }
+        result = TrafficAgent(self.ds, llm=model).answer("比较这些道路的数据")
+        self.assertIn("要比较的时段", result["answer"])
+        self.assertFalse(result["trace"]["query_executed"])
+        model.chat_json.assert_called_once()
 
     def test_geojson_uses_only_matching_observations(self):
         geo = {"type": "FeatureCollection", "features": [{

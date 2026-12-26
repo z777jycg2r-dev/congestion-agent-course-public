@@ -1,7 +1,6 @@
 // Optional MapLibre renderer for the LA street-map route. Sensor selection,
 // time and the details card are shared with the offline street drawing.
 (function () {
-  if(forecastMode)return;
   const tools = document.getElementById('basemapTools');
   const container = document.getElementById('map');
   const style = document.getElementById('styleurl');

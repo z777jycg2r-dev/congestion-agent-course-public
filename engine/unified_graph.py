@@ -1,0 +1,695 @@
+# -*- coding: utf-8 -*-
+"""LangGraph conversation pipeline: full context, one planner, validated execution."""
+from __future__ import annotations
+
+import json
+import re
+import threading
+import unicodedata
+from time import monotonic
+from typing import Any, Dict, TypedDict
+
+from langchain_core.messages import AIMessage
+from langgraph.graph import END, START, StateGraph
+from langgraph.prebuilt import ToolNode
+from pydantic import ValidationError
+
+from engine import action_plan, dialogue, day_constraints, intent_planner, knowledge, query_scope, result_tools, task_graph, reply_state
+
+
+class UnifiedState(TypedDict, total=False):
+    agent: Any
+    question: str
+    lang: str
+    road_context: Any
+    signals: Dict[str, Any]
+    scope: query_scope.Scope
+    previous_reply: dict
+    ui_lang: str
+    lang_source: str
+    lang_mode: str
+    history: list
+    last: Dict[str, Any]
+    profile: str
+    ordinal_date: Any
+    plan: Dict[str, Any]
+    validated: Dict[str, Any]
+    error: Dict[str, Any]
+    attempts: int
+    output: Dict[str, Any]
+    views: dict
+    messages: list
+    events: list
+    task_required: bool
+    jobs: list
+    groups: list
+    pending: dict
+    expected: dict
+
+
+def _checkpoint_profile(state: UnifiedState) -> str:
+    """Provide structured state on every turn; no keyword decides whether history exists."""
+    last = state.get("last") or {}
+    result = last.get("result") if isinstance(last.get("result"), dict) else {}
+    compact = {
+        "tool": last.get("tool"),
+        "result_id": last.get("result_id"),
+        "date": last.get("date") or result.get("date"),
+        "date_from": last.get("date_from") or result.get("date_from"),
+        "date_to": last.get("date_to") or result.get("date_to"),
+        "road": last.get("road") or result.get("road"),
+        "sensor_id": last.get("sensor_id") or result.get("sensor_id"),
+        "kind": last.get("kind") or result.get("kind"),
+        "road_search": last.get("road_search") or result.get("road_search"),
+        "task_groups": [g["task"] for g in result.get("groups", []) if isinstance(g,dict) and "task" in g],
+        "ranked_days": result.get("ranked_days") or [],
+        "effective_params": last.get("effective_params") or {},
+        "last_read": last.get("last_read"),
+        "speed_draft": last.get("speed_draft"),
+        "hours_filter": result.get("hours_filter"),
+        "weekdays": result.get("weekdays"),
+        "prior_mean": last.get("prior_mean"),
+        "hour_focus": last.get("hour_focus"),
+    }
+    compact = {key: value for key, value in compact.items() if value not in (None, "", [], {})}
+    facts, ordinal_date, _ = day_constraints.context_facts(state["question"], result)
+    state["ordinal_date"] = ordinal_date
+    profile = state["agent"].describe_data()
+    if compact:
+        profile += "\n\n上一份真实结果（只读检查点，不是本轮新查询）：" + json.dumps(
+            compact, ensure_ascii=False)[:6000]
+    if facts:
+        profile += "\n\n上文实体解析事实：" + facts
+    direction = day_constraints.explicit_day_order(state["question"])
+    if direction:
+        profile += ("\n\n当前句确定性日期排名约束：order=%s（asc=日均速最低=最拥堵；"
+                    "desc=日均速最高=最不拥堵/最畅通）；select_n=1；如要地图则 output=map。" % direction)
+    profile += (
+        "\n\n上下文使用规则：历史每轮都提供。仅当当前句确实指代上文时继承对象；"
+        "新的日期、道路或排名方向覆盖旧值，不得把旧日期当新查询条件。"
+        "若上一句问最不拥堵一天，当前句问最拥堵那天呢，应重新按 order=asc 排名并 output=map，"
+        "不是追问具体日期，也不是复用上一日。"
+        "若上一份结果的 road_search.phase=choose 且给出 candidates/choices，当前句是在选择道路时，"
+        "必须继续 query_tool 道路流程，不得把道路编号或名称当成 chat。"
+        "最堵/最不堵日期排名使用全量207路看板，不使用12路抽样。"
+    )
+    return profile
+
+
+def load_context(state: UnifiedState) -> Dict[str, Any]:
+    agent = state["agent"]
+    # Up to six complete user/assistant turns. Selection is by recency, never by wording.
+    saved = list(agent._history() or [])[-12:]
+    previous = reply_state.previous(saved)
+    history = reply_state.history_messages(saved)
+    last = dict(agent._last_get() or {})
+    next_state = {"history": history, "last": last, "attempts": 0}
+    merged = dict(state)
+    merged.update(next_state)
+    profile = _checkpoint_profile(merged)
+    scope = query_scope.extract(state["question"]).follow(state["question"], last.get("result"))
+    profile = "本轮解析约束（优先于历史，空值表示未知）：" + scope.model_dump_json(exclude_none=True) + "\n" + profile
+    # Only the current session's verified checkpoint can back a read. Never
+    # mix a stale browser card ID with another query's numbers.
+    ctx = getattr(getattr(agent, "_local", None), "action_context", None)
+    views = {}
+    if (scope.can_replay() and not any(last.get(k) for k in ("pending_day","pending_map","road_search"))
+            and (not ctx or ctx.get("result_id") == last.get("result_id"))):
+        views = result_tools.project(last)
+    if views and "hours" in views and last.get("prior_mean"):
+        views.update(result_tools.recent_means(last))
+    if views:
+        profile = result_tools.describe(views) + "\n" + profile
+    return {"history": history, "previous_reply": previous, "last": last, "attempts": 0, "scope": scope, "views": views,
+            "profile": profile, "ordinal_date": merged.get("ordinal_date")}
+
+
+def _road_choice_reply(question, road_state):
+    """Positive proof that a reply names one candidate from the stored choices."""
+    label = unicodedata.normalize("NFKC", question or "").casefold().strip().rstrip("。?!").strip()
+    for name in road_state.get("choices") or []:
+        if isinstance(name, str) and label in (
+                name.casefold(), name.casefold().removesuffix(" freeway")):
+            return True
+    return False
+
+
+def _fault_type(exc):
+    if isinstance(exc, ValueError):
+        return "parse_error"
+    text = (type(exc).__name__ + " " + str(exc)).lower()
+    if "rate" in text and "limit" in text or "429" in text:
+        return "rate_limited"
+    if "timeout" in text or "timed out" in text:
+        return "timeout"
+    if "auth" in text or "401" in text or "403" in text:
+        return "auth_failed"
+    if "balance" in text or "402" in text:
+        return "insufficient_balance"
+    return "model_error"
+
+
+def model_plan(state: UnifiedState) -> Dict[str, Any]:
+    if state["agent"].llm is None or (getattr(state["agent"], "runtime", None) or {}).get("llm") is False:
+        return {"error": {"code": "planner_unavailable", "fault_type": "not_configured"},
+                "attempts": 0}
+    try:
+        plan = intent_planner.build_plan(
+            state["agent"].llm, state["question"], state["agent"].tool_catalog,
+            state.get("profile") or "", history=state.get("history") or [],
+            reply_context=reply_state.planner_context(state))
+        return {"plan": plan, "error": None, "attempts": int(state.get("attempts") or 0) + 1}
+    except ValueError:
+        return {"error": {"code": "invalid_json", "message": "只返回合法的 JSON 对象"}, "attempts": 1}
+    except Exception as exc:
+        return {"error": {"code": "planner_unavailable", "message": str(exc),
+                          "fault_type": _fault_type(exc),
+                          "exception_type": type(exc).__name__},
+                "attempts": int(state.get("attempts") or 0) + 1}
+
+
+def validate_read(state, proposed, signals):
+    q = state["question"]
+    blocked = ("year_out", "region_out", "realtime", "chicago_word", "hard_refusal",
+               "unsupported_metric", "unsupported_condition", "memory_ask")
+    forbidden = (any(signals.get(k) for k in blocked) or not state["scope"].can_replay()
+                 or knowledge.explicit_chat_export(q) or day_constraints.requests_map(q)
+                 or day_constraints.explicit_day_order(q) or "incident" in knowledge.search(q)
+                 or any(word in q for word in action_plan._EXPORT_WORDS))
+    try:
+        if forbidden or proposed.get("intent_type") != "query_tool":
+            raise ValueError("new_query_or_action_required")
+        spec = result_tools.bind(proposed.get("params"), state["views"], q)
+    except ValueError as exc:
+        reason = "invalid_arguments" if isinstance(exc, ValidationError) else str(exc)
+        error = {"code": reason, "message": "检查可用表、操作及范围。不能替换缺失名次或忽略新条件。"}
+        if reason == "rank_out_of_bounds" or state["attempts"] >= 2:
+            error["code"] = "needs_user"
+        return {"validated": None, "error": error}
+    return {"validated": dict(proposed, params=spec.model_dump()), "error": None,
+            "messages": read_messages(spec)}
+
+
+def read_messages(spec):
+    call = dict(name="analyze_result", args={"request": spec.model_dump()}, id="read")
+    return [AIMessage(content="", tool_calls=[call])]
+
+
+def revision_conflict(state):
+    scope, sig, q = state["scope"], state["signals"], state["question"]
+    prior = state.get("previous_reply") or {}
+    source = prior.get("anchor") or prior
+    menu = source.get("kind") in ("dataset_scope", "capability_overview")
+    if (
+        not source.get("answer")
+        or source.get("truncated")
+        or state.get("task_required")
+        or state["plan"].get("tasks")
+        or any(sig.get(k) for k in dialogue.BLOCK)
+        or knowledge.explicit_chat_export(q)
+        or "incident" in knowledge.search(q)
+        or action_plan.card_download(q)
+        or (
+            not menu
+            and (day_constraints.requests_map(q) or action_plan.has_ui_operation(q))
+        )
+    ):
+        return True
+    if not scope.can_replay() and state["plan"].get("format", "auto") == "auto":
+        return True
+    result = state["last"].get("result") or {}
+    if scope.start and scope.bounds != (
+        result.get("date_from") or result.get("date"),
+        result.get("date_to") or result.get("date"),
+    ):
+        return True
+    return bool(
+        scope.relative
+        or scope.issue
+        or scope.roads
+        or scope.site_count
+        or dialogue.offset(q)
+        or dialogue.translated_window(q, result) is not None
+        or (dialogue.NETWORK.search(q) and (result.get("sensor_id") or result.get("road")))
+        or (dialogue.ALL_DAY.search(q) and result.get("hours_filter"))
+        or (scope.sensor and scope.sensor != result.get("sensor_id"))
+        or (scope.hours and tuple(result.get("hours_filter") or ()) != scope.hours)
+        or (scope.weekdays and tuple(result.get("weekdays") or ()) != scope.weekdays)
+    )
+
+
+def validate(state: UnifiedState) -> Dict[str, Any]:
+    if state.get("error") or not state.get("plan"):
+        return {}
+    # Do not allow an edit to replay an old answer under a new query scope.
+    candidate = state["plan"]
+    if candidate.get("intent_type") == "revise_reply" or (
+        candidate.get("intent_type") == "query_tool"
+        and candidate.get("tool") == "analyze_result"
+    ):
+        selection = result_tools.rank_selection(
+            state["question"], state["views"], state["last"], candidate
+        )
+        if selection:
+            return validate_read(
+                state,
+                dict(
+                    candidate,
+                    intent_type="query_tool",
+                    tool="analyze_result",
+                    params=selection,
+                ),
+                state["signals"],
+            )
+    if candidate.get("intent_type") == "revise_reply":
+        if revision_conflict(state):
+            return {
+                "validated": None,
+                "error": {
+                    "code": "revision_conflict"
+                    if state["attempts"] < 2
+                    else "needs_user",
+                    "message": "只能重排已有答复。用户在补答或重申日期、时段、星期或测点请用 query_tool 校验，按上一次查询继承其他条件。事故证据用 knowledge，记忆或导出用相应意图。缺参则澄清。",
+                },
+            }
+        proposal, error = intent_planner.validate_plan(
+            candidate,
+            state["agent"].tool_catalog,
+            dict(state["signals"], question=state["question"]),
+        )
+        return {"validated": proposal, "error": error}
+    state = task_graph.normalize_ranking(state)
+    branch = task_graph.validate(state)
+    if branch is not None:
+        return branch
+    plan = state["plan"]
+    scope = state["scope"]
+    blocked = any(state["signals"].get(k) for k in dialogue.BLOCK)
+    if scope.issue=="subject" and scope.mean and not any(
+            state["signals"].get(k) for k in dialogue.BLOCK if k!="unsupported_condition"):
+        return {"scope":scope,"validated":{"intent_type":"missing_speed_slot"},"error":None}
+    if not blocked and getattr(getattr(state["agent"],"ds",None),"source",None)=="METR-LA":
+        if scope.relative and re.search(r"今年|去年|明年|this year", state["question"],re.I):
+            return {"scope":scope,"validated":{"intent_type":"clarify","reason":"date"},"error":None}
+        extreme = dialogue.hour_extreme(state)
+        if extreme:
+            read = dict(plan,intent_type="query_tool",tool="analyze_result",params=dict(view="hours",op=extreme))
+            return validate_read(state,read,state["signals"])
+        if dialogue.compare_recent(state):
+            recent = dict(plan,intent_type="query_tool",tool="analyze_result",
+                          params=dict(view="recent",op="gap",positions=[1,2],detail=plan.get("detail","normal")))
+            return validate_read(state, recent, state["signals"])
+        scope = dialogue.resolve(state)
+        if scope.issue and not scope.roads and not scope.relative and not dialogue.EXCLUDE.search(state["question"]) and not scope.mean:
+            return {"scope":scope,"validated":{"intent_type":"clarify","reason":scope.issue},"error":None}
+        if scope.mean and scope.issue in ("time","date","subject") and not scope.relative and not scope.roads:
+            return {"scope":scope,"validated":{"intent_type":"missing_speed_slot"},"error":None}
+        if ((scope.mean and scope.start and scope.start == scope.end and not scope.roads) or scope.rank_count or scope.site_count) and not scope.issue and not scope.relative:
+            if plan.get("intent_type") in ("query_tool","clarify","result_action","refuse_out_of_scope","chat","system_meta"):
+                plan = dict(plan,intent_type="query_tool",tool="dashboard_stats")
+    updated = _validate(dict(state,scope=scope,plan=plan))
+    if updated.get("error") and state["attempts"]<2:
+        return updated
+    return dict(updated,scope=scope)
+
+
+def _validate(state: UnifiedState) -> Dict[str, Any]:
+    if (state.get("error") or {}).get("code") in ("planner_unavailable", "invalid_json"):
+        return {}
+    signals = dict(state.get("signals") or {})
+    signals["question"] = state["question"]
+    signals["unified_graph"] = True
+    if state.get("ordinal_date"):
+        signals["ordinal_date"] = state["ordinal_date"]
+    # Presentation is context too. If the previous real result was a ranked-day
+    # map, a new opposite ranking continues that map unless the user explicitly
+    # asks for another representation. Only the presentation is inherited: the
+    # old date remains a read-only checkpoint and can never become a new filter.
+    last = state.get("last") or {}
+    last_result = last.get("result") if isinstance(last.get("result"), dict) else {}
+    question = state["question"]
+    if (last_result.get("kind") == "daily_speed_map"
+            and (day_constraints.explicit_day_order(question) or state["scope"].rank_order)
+            and not any(word in question for word in ("表格", "文字", "曲线", "不要地图"))):
+        signals["repeat_rank_map"] = True
+    road_state = last_result.get("road_search") or last.get("road_search") or {}
+    signals["pending_road_date"] = road_state.get("phase") == "date"
+    scope = state["scope"]
+    signals["scope_bounds"] = scope.bounds
+    if scope.mean and scope.start and scope.start==scope.end and (
+            dialogue.offset(question) or re.search(r"(?:最后一|最末一|第一)天",question)):
+        signals["question"] = scope.start.isoformat()
+    proposed = state.get("plan") or {}
+    if knowledge.export_help(question):
+        return {"validated": {"intent_type": "export_help"}, "error":None}
+    # compare_periods has no parameters and exactly one fixed pair of windows.
+    # Reuse its materialized card when the requested second step can run there.
+    # Never generalize this to tools whose source data or arguments vary.
+    if (proposed.get("intent_type") == "query_tool" and proposed.get("analysis")
+            and proposed.get("tool") == last.get("tool") == "compare_periods"
+            and not proposed.get("params") and last.get("result_id")
+            and {"change", "level"} <= state["views"].keys()
+            and not re.search(r"重查|重新|重算|刷新|refresh|recalculate|again|tính lại", question, re.I)):
+        read = dict(proposed, tool="analyze_result", params=proposed["analysis"])
+        return validate_read(state, read, signals)
+    # Only protect operations with UI side effects. A request to interpret
+    # a value can legitimately resolve to a read or a knowledge lookup.
+    if (state["views"] and proposed.get("intent_type") in ("knowledge", "result_action")
+            and action_plan.explains_metric(question) and not knowledge.search(question)):
+        active = (last.get("last_read") or {}).get("view")
+        if active in state["views"] or len(state["views"]) == 1:
+            proposed = dict(proposed, intent_type="query_tool", tool="analyze_result",
+                            params=dict(view=active if active in state["views"] else next(iter(state["views"])),op="basis"))
+    if (proposed.get("intent_type") == "knowledge" and state["views"]
+            and knowledge.lookup_terms(question) is None and state["attempts"] == 1):
+        return {"validated": None, "error": {
+            "code": "no_retrieval_target",
+            "message": "知识库没有匹配的检索对象。若在比较已列数据，用 analyze_result。"
+                       "两个周榜是否同一测点用 leaders。不可从数据推出原因，无法回答就澄清。"}}
+    if proposed.get("tool") == "analyze_result":
+        return validate_read(state, proposed, signals)
+    positions = result_tools.positions_in(question)
+    if (len(positions)==1 and "days" in state["views"] and day_constraints.requests_map(question)
+            and len(state["views"]["days"])>1 and not knowledge.search(question)
+            and not day_constraints.explicit_day_order(question)
+            and proposed.get("intent_type") in ("query_tool","result_action")
+            and not any(signals.get(k) for k in ("hard_refusal","region_out","realtime","year_out","unsupported_metric","chicago_word"))):
+        days = state["views"]["days"]
+        if not 1 <= positions[0] <= len(days):
+            return {"validated":None,"error":{"code":"needs_user","message":"日期排名超出原卡范围"}}
+        return {"validated":{"intent_type":"map_ranked_date","date":days[positions[0]-1]["label"]},"error":None}
+    if getattr(getattr(state["agent"], "ds", None), "source", None) == "METR-LA":
+        if signals.get("year_out") or (signals.get("chicago_word") and
+                                      "chicago_query" not in state["agent"].tool_catalog):
+            proposed = dict(proposed, intent_type="refuse_out_of_scope", tool=None, params={})
+        else:
+            # Use the same eligibility checks as execution. A dated map or site
+            # extremum has a known date and cannot be a ranking across days.
+            if scope.start and scope.start == scope.end:
+                from engine.direct_queries import dated_site_match
+                signals["dated_observation"] = bool(
+                    state["agent"]._map_date_params(question) or dated_site_match(question))
+            proposed = scope.resolve_plan(proposed, question, signals)
+    proposed = scope.bind(proposed)
+    validated, error = intent_planner.validate_plan(
+        proposed, state["agent"].tool_catalog, signals)
+    # A low speed is not incident evidence. The curated incident note is the
+    # only grounded answer to an accident-confirmation question.
+    if (not error and validated and not signals.get("year_out")
+            and not signals.get("chicago_word") and "incident" in knowledge.search(question)
+            and validated.get("intent_type") != "knowledge"):
+        validated = None
+        error = {"code": "incident_evidence_required",
+                 "message": "事故确认必须依据 incident 证据说明，不得由速度结果推断或重算",
+                 "expected_intent": "knowledge"}
+    # A command that operates on a trusted stored result must never become a
+    # new map/query and overwrite that result. This is an execution-integrity
+    # check, not a pre-model route: the model has already planned this turn.
+    local = getattr(state["agent"], "_local", None)
+    action_context = getattr(local, "action_context", None)
+    chat_export = knowledge.explicit_chat_export(question)
+    if not error and validated and chat_export and validated["intent_type"] != "meta_export":
+        validated = None
+        error = {"code": "chat_export_required", "expected_intent": "meta_export",
+                 "message": "导出的是当前会话，不是单张结果卡"}
+    if not error and validated and validated.get("intent_type") == "meta_export" and not (
+            chat_export or knowledge.is_chat_export(question)):
+        validated = None
+        error = {"code":"missing_export_request","message":"没有明确请求导出对话"}
+    if not error and validated and action_context and not chat_export:
+        should_use_stored = scope.can_replay() and action_plan.should_handle(question, action_context)
+        if (validated.get("intent_type") != "result_action" and should_use_stored
+                and action_plan.has_ui_operation(question)):
+            validated = None
+            error = {"code": "stored_result_action_required",
+                     "message": "该句是在操作上一份可信结果，不得发起新查询或覆盖旧结果",
+                     "expected_intent": "result_action"}
+        elif validated.get("intent_type") == "result_action" and not should_use_stored:
+            validated = None
+            error = {"code": "stored_result_action_not_applicable",
+                     "message": "该句包含新的计算/知识请求，不是对上一份结果的纯操作",
+                     "expected_intent": "query_tool 或 knowledge"}
+    # Asking what the system actually remembers is different from asking
+    # whether it can understand language. The positive memory signal comes
+    # from the existing session-facts guard, not from confidence thresholds.
+    if (not error and validated and proposed.get("topic") == "language"
+            and validated["intent_type"] in ("memory","system_meta","chat")):
+        validated = dict(validated, intent_type="system_meta")
+    elif not error and validated and signals.get("memory_ask") \
+            and validated.get("intent_type") != "memory":
+        validated = None
+        error = {"code": "memory_facts_required",
+                 "message": "用户在索取当前会话真实记忆，应返回 memory 而非系统能力说明",
+                 "expected_intent": "memory"}
+    if not error and validated and road_state.get("choices") \
+            and validated.get("intent_type") != "query_tool" \
+            and _road_choice_reply(question, road_state):
+        validated = None
+        error = {"code": "road_selection_required",
+                 "message": "上一份结果正在等待选路，当前句命中道路候选，必须继续道路流程",
+                 "expected_intent": "query_tool",
+                 "road_search": road_state}
+    # A bare numeric turn may be a road/sensor choice, a count, or a date
+    # fragment. Without a positive candidate match the model must use the
+    # stored context or clarify; it is neither a greeting nor a stored-result
+    # UI action by itself.
+    if not error and validated \
+            and validated.get("intent_type") not in ("query_tool", "clarify") \
+            and re.fullmatch(r"[0-9]{1,12}", question.strip()):
+        validated = None
+        error = {"code": "numeric_context_required",
+                 "message": "纯数字输入需要结合上下文解析，不得当成寒暄",
+                 "expected_intent": "query_tool 或 clarify"}
+    # A second malformed/non-executable model plan is a model/protocol failure,
+    # not proof that the user's wording was unclear. Preserve the validation
+    # evidence and allow only the explicitly labelled post-failure fallback.
+    if error and int(state.get("attempts") or 0) >= 2 and error.get("code") not in (
+            "rank_map_conflict", "rank_order_conflict", "range_overflow", "dated_map_required",
+            "rank_map_required", "day_count_mismatch", "single_day_conflict"):
+        error = {"code": "planner_unavailable", "fault_type": "invalid_schema",
+                 "message": "model plan failed validation after one repair",
+                 "validation_error": error}
+        validated = None
+    if validated and proposed != state.get("plan"):
+        validated["scope_adjusted"] = True
+        validated["proposed_tool"] = (state.get("plan") or {}).get("tool")
+        validated["proposed_intent"] = (state.get("plan") or {}).get("intent_type")
+    if validated:
+        validated["detail"] = proposed.get("detail","normal")
+    return {"validated": validated, "error": error}
+
+
+def repair_plan(state: UnifiedState) -> Dict[str, Any]:
+    try:
+        plan = intent_planner.build_plan(
+            state["agent"].llm, state["question"], state["agent"].tool_catalog,
+            state.get("profile") or "", error=state.get("error"),
+            history=state.get("history") or [],reply_context=reply_state.planner_context(state))
+        return {"plan": plan, "error": None, "attempts": int(state.get("attempts") or 0) + 1}
+    except Exception as exc:
+        return {"error": {"code": "planner_unavailable", "message": str(exc),
+                          "fault_type": _fault_type(exc),
+                          "exception_type": type(exc).__name__},
+                "attempts": int(state.get("attempts") or 0) + 1}
+
+
+def route_after_validate(state: UnifiedState) -> str:
+    error = state.get("error") or {}
+    repairable = error.get("code") not in ("planner_unavailable", "low_confidence", "needs_user")
+    if error and repairable and int(state.get("attempts") or 0) < 2:
+        return "repair_plan"
+    if not error and state.get("output"):
+        return "present"
+    if not error and state.get("jobs"):
+        return "execute_task"
+    if not error and state.get("messages"):
+        return "read_result"
+    if not error and (state.get("validated") or {}).get("intent_type") in reply_state.INTENTS:
+        return "conversation"
+    return "execute"
+
+
+def handle_conversation(state: UnifiedState) -> Dict[str, Any]:
+    """A read-only branch. Editing a reply must not run the data pipeline."""
+    proposal = state.get("plan") or {}
+    spec = reply_state.Presentation.model_validate(proposal)
+    validated = dict(state["validated"], **spec.model_dump(), detail=proposal.get("detail","normal"))
+    if validated["intent_type"] == "revise_reply":
+        validated["format"] = reply_state.resolve_format(validated)
+    out = state["agent"]._unified_dispatch(dict(state, validated=validated))
+    trace = out.setdefault("trace", {})
+    trace.setdefault("intent_plan",validated)
+    trace.setdefault("query_executed",False)
+    trace["reply_context_supplied"] = bool(state.get("previous_reply"))
+    return {"output":out, "validated":validated}
+
+
+def execute(state: UnifiedState) -> Dict[str, Any]:
+    output = state["agent"]._unified_dispatch(state)
+    result = {"output": output}
+    analysis = (state.get("plan") or {}).get("analysis")
+    if output.get("tool")=="observed_speed" and re.search(r"最快|最高时速|fastest|best time",state["question"],re.I) and not re.search(r"最慢|最低|slowest",state["question"],re.I):
+        analysis = dict(view="hours",op="max")
+    if ((state.get("validated") or {}).get("intent_type") == "query_tool"
+            and (output.get("trace") or {}).get("query_executed")
+            and output.get("tool") in ("compare_periods", "dashboard_stats", "observed_speed")):
+        # Bind against the *new* materialized result. Old views must never
+        # fill a missing column or a missing row on the new card.
+        views = result_tools.project(output)
+        previous = (state["last"].get("result") or {}).get("analysis")
+        analysis = result_tools.derive_request(analysis, views, state["question"], previous)
+        if not analysis:
+            return result
+        try:
+            spec = result_tools.bind(analysis, views, state["question"])
+        except ValueError:
+            output["trace"]["analysis_status"] = "unavailable"
+        else:
+            result.update(views=views, messages=read_messages(spec))
+    return result
+
+
+def analysis_note(lang):
+    return {"zh": "已保留查询结果，但这些数据不足以完成追加分析。",
+            "vi": "Đã giữ kết quả, nhưng chưa đủ dữ liệu để phân tích thêm."}.get(
+                lang, "The result is available, but the requested analysis could not be verified.")
+
+
+def present(state):
+    if state.get("messages"):
+        msg = state["messages"][-1]
+        if "output" in state:
+            fresh = state["output"]
+            fresh["trace"]["analysis_status"] = msg.status
+            if msg.status == "success":
+                fresh["result"]["analysis"] = msg.artifact
+                fresh["answer"] = msg.content + "\n\n" + fresh["answer"]
+            else:
+                fresh["answer"] += "\n\n" + analysis_note(state["lang"])
+            return {"output": fresh}
+        rid = state["last"].get("result_id")
+        ok = msg.status == "success"
+        result = dict(kind="result_analysis", source_result_id=rid, needs_user=not ok,
+                      query_executed=False, **(msg.artifact or {}))
+        note = {"zh":"原卡没有足够的有效数据，无法比较。",
+                "vi":"Không đủ dữ liệu để so sánh."}.get(state["lang"],"Not enough valid values to compare.")
+        answer = msg.content if ok else note
+        source = state["last"].get("result") or {}
+        if ok and result["view"] == "hours" and source.get("date"):
+            answer = f"{source['date']} · {source.get('scope_label') or ''}\n\n{answer}"
+        out = dict(answer=answer, tool="general", via="result-analysis",
+                   result=result, result_id=rid, synth_via="verified-facts", planner_status="ok",
+                   tool_status="ok" if ok else "failed",
+                   trace=dict(tool="analyze_result", source_result_id=rid, query_executed=False,
+                              intent_plan=state["validated"], tool_status=msg.status))
+    else:
+        out = state["output"]
+        detail = (state.get("plan") or {}).get("detail")
+        text = result_tools.summary(out, state["lang"], detail, state["question"])
+        if text:
+            out = dict(out, answer=text, synth_via="verified-facts")
+    if (out.get("trace") or {}).get("analysis_status") == "unavailable":
+        out["answer"] += "\n\n" + analysis_note(state["lang"])
+    if state.get("views") and (out.get("result") or {}).get("kind") == "intent_clarify":
+        positions = result_tools.positions_in(state["question"])
+        largest = max(map(len, state["views"].values()))
+        if positions and max(positions)>largest and state["lang"]=="zh":
+            out["answer"] = f"这张卡最多列到第 {largest} 名，没有第 {max(positions)} 名。请选一个已列出的名次。"
+    return {"output":out}
+
+
+def measured(node_name, fn):
+    # Keep only timing and machine-readable codes. No prompts, responses or credentials.
+    def invoke(state):
+        start = monotonic()
+        result = fn(state)
+        event = dict(node=node_name, ms=round((monotonic()-start)*1000))
+        error = result.get("error") or {}
+        if error:
+            event["error"] = (error.get("validation_error") or error).get("code")
+        if result.get("plan"):
+            name = result["plan"].get("tool")
+            if isinstance(name, str) and (name in intent_planner.TOOL_PARAMS or name == "analyze_result"):
+                event["proposed_tool"] = name
+        return dict(result, events=state.get("events", []) + [event])
+    return invoke
+
+
+def after_task(state):
+    if state.get("error"):
+        return "repair_plan"
+    if state.get("output"):
+        return "present"
+    if len(state["groups"]) < len(state["jobs"]):
+        return "execute_task"
+    return "merge_results"
+
+
+def _compile():
+    graph = StateGraph(UnifiedState)
+    graph.add_node("load_context", measured("load_context", load_context))
+    graph.add_node("model_plan", measured("model_plan", model_plan))
+    graph.add_node("validate", measured("validate", validate))
+    graph.add_node("repair_plan", measured("repair_plan", repair_plan))
+    graph.add_node("conversation", measured("conversation", handle_conversation))
+    graph.add_node("execute", measured("execute", execute))
+    reads = ToolNode([result_tools.analyze_result], handle_tool_errors=(ValueError,))
+    graph.add_node("read_result", measured("read_result", reads.invoke))
+    graph.add_node("present", measured("present", present))
+    for step in (task_graph.execute_task, task_graph.verify_task, task_graph.merge_results):
+        graph.add_node(step.__name__, measured(step.__name__, step))
+    graph.add_edge("execute_task","verify_task")
+    graph.add_conditional_edges("verify_task", after_task, ["execute_task","repair_plan","merge_results","present"])
+    graph.add_edge("merge_results","present")
+    graph.add_edge(START, "load_context")
+    graph.add_edge("load_context", "model_plan")
+    graph.add_edge("model_plan", "validate")
+    graph.add_conditional_edges("validate", route_after_validate,
+                                ["repair_plan", "execute", "read_result", "execute_task", "conversation", "present"])
+    graph.add_edge("conversation", "present")
+    graph.add_edge("repair_plan", "validate")
+    graph.add_conditional_edges("execute", lambda s: "read_result" if s.get("messages") else "present",
+                                ["read_result", "present"])
+    graph.add_edge("read_result", "present")
+    graph.add_edge("present", END)
+    return graph.compile()
+
+
+_COMPILED = None
+_LOCK = threading.Lock()
+
+
+def run_unified(agent, question, lang="zh", road_context=None):
+    global _COMPILED
+    if _COMPILED is None:
+        with _LOCK:
+            if _COMPILED is None:
+                _COMPILED = _compile()
+    local = getattr(agent,"_local",None)
+    initial = {
+        "ui_lang":getattr(local,"ui_lang",None) or lang or "zh",
+        "lang_source":getattr(local,"lang_source",None) or "question",
+        "lang_mode":getattr(local,"lang_mode",None) or "auto",
+        "agent": agent, "question": question, "lang": lang or "zh",
+        "road_context": road_context, "signals": agent._signals(question),
+    }
+    state = _COMPILED.invoke(initial,config={"recursion_limit":32})
+    out = state["output"]
+    trace = out.setdefault("trace", {})
+    act = (state.get("plan") or {}).get("act")
+    if act in dialogue.ACTS:
+        trace["dialogue_act"] = act
+    trace["query_scope"] = state["scope"].model_dump(mode="json", exclude_none=True)
+    trace.update({
+        "orchestrator": "langgraph",
+        "steps": state["events"],
+        "graph_nodes": [e["node"] for e in state["events"]],
+        "planner_attempts": state.get("attempts") or 0,
+        "history_messages": len(state.get("history") or []),
+        "checkpoint_supplied": bool(state.get("last")),
+        "model_judged": not bool((state.get("error") or {}).get("code") == "planner_unavailable"),
+    })
+    if (state.get("error") or {}).get("code") == "planner_unavailable":
+        trace["model_judged"] = False
+        trace.setdefault("fault_type", (state.get("error") or {}).get("fault_type") or "model_error")
+    return out

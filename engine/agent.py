@@ -16,11 +16,13 @@ import json
 import os
 import re
 import threading
-from datetime import datetime, timezone
+from functools import lru_cache
+from datetime import datetime, timezone, timedelta
 
 from engine.llm_client import SJTUClient
 from engine.plan import split_subquestions
-from engine import hourly_speed, replay, direct_queries
+from engine import hourly_speed, knowledge, road_search, action_plan
+from engine.speed_metrics import Metric, SpeedPlan
 from engine.tools import (analyze_time_slots_tool, capability_tool, compare_periods,
                           daily_profile_tool, detect_anomalies_tool, predict_traffic,
                           query_traffic, retrieve_measures, road_dossier_tool,
@@ -64,7 +66,11 @@ def _dashboard_intent(question):
     kpi = any(k in q for k in ("有效观测", "可用率", "完整率", "平均速度",
                                "均速", "观测总数", "记录总数", "传感器总数"))
     # 「某天低速 Top10」：带合法日期 + 低速/排名，走按日 × 传感器 的看板数据。
-    _has_date = bool(re.search(r"20\d{2}-\d{2}-\d{2}", q))
+    # 2026-12-21 A45 值守补：M-D 写法（5-12）也纳入 _has_date，否则「全量207路
+    # 5-12低速Top10」因 _has_date=False 进看板后 date 抽不到 → 退化全期（日期丢失）。
+    # 严格边界 (?<![\d\-/])...(?<![\d\-/]) 防止吃掉 2012-05-12 / 5-12到5-15 的一段。
+    _MD_DATE = r"(?<![\d\-/])(\d{1,2})-(\d{1,2})(?![\d\-/])"
+    _has_date = bool(re.search(r"20\d{2}-\d{2}-\d{2}", q) or re.search(_MD_DATE, q))
     _rank_words = any(k in q for k in ("低速", "最慢", "最低", "top10", "top 10", "排名"))
     _day_rank = _has_date and _rank_words
     # 看板 + 具体日期（即便日期越界）也要交给看板工具，由它按 2012-03-01~06-27
@@ -94,6 +100,12 @@ def _dashboard_intent(question):
     dates = re.findall(r"(20\d{2}-\d{2}-\d{2})", q)
     if dates:
         date = dates[0]
+    else:
+        # A45：M-D（5-12）无年份时补数据集年份 2012，与 day_constraints 区间修复一致。
+        # 月/日合法性校验，避免把 99-99 之类误当日期；完整日期优先，避免被截段。
+        _md = re.search(_MD_DATE, q)
+        if _md and 1 <= int(_md.group(1)) <= 12 and 1 <= int(_md.group(2)) <= 31:
+            date = "2012-%02d-%02d" % (int(_md.group(1)), int(_md.group(2)))
     sid = None
     ms = re.search(r"(7\d{5})", q)
     if ms:
@@ -174,8 +186,59 @@ def _is_site_link_question(question):
     # 数据出处/文献链接是另一类元问题，交给既有 source 守门
     if any(k in q for k in ("出处", "来源链接", "文献", "论文", "引用")):
         return False
+    # 2026-12-14：删掉过宽的「给我看看」。5 轮会话里「能把中间任意挑一天
+    # 给我看看拥堵情况的地图吗」靠这四个字被判成要站内链接，生成层随即
+    # 编出「我就取 2012-05-01 来出图」——实际没执行任何工具。链接意图
+    # 必须有明确的页面/入口词，不能见到「给我看看」就当成要网址。
     return any(k in q for k in ("跳转链接", "链接", "网址", "地址", "打开看板",
-                               "怎么看", "在哪看", "给我看看", "进看板", "页面入口"))
+                               "怎么看", "在哪看", "进看板", "页面入口",
+                               "看板页", "地图页", "给我看看看板", "给我看看页面",
+                               "给我看看入口", "页面在哪", "入口在哪"))
+
+
+def _false_promise_hit(text):
+    """检出「本轮没调工具却声称已经/马上执行」的空头承诺片段。
+
+    2026-12-14：5 轮真实会话第 2 轮与公网复现都出现过「我就取 2012-05-01 来出图」，
+    而 query_executed=false。这类话不是数字错误，是**动作虚假**，用户会等一张永远
+    不会出现的图。提示词已加硬约束，但模型不保证遵守，故保留一层可判定的兜底：
+    命中就丢弃模型正文、改用代码实算的事实文本，并在 trace 记下命中片段。
+    """
+    t = text or ""
+    if not t:
+        return ""
+    for p in (
+        re.compile(r"已(?:经)?(?:为你|帮你|给您|替你)?(?:生成|绘制|渲染|出图|画出)"),
+        re.compile(r"我(?:现在)?就(?:取|按|用)[^。；\n]{0,24}(?:出图|画出|生成|渲染)"),
+        re.compile(r"由(?:工具|系统|程序)实际(?:绘制|生成|渲染)"),
+        re.compile(r"马上(?:为|给)你(?:生成|出图|画|渲染)"),
+        re.compile(r"(?:现在|此刻)就(?:给|为)你(?:出图|生成|画|渲染)"),
+    ):
+        m = p.search(t)
+        if m:
+            return m.group(0)
+    return ""
+
+
+def _answer_result_mismatch(answer, result):
+    """检出「正文说模型没调通，结果类型却是正常回答」的自相矛盾。
+
+    2026-12-14 留出集实测一次：`数据是谁提供的` 返回
+    via=llm-intent / kind=dataset_scope / query_executed=False，
+    正文却是 planner_unavailable 分支的
+    「这一句没能调用到模型来理解：模型接口超时…」。
+    两次定向验证都没复现（干净历史、手动注入该文案作上一轮历史都不复现），
+    所以这里不做根因断言，只把这条矛盾文案挡在用户之外。
+    返回命中的片段（供 trace 留证），无命中返回空串。
+    """
+    t = str(answer or "")
+    if not t or "没能调用到模型" not in t:
+        return ""
+    kind = (result or {}).get("kind") if isinstance(result, dict) else None
+    # 澄清卡（intent_clarify）说这句是正常的；其它 kind 用它就是自相矛盾。
+    if kind == "intent_clarify":
+        return ""
+    return t[:120]
 
 
 def _site_links_answer(question, last=None):
@@ -269,9 +332,8 @@ TOOL_CATALOG = {
                      "把同一条路的观测概况、周度变化、时段画像、异常突变、短时预测基线、"
                      "逐小时曲线与真实经纬度汇总成一份有证据的档案，每节标明来源工具与参数，"
                      "并明确列出不包含的内容。需要 road_id；可从上文指代或恶化第一名解析。"),
-    "composite": ("复合问句拆解：一句话里含多个独立子问题（如「哪些路恶化最明显？"
-                  "主要发生在什么时段？有哪些疏导措施？」）时，依次规划并执行多件工具，"
-                  "每步独立带证据溯源，最后汇总成一份有数据依据的诊断与建议。"),
+    "composite": ("旧版诊断流程，统一规划器不直接调用。复合看板用 dashboard_stats 的 tasks，"
+                  "支持全网日期排名、单日均速和低速测点，最多四步。"),
 }
 
 _ROAD_KEYWORDS = ("道路", "路", "传感器", "sensor", "路段")
@@ -301,7 +363,9 @@ _CHAT_INTENTS = (
     ("followup", ("为什么", "什么意思", "详细说", "详细讲", "展开说", "展开讲",
                   "再说说", "再说一下", "解释一下", "解释下", "怎么算", "凭什么",
                   "依据是什么", "可信吗", "真的吗", "刚才是", "上面那",
-                  "接着说", "继续说", "那然后呢")),
+                  "接着说", "继续说", "那然后呢",
+                  # 2026-12-20 值守补：复述上一轮的真实口语说法（探查 H 组）。
+                  "刚才答的", "你刚才答", "答的是啥", "回答的是啥")),
     ("thanks", ("谢谢", "感谢", "多谢", "thx", "辛苦了", "麻烦了")),
     ("feedback", ("不错", "很好", "挺好", "厉害", "太棒", "好用", "牛啊", "牛逼",
                   "垃圾", "不行啊", "太差", "没用", "好笨", "真笨", "没听懂",
@@ -348,6 +412,55 @@ _MEMORY_ASK_WORDS = (
     "记得刚才说", "之前说过什么", "刚才说过什么", "我打过招呼", "打过招呼",
     "有限制", "什么限制", "限制是什么", "有什么限制", "怎么就有限制",
     "上限是什么", "有什么上限", "能存多少",
+    # 2026-12-19："你没有上下文吗/你听懂了吗"是质疑系统状态，不是数据查询。
+    "没有上下文", "没上下文", "没有记忆", "你记得我", "你在听吗",
+    "你记住了", "有上下文吗", "重复我的问题", "重复我说", "我刚才问",
+    "有记忆吗", "你记得住吗", "记得住吗", "有记忆",
+
+    "记得我刚才", "你说什么了", "你记得什么",
+    # 2026-12-20 值守补："说说你记的"是追问系统记住的 scope，报真实内容（探查 H 组）。
+    "说说你记", "你记的", "说说记得",
+    # 2026-12-20 B 班补：否定式 meta（你是不是忘了/你不记得了吧）同属质疑系统记忆，
+    # 必须与"没有记忆"一样报真实 scope，不能掉进 capability（探查 L2/L3）。
+    "你是不是忘了", "你忘了", "你不记得",
+    # 2026-12-20 B 班 09:33 补：更多口语质疑记忆变体（探查 B 组）。
+    # "失忆/也不记得/记住了啥"只用于质疑系统记忆，不可能出现在交通数据查询里，无误伤风险。
+    "失忆", "也不记得", "记住了啥",
+    # 2026-12-20 B 班 11:33 补：误导式 meta（我没告诉你/我没说过）与索取记忆的新措辞
+    # （把上下文念一遍/上下文是什么/刚才哪条路来着）。都是质疑或索取系统记住的内容，
+    # 必须报真实 scope。子串不含日期与编号，不会误伤「你记错了，是5-13」这类更正场景。
+    "没告诉你", "我没说过", "上下文念", "上下文是什么", "哪条路来着",
+    # 2026-12-20 A 班 12:07 补：更多口语化质疑/索取系统记忆的变体（探查 A 组）。
+    # "脑子里/复述一下/上一句/上下文里/你记着/都聊了啥/把记住的"都专指系统自身记忆，
+    # 不会出现在交通数据查询里；子串不含日期与编号，不误伤更正场景。
+    "脑子里", "复述一下", "上一句", "上下文里", "你记着", "都聊了啥", "把记住的",
+    # 2026-12-20 A 班 13:06 补：更多索取系统记忆的口语变体（探查 A 组）。
+    # "刚记住/现在记着/哪天来着/上下文说/你说的日期/之前那条是哪天"都专指系统自身记忆，
+    # 不含日期数字与编号，不误伤"你记错了是5-13"这类更正场景与数据查询。
+    "刚记住", "现在记着", "哪天来着", "上下文说", "你说的日期", "之前那条是哪天",
+    # 2026-12-20 B 班 13:33 补：更多口语化质疑/索取系统记忆变体（探查 C 组）。
+    # 全部用带宾语的专指子串，避免误伤"复盘一下这周路况/听到我说堵不堵"等数据查询。
+    # 不含日期数字与编号，不误伤更正场景。
+    "都记得啥", "记了些什么", "听到我说什么", "掌握的信息有",
+    "复盘一下我们", "复盘一下刚才",
+    # 2026-12-20 A 班 14:10 补：更多索取系统记忆的口语变体（探查 A 组）。
+    # 全部带宾语的专指子串，不含日期数字与编号、不含"是哪"这类可接数据查询的裸疑问词：
+    # "那天是哪天"只命中"你说的那天是哪天"这类问日期本身，"你说的那天最堵的是哪条路"
+    # 这类用上文日期查数据的句子不含它，不误伤；更正场景由 _is_memory_ask_question 守卫排除。
+    "先前记的", "还原一下我们", "刚才聊到", "那天是哪天",
+    "刚才那句", "回忆一下我们", "刚说到几号", "你记得上次",
+    # 2026-12-20 B 班 14:33 补：又一批索取系统记忆的口语变体（探查 A 组）。
+    # 全部用带疑问终止词（来着/是哪天）的完整专指串，实测 20 条数据查询/更正/操作
+    # guard 零误伤：数据查询会在疑问词后接名词（"之前聊的啥路最堵"），不含本批完整串。
+    # A5"回忆下刚才"/A6"再说一遍我问的啥"/A7"问的是几号"因词尾可被数据查询复用
+    # （天然歧义）放弃，见值守日志。
+    "之前聊的啥来着", "先前记住的是哪天", "刚才说的是哪天",
+    "之前那轮我提的日期", "刚记下的日期是哪天",
+    # 2026-12-21 A 班值守第 53 轮补："您记得用的/您用的"礼貌主语变体（您记得用的是
+    # 哪个工具吗）此前路由层只有"你记得"、无"您记得...工具"，unmatched 走 capability
+    # 安全拒绝，与"你记得用的是哪个工具吗"进 meta 报真实 scope 行为不一致。补专指子串
+    # （不含数据词、不含日期），回答层 _A53_TOOL_RE 整句锚定才是精度闸门。
+    "您记得用的", "您用的什么工具",
 )
 
 
@@ -404,6 +517,21 @@ def _is_memory_ask_question(question):
     q = re.sub(r"\s+", "", (question or "").lower())
     if not q:
         return False
+    # 2026-12-20 A 班 13:xx 补：更正场景排除。
+    # "你说的日期改成5-13/你刚记住的日期改成5-9"虽命中索取记忆子串，但带
+    # "改成/改为/换成/换为"且给了阿拉伯数字新日期，是明确更正指令，必须让
+    # 正常日期解析接管，不能被 meta 守卫吞掉报旧 scope。中文疑问词
+    # "是几号/是几月几号/哪天"不含更正标记与阿拉伯数字，不受此排除影响。
+    # 2026-12-21 A57 值守补：原守卫只认阿拉伯 \d{1,4}[-/.]\d{1,2}，
+    # "你说的日期改成五月十三/改成5月13日"这类中文数字或"M月D日"更正句
+    # 因无阿拉伯 M-D 未被排除 → 误判 meta 报旧 scope，更正静默失败（诚实 bug）。
+    # 复用 _extract_date 现成的三种日期模式扩展排除，不另造正则；纯疑问
+    # "你说的日期是五月十三吗"无更正动词，不受影响（预判 11 命中+12 零误伤）。
+    if (any(k in q for k in ("改成", "改为", "换成", "换为"))
+            and (re.search(r"\d{1,4}[-/.]\d{1,2}", q)
+                 or re.search(r"\d{1,2}\s*月\s*\d{1,2}", q)
+                 or re.search(r"[一二三四五六七八九十]{1,3}\s*月\s*[一二三四五六七八九十]{1,3}", q))):
+        return False
     return any(k in q for k in _MEMORY_ASK_WORDS)
 
 
@@ -450,6 +578,12 @@ def _is_general_knowledge_question(question):
 # 芝加哥已通过 chicago_query 旁路接入（真实 CSV），与未接入地区严格区分。
 # 只有明确指向芝加哥的数据/地图问句才走旁路；纯寒暄不抢。
 _CHICAGO_WORDS = ("芝加哥", "chicago", "库克县", "cook county")
+# 只存在于芝加哥旁路表、METR-LA 里根本没有的字段。
+# 2026-12-14：用于年份守门——句子里出现这些字段时，年份不能只按 METR-LA 的
+# 2012 判越界（事故/许可表覆盖 2015–2026）。刻意不含「速度/地图/数据」这类
+# 两套数据都有的词，否则会把洛杉矶的车速/地图问句也放过去。
+_CHICAGO_ONLY_FIELDS = ("事故", "车祸", "撞车", "追尾", "碰撞", "许可",
+                        "施工", "街道", "填报成因", "成因", "crash", "permit")
 _CHICAGO_DATA_WORDS = (
     "事故", "车祸", "撞车", "成因", "许可", "施工", "街道", "路段", "地图",
     "标出", "标注", "高亮", "分布", "统计", "多少", "哪个", "哪些", "数量",
@@ -532,7 +666,107 @@ def _is_unsupported_metric_question(question):
         return True
     volume = any(k in q for k in ("交通量", "车流量", "流量"))
     temporal = any(k in q for k in ("变化", "动态", "逐时", "按小时", "时间序列"))
-    return bool(volume and temporal)
+    return bool(volume and (temporal or re.search(r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}", q)))
+
+
+# An explicit instruction is scoped to this reply. Mentioning a language
+# in a question (especially a complaint) is not itself an instruction.
+_LANGUAGE_NAMES = {
+    "zh": ("中文", "汉语", "chinese", "tiếng trung"),
+    "en": ("英文", "英语", "english", "tiếng anh"),
+    "vi": ("越南语", "越南文", "越语", "vietnamese", "tiếng việt"),
+}
+_LANGUAGE_CODES = {name: code for code, names in _LANGUAGE_NAMES.items() for name in names}
+_REQUESTED_LANGUAGE = re.compile(
+    r"(?:^|[,，。！？!?;；]\s*|请\s*|\bplease\s+)"
+    r"(?:(?:这次|这回|本次|这条|现在)?(?:请你?|麻烦你?)?(?:只|直接|改)?(?:使用|用|切换到|换成|改成|翻译成|译成)"
+    r"|(?:(?:can|could|would) you )?(?:answer|reply|respond|write|explain|say (?:that|it)|translate(?: it)?) (?:in|into)"
+    r"|(?:hãy |vui lòng )?(?:trả lời bằng|viết bằng|dịch sang|dùng))"
+    r"\s*(" + "|".join(_LANGUAGE_CODES) + r")", re.IGNORECASE,
+)
+
+
+@lru_cache(maxsize=1)
+def _latin_profiles():
+    """Load only supported Latin-script languages for short, ambiguous prompts."""
+    from langdetect.detector_factory import DetectorFactory, PROFILES_DIRECTORY
+    from pathlib import Path
+    factory = DetectorFactory()
+    factory.load_json_profile([(Path(PROFILES_DIRECTORY) / lang).read_text(encoding="utf-8")
+                               for lang in ("en", "vi")])
+    factory.set_seed(0)
+    return factory
+
+
+def _answer_text_language(text):
+    """Detect prose independently of the requested language. Unknown is reportable."""
+    text = re.sub(r"\]\([^)]*\)|https?://\S+|\bmph\b", " ", str(text or ""), flags=re.I).strip()
+    cjk = sum("\u4e00" <= c <= "\u9fff" for c in text)
+    latin = sum(c.isascii() and c.isalpha() for c in text)
+    if cjk >= 2 and cjk * 2 >= latin:
+        return "zh"
+    if latin >= 4:
+        try:
+            from langdetect import DetectorFactory, detect_langs
+            from langdetect.lang_detect_exception import LangDetectException
+            DetectorFactory.seed = 0
+            detected = detect_langs(text)
+            if detected and detected[0].lang in ("en", "vi") and detected[0].prob >= 0.90:
+                return detected[0].lang
+        except (ImportError, LangDetectException):
+            pass
+    return None
+
+
+_SWITCH_LANGUAGE = re.compile(
+    r"(?:请(?:你)?|麻烦你)?(?:把(?:界面|语言|回答语言))?"
+    r"(?:切换(?:到|为|成)?|换成|改成|(?:以后|接下来|从现在起)(?:都)?(?:请)?用"
+    r"|(?:please )?switch to |(?:from now on,? )(?:(?:please )?(?:reply|answer) in )"
+    r"|(?:hãy |vui lòng )?chuyển sang )"
+    r"\s*(" + "|".join(_LANGUAGE_CODES) + r")(?:回答|回复|模式)?[。.!！]*", re.I,
+)
+
+
+def language_switch(question):
+    """Only standalone switch commands change the browser's saved preference."""
+    match = _SWITCH_LANGUAGE.fullmatch(str(question or "").strip())
+    return _LANGUAGE_CODES[match[1].casefold()] if match else None
+
+
+def _resolve_answer_lang(question, lang, lang_mode="auto"):
+    """Explicit reply instruction > user-selected language > automatic detection."""
+    ui = lang if lang in ("zh", "en", "vi") else "zh"
+    question = str(question or "").strip()
+    switch = language_switch(question)
+    if switch:
+        return switch, "explicit"
+    requests = list(_REQUESTED_LANGUAGE.finditer(question))
+    if requests:
+        return _LANGUAGE_CODES[requests[-1][1].casefold()], "explicit"
+    if lang_mode == "manual":
+        return ui, "ui"
+    detected = _answer_text_language(question)
+    # General detection has many competing language profiles on short text.
+    # Restrict only ambiguous multi-word questions, not the output audit.
+    if (not detected and not re.search(r"[一-鿿]", question)
+            and len(re.findall(r"[^\W\d_]{2,}", question)) >= 2):
+        from langdetect.lang_detect_exception import LangDetectException
+        try:
+            detector = _latin_profiles().create()
+            detector.append(question)
+            choices = detector.get_probabilities()
+            if choices and choices[0].prob >= .95:
+                detected = choices[0].lang
+        except (LangDetectException, OSError):
+            pass
+    return (detected, "question") if detected else (ui, "ui")
+
+
+def _language_trace(text, ui_lang, lang_mode, lang, lang_source):
+    detected = _answer_text_language(text)
+    return {"ui_lang": ui_lang, "lang_mode": lang_mode, "lang_source": lang_source,
+            "lang": lang, "answer_lang": lang, "detected_lang": detected,
+            "lang_match": detected == lang if detected else None}
 
 
 def _is_capability_ask_question(question):
@@ -553,11 +787,62 @@ def _is_capability_ask_question(question):
             "能查", "能看", "可以查", "支持查", "有没有", "是否能",
             "能不能给", "能生成", "能画")
     ask_tail = bool(re.search(r"(吗|么|呢|\?|？)$", q))
-    if not ask_tail:
+    # 2026-12-14 R13：真实用户经常省略问号——留出集实测「你们这套系统手上
+    # 有哪些料」稳定被模型判 scope_answer(0.95)，却在校验层被
+    # scope_rule_conflict 否掉（那句否决靠「含哪些 + 词表没命中」，而词表
+    # 没命中只说明"没认出来"，不等于"判定这是查询"），最后甩给用户一张
+    # 澄清卡。这里补一条：主语明确指向系统自身 + 带疑问词，就算能力询问。
+    # 同时排除带道路/传感器 ID 或明确日期的句子——那种是真的查询，不能放行。
+    _system_self = None
+    if not re.search(r"(7\d{5}|metr-\d+|20\d{2}-\d{2}-\d{2})", q):
+        # 触发词只留「有哪些/有什么/什么/哪些」这类"问系统有什么"的疑问词，
+        # 刻意不含「能/可以/支持」——否则「系统能看每小时多少车」这类本该
+        # 由确定性边界说明直接拒掉的句子会被带进模型路径（另两个调用点
+        # 正是用 capability_ask 决定"保留模型理解路径"，不能放宽到那里）。
+        _system_self = re.search(
+            r"(?:你(?:们)?|这套|这个|该|贵)?(?:系统|平台|工具|站点|网站|助手)"
+            r"[^，。？?]{0,12}(?:有哪些|有什么|什么|哪些)", q)
+    # 2026-12-14：「你有什么功能」——直接问"你"，句子里没有任何
+    # 「系统/平台/工具」名词，也常常不带问号，上面两条判据全不命中。
+    # 线上实测：模型判 scope_answer、置信 0.95、
+    # 理由「用户在问系统能力范围」，判得完全对；却因 capability_ask=False
+    # 在 intent_planner 的 scope_rule_conflict 处被否，重规划后同一结论再被否，
+    # 最后甩一张「我还没可靠地判断你要做哪一项操作」的澄清卡。
+    # 只补「你/您 + 功能/能力/本事」这类自指能力词，且排除带编号/日期的真查询。
+    _self_fn = None
+    if not re.search(r"(7\d{5}|metr-\d+|20\d{2}-\d{2}-\d{2})", q):
+        _self_fn = re.search(
+            r"(?:你|您|系统|平台|助手|站点|网站)[^，。？?]{0,10}"
+            r"(?:功能|能力|本事|会什么|能做什么|干什么|干嘛)", q)
+    if _self_fn:
+        return True
+    # 2026-12-14：覆盖范围问句「支持哪些城市 / 覆盖哪些地区」同属能力询问。
+    # 线上实测（cce85）：这句连跑 3 次全部落澄清卡——low_confidence 0.62、
+    # low_confidence 0.72、wrong_intent 0.78。模型三次都判「这是要一段说明」，
+    # 规则层三次都不认，因为三处判据只认「数据 / 数据集」，不认「城市」。
+    _coverage = re.search(
+        r"(?:支持|覆盖|接入|能看|能查|包含)[^，。？?]{0,8}"
+        r"(?:哪些|什么|几个|哪几个)(?:城市|地区|地方|数据源)", q)
+    if _coverage:
+        return True
+    if not (ask_tail or _system_self):
         return False
     if any(k in q for k in asks):
         return True
-    return any(k in q for k in ("能", "可以", "支持"))
+    # 2026-12-21 T11：礼貌请求句「那可以给我最堵一天的情况吗」里的"可以+吗"
+    # 命中下方兜底被判 capability_ask，模型明明已正确规划 dashboard_stats 却在
+    # intent_planner 被 capability_ask_conflict 打回——典型的"词表命中≠这是能力问句"。
+    # 句子含明确数据对象 + 请求动词时，是在下达查询命令，不是问系统能力。
+    _data_object = ("最堵", "最不堵", "最畅通", "排名", "第", "名", "曲线",
+                    "均速", "拥堵", "低速", "传感器", "哪天", "那天", "一天",
+                    "上午", "下午", "小时", "点", "对比", "比较", "异常", "档案")
+    _request_verb = ("给我", "看看", "标出", "标", "画", "查", "比较", "对比",
+                     "分析", "列出", "告诉", "看一下", "显示")
+    if any(k in q for k in _data_object) and any(k in q for k in _request_verb):
+        return False
+    # 省略问号的系统自指问法（_system_self 命中）同属能力询问；
+    # 「能/可以/支持」仍作最后的宽松兜底。
+    return bool(_system_self) or any(k in q for k in ("能", "可以", "支持"))
 
 
 def _is_about_our_own_wording(question):
@@ -600,6 +885,11 @@ def _is_data_scope_question(question):
         "有哪些数据集", "几个数据集", "数据范围是什么", "可查数据范围",
         "除了洛杉矶还能看什么", "除了洛杉矶还能查什么", "除了洛杉矶还有什么",
         "除了metr-la还能查什么", "除了metr-la还能看什么",
+        # 2026-12-14：「能计算什么数据」这类把「计算」当动词的能力问句
+        # 原先不在词表里，模型判 capability 却因低置信被甩澄清卡（5 轮会话第 3 轮）。
+        "能计算什么数据", "能算什么数据", "可以计算什么", "可以算什么",
+        "能计算哪些", "能进行什么计算", "能做什么计算", "什么数据能算",
+        "这些数据能算什么", "能用数据算什么",
     )
     if any(k in q for k in exact):
         return True
@@ -613,6 +903,16 @@ def _is_data_scope_question(question):
         r"(?:芝加哥|chicago|洛杉矶|metr-la)(?:的)?"
         r"(?:数据|信息|内容)?(?:都有什么|有什么|有哪些)"
         r"(?:数据|信息|内容)?$",
+        # 「用这套数据能算什么 / 能进行什么计算」：只认计算/运算这类元问法，
+        # 不碰「算一下 2012-05-01 的均速」这种带具体对象+动作的查询。
+        r"(?:能|可以|支持)(?:够)?(?:用|拿|基于|用这些|用这套)?[^？?]{0,16}"
+        r"(?:进行|做|完成)?(?:什么|哪些|哪类)(?:计算|运算)",
+        # 「你能算什么数」——口语把「数据」省成「数」，上面的 pattern 要求
+        # 动词后接 计算/运算，落空；exact 词表只收了「能算什么数据」。
+        # 线上实测（cce85）三次：needs_user 0.62 ×2 + parse_error，
+        # 其中一次还反问用户「想了解哪类数据或指标」，等于用澄清代替回答。
+        r"(?:你|系统|这套)?(?:能|可以|会)(?:够)?(?:算|查|看|做|分析)"
+        r"(?:什么|哪些|哪类|啥)(?:数|数据|东西|指标|内容)?",
     )
     if any(re.search(p, q) for p in ability_patterns):
         return True
@@ -628,10 +928,16 @@ def _is_data_scope_question(question):
                  "芝加哥的呢", "芝加哥也可以吧", "芝加哥也能查吧")
 
 
+def _composite_ok(sig):
+    """最堵日+地图链的安全前置：不越界、非 Chicago、无硬拒。"""
+    return bool(sig) and not sig.get("hard_refusal") and not sig.get("chicago")
+
+
 class TrafficAgent:
     def __init__(self, dataset, llm=None):
         self.ds = dataset
         self.tool_catalog = TOOL_CATALOG.copy()
+        self.tool_catalog.pop("simulate_options", None)
         if not self._chicago_scope_facts().get("available"):
             self.tool_catalog.pop("chicago_query")
         if dataset.source != "METR-LA":
@@ -668,6 +974,46 @@ class TrafficAgent:
         self._chat_history = {}   # session_id -> [{"role","content"}, ...]
         self._chat_lock = threading.Lock()
         self._DEFAULT_SESSION = "default"
+        # 2026-12-15 GPT 架构评审：会话状态落盘（标准库 sqlite3，零新依赖）。
+        # 默认从环境变量 SESSION_DB 取路径；未设则不启用，老测试行为逐字不变。
+        from engine.session_store import SessionStore
+        self._session_store = SessionStore()
+        self._restored_sessions = set()
+
+    # ---------- 会话持久化 ----------
+    def _persist_session(self, sid=None):
+        """把某会话的 last/focus/history 落盘。DB 未启用时 no-op。"""
+        store = getattr(self, "_session_store", None)
+        if not store or not store.enabled:
+            return
+        sid = sid or self._sid()
+        try:
+            store.save(sid,
+                       self._last.get(sid),
+                       self._ctx_focus.get(sid),
+                       self._chat_history.get(sid))
+        except Exception:
+            pass
+
+    def _restore_session(self, sid):
+        """首次切到某会话时从 DB 恢复其状态（进程重启后仍接得上）。"""
+        store = getattr(self, "_session_store", None)
+        if not store or not store.enabled or not sid or sid in self._restored_sessions:
+            return
+        self._restored_sessions.add(sid)
+        try:
+            data = store.load(sid)
+        except Exception:
+            data = None
+        if not data:
+            return
+        with self._chat_lock:
+            if data.get("last") and sid not in self._last:
+                self._last[sid] = data["last"]
+            if data.get("history") and sid not in self._chat_history:
+                self._chat_history[sid] = data["history"]
+            if data.get("focus") and sid not in self._ctx_focus:
+                self._ctx_focus[sid] = data["focus"]
 
     # ---------- 会话隔离访问器 ----------
     # 会话 ID 由 Web 外壳注入到线程本地；命令行/测试不注入则用 default，
@@ -678,32 +1024,39 @@ class TrafficAgent:
     def _set_session(self, session_id):
         self._local.session_id = (str(session_id).strip() or self._DEFAULT_SESSION
                                   if session_id is not None else self._DEFAULT_SESSION)
+        self._restore_session(self._local.session_id)
 
     def _history(self):
         sid = self._sid()
         with self._chat_lock:
             return list(self._chat_history.get(sid) or [])
 
-    def _push_chat(self, question, reply):
+    def _push_chat(self, question, reply, presentation=None):
         sid = self._sid()
         with self._chat_lock:
             h = self._chat_history.setdefault(sid, [])
+            # One commit per completed turn, including repeated corrections.
             h.append({"role": "user", "content": question})
-            h.append({"role": "assistant", "content": reply})
+            h.append({"role": "assistant", "content": reply, "presentation": presentation or {}})
             if len(h) > self._CHAT_HISTORY_MAX:
                 del h[:-self._CHAT_HISTORY_MAX]
+        self._persist_session(sid)
 
     def _last_get(self):
         return self._last.get(self._sid()) or {}
 
     def _last_set(self, value):
-        self._last[self._sid()] = value
+        sid = self._sid()
+        self._last[sid] = value
+        self._persist_session(sid)
 
     def _focus_get(self):
         return self._ctx_focus.get(self._sid()) or []
 
     def _focus_set(self, items):
-        self._ctx_focus[self._sid()] = items
+        sid = self._sid()
+        self._ctx_focus[sid] = items
+        self._persist_session(sid)
 
     # ---------- 生成式对话层 ----------
     # 最多保留 6 轮（12 条消息），防止提示词无限增长吃掉免费额度。
@@ -755,7 +1108,7 @@ class TrafficAgent:
                          (last.get("tool"), (last.get("answer_head") or "")[:160]))
         return "\n".join(lines)
 
-    def _generative_reply(self, question, intent, lang):
+    def _generative_reply(self, question, intent, lang, max_tokens=640):
         """真生成式一轮对话：messages 列表 + 多轮记忆 + 实算事实上下文。
 
         返回 (text, meta)；任何失败都抛异常，由 _chat_answer 降级到确定性模板，
@@ -788,20 +1141,34 @@ class TrafficAgent:
             "绝不编造历史里没有的交互、人物、机构或事件"
             "（例如用户没打过招呼，就不能说「你打过三次招呼」）。"
             "被问「你记得我之前说过 X 吗」而历史里没有 X，直说这段对话里没有，不许顺着编。\n"
-            "5) 不要输出 Markdown 标题、编号列表或 JSON；就是几句正常的话。"
+            "5) 不要输出 Markdown 标题、编号列表或 JSON；就是几句正常的话。\n"
+            # 2026-12-14：能力/范围类问句（dataset_scope / capability_overview）的正文
+            # 由本方法生成，原先没有「不得承诺执行」的约束。实测出现过「可以演示…
+            # 由工具实际绘制」这类空头承诺——本轮根本没调工具，用户等着图却什么也没有。
+            # 生成路径里没有工具结果，因此任何「现在/马上/已/我来」+ 计算、查询、出图
+            # 的表述都是假的，一律禁止；只能说明能力存在与怎么问。
+            "6) 说明本系统能做什么时，只描述「能做什么、怎么问」，不得声称已经或马上"
+            "替你查询、计算、出图、生成（例如「我就取某天出图」「已为你生成」"
+            "「由工具实际绘制」）；这类动作只有在真的有工具结果时才能说。"
         ) % (lang_name, self._chat_context())
         # 目标语言强指令：system 末尾 + 用户消息末尾双保险，deepseek 对末尾指令遵循更好。
         if lang_force:
             system = system.rstrip() + "\n\n" + lang_force
-        history = self._history()
+        from engine.reply_state import history_messages
+        history = history_messages(self._history())
         user_content = question + (("\n\n[" + lang_force + "]") if lang_force else "")
         messages = [{"role": "system", "content": system}] + history + [
             {"role": "user", "content": user_content}]
-        text = self.llm.chat(messages, temperature=0.75, max_tokens=320,
+        text = self.llm.chat(messages, temperature=0.75, max_tokens=max_tokens,
                              timeout=45, retries=1)
+        finish_reason = getattr(self.llm, "last_finish_reason", None)
+        if not isinstance(finish_reason, str):
+            finish_reason = None
         text = (text or "").strip()
         if not text:
             raise ValueError("模型返回空文本")
+        if finish_reason == "length":
+            raise ValueError("模型正文达到 token 上限而被截断 (finish_reason=length)")
         # 语言校验：目标非中文时，若返回仍含大量中文（CJK 占比高），视为未遵循语言，
         # 抛异常让 _chat_answer 降级到确定性译本，确保越语/英语界面永不出现中文回答。
         if (lang or "zh") != "zh":
@@ -810,7 +1177,8 @@ class TrafficAgent:
                 raise ValueError("reply not in target language (lang=%s)" % (lang or "zh"))
         return text, {"model": getattr(self.llm, "model", "unknown"),
                       "history_turns": len(history) // 2,
-                      "lang": lang or "zh", "intent": intent}
+                      "lang": lang or "zh", "intent": intent,
+                      "finish_reason": finish_reason, "max_tokens": max_tokens}
 
     # ---------- 基础信息 ----------
     def _list_roads(self):
@@ -948,12 +1316,45 @@ class TrafficAgent:
 
     @staticmethod
     def _extract_date(question):
-        # 抽 YYYY-MM-DD / M月D日 / M-D；抽不到返回 None（引擎选观测最完整的一天）
+        # 抽 YYYY-MM-DD / M月D日 / M-D / 中文数字月日；抽不到返回 None（引擎选观测最完整的一天）
         q = question or ""
-        m = re.search(r"((?:19|20)\d{2})[-/年](\d{1,2})[-/月](\d{1,2})", q)
+        # 2026-12-21 A37 值守补：年份放宽到任意 4 位。原 (?:19|20)\d{2} 只认
+        # 19xx/20xx，遇到 2500/3000 这类超范围年份时匹配不到、退去匹配「5月12日」
+        # 再套默认 2012 顶包并谎称「提问指定」（违反超范围如实说明红线）。
+        # 带 [-/年][月][日] 结构约束，纯数字（1152条/0.9888/31086）不会被误当日期。
+        m = re.search(r"((?<!\d)\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", q)
         if m:
             return "%04d-%02d-%02d" % (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        # 中文数字日期（五月十三日 / 2012年五月十三日）：复用 day_constraints 现成映射，
+        # 不另造一套。此前中文数字月日不被识别 → 静默顶包成默认 5-07（2026-12-20 实测 bug）。
+        try:
+            from engine import day_constraints as _dcn
+            _cn = dict(_dcn._CN_NUM)
+            _cn.setdefault("三十一", 31)
+            _cnchar = r"[一二三四五六七八九十]{1,3}"
+            m = re.search(r"((?:19|20)\d{2})\s*年\s*(" + _cnchar +
+                          r")\s*月\s*(" + _cnchar + r")\s*[日号]", q)
+            if m and m.group(2) in _cn and m.group(3) in _cn:
+                return "%04d-%02d-%02d" % (int(m.group(1)), _cn[m.group(2)], _cn[m.group(3)])
+            m = re.search(r"(" + _cnchar + r")\s*月\s*(" + _cnchar + r")\s*[日号]", q)
+            if m and m.group(1) in _cn and m.group(2) in _cn:
+                return "%d-%d" % (_cn[m.group(1)], _cn[m.group(2)])
+            # 口语省略式中文数字日期（五月十三 / 五月九，无「日/号」后缀）。
+            # 用现成 _cn 的键构造按长度降序的 alternation，使 group 必为合法键，
+            # 从根上避免 {1,3} 贪婪匹配「十三一」这类跨词吞字后无法回溯的问题
+            # （如「五月十三一天」中「一」属「一天」）。
+            _cn_alt = "|".join(sorted((k for k in _cn if k), key=len, reverse=True))
+            m = re.search(r"(" + _cn_alt + r")\s*月\s*(" + _cn_alt + r")(?![\d日号])", q)
+            if m:
+                return "%d-%d" % (_cn[m.group(1)], _cn[m.group(2)])
+        except Exception:
+            pass
         m = re.search(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", q)
+        if m:
+            return "%d-%d" % (int(m.group(1)), int(m.group(2)))
+        # 口语省略式阿拉伯数字日期（5月13 / 5月9，无「日/号」后缀）。
+        # 负向前瞻防止把「5月130」这类超长数字截成 5-13；月日均限 1-2 位。
+        m = re.search(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})(?![\d日号])", q)
         if m:
             return "%d-%d" % (int(m.group(1)), int(m.group(2)))
         m = re.search(r"(?<!\d)(\d{1,2})-(\d{1,2})(?!\d)", q)
@@ -989,10 +1390,65 @@ class TrafficAgent:
                 return rid
         return None
 
+    def _daymap_chain(self, question, sig, execute=False):
+        """判定并执行『最堵日 + 地图』确定性串联；不满足返回 None。"""
+        q = re.sub(r"\s+", "", (question or "").lower())
+        from engine import day_constraints as dc
+        order = dc.explicit_day_order(question)
+        if (self.ds.source != "METR-LA" or not order or not dc.requests_map(question)
+                or dc.parse_day_count(question) not in (None, 1)
+                or road_search._DATE_IN_QUERY.search(q) or road_search.query_choices(q)
+                or not _composite_ok(sig)):
+            return None
+        if not execute:
+            return True
+        return self._ranked_day_map(question, {"order": order})
+
+    def _ranked_day_map(self, question, params):
+        day_res = self.execute("dashboard_stats", {
+            "question": question, "metric": "day_rank", "select_n": 1,
+            "order": params["order"], "date_from": params.get("date_from"),
+            "date_to": params.get("date_to"), "weekdays": params.get("weekdays", ())})
+        if not isinstance(day_res, dict) or day_res.get("error"):
+            return None
+        ranked = day_res.get("ranked_days") or []
+        if not ranked or ranked[0].get("mean") is None:
+            return None
+        top = ranked[0]
+        day = str(top.get("date") or "")
+        mean = top.get("mean")
+        from datetime import date as calendar_date
+        if ((params.get("date_from") and day < params["date_from"])
+                or (params.get("date_to") and day > params["date_to"])
+                or (params.get("weekdays") and calendar_date.fromisoformat(day).weekday() not in params["weekdays"])):
+            return None
+        out = self._observed_map(question, day, getattr(self._local, "answer_lang", "zh"),
+                                 ranked_days=ranked)
+        out["result"]["order"] = params["order"]
+        out["result"]["ranking_days"] = day_res["ranking_days"]
+        out["result"]["ranking_range"] = [day_res["date_from"], day_res["date_to"]]
+        out["result"]["weekdays"] = params.get("weekdays", ())
+        out["trace"]["ranking"] = day_res.get("_trace")
+        out["trace"]["sub_tools"] = ["dashboard_stats", "daily_slowest_sensor"]
+        out["trace"]["rank_order"] = params["order"]
+        lang = getattr(self._local, "answer_lang", "zh")
+        coverage, days, sensors = {
+            "vi": ("độ phủ", "ngày", "cảm biến"),
+            "zh": ("覆盖率", "天", "个测点"),
+        }.get(lang, ("coverage", "days", "sensors"))
+        out["answer"] = (f"{day} · {mean} mph · {coverage} {top['coverage']:.2%} "
+                         f"({day_res['ranking_days']} {days}, 207 {sensors})\n\n" + out["answer"])
+        return out
+
     def _signals(self, question):
         q = question or ""
         stripped = re.sub(r"20\d{2}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}\s*日?", " ", q)
         my = re.search(r"(?<!\d)((?:19|20)\d{2})(?!\d)", stripped)
+        # 2026-12-21 A37 值守补：裸年份「2500年曲线」这类无月日问法，原守门只认
+        # 19xx/20xx，2500/3000 漏守门顶包成默认日。补一条「任意4位年份+年字」分支，
+        # 必须紧跟「年」字才命中——纯数字（1152条/0.9888/31086）不会被误当年份。
+        if not my:
+            my = re.search(r"(?<!\d)(\d{4})\s*年", stripped)
         bare_year = my.group(1) if my else None
         date = self._extract_date(q)
         # 完整日期里带的年份同样要守门：「看 2019-05-09 的曲线」不能被当成普通单日查询
@@ -1059,6 +1515,24 @@ class TrafficAgent:
                     return None
             if _yr_int(bare_year) in _chi_years or _yr_int(date_year) in _chi_years:
                 out_year = None
+        # 2026-12-14：「事故/许可/街道/填报成因」这些字段**只存在于芝加哥旁路表**，
+        # 主数据集 METR-LA 根本没有。可整句没写城市名时，原逻辑只拿 METR-LA 的
+        # 2012 判越界，于是「帮我统计 2025 年下雨天的事故有多少」被前置硬守门
+        # 回了「本数据集仅覆盖 2012-04-16 至 2012-05-13，没有 2025 年的任何观测」
+        # ——而芝加哥事故表正好覆盖 2015–2026，weather_condition 还是真实字段。
+        # 这里只做一件事：把这种句子的年份判定交还给模型（build_plan 的提示里
+        # 已经写明事故覆盖 2015–2026）。不在这里替模型选工具；模型若仍判越界，
+        # refuse 分支照常兜住。点名洛杉矶/METR-LA 的句子不在此列，照旧拒。
+        if (out_year and "chicago_query" in self.tool_catalog and
+                any(k in q for k in _CHICAGO_ONLY_FIELDS) and
+                not any(k in q for k in ("洛杉矶", "los angeles", "metr"))):
+            _y = None
+            try:
+                _y = int(bare_year or date_year)
+            except (TypeError, ValueError):
+                _y = None
+            if _y is not None and 2015 <= _y <= 2026:
+                out_year = None
         # 「现在给我画一张热力图」里的「现在」只是话语标记，不是要实时数据。
         analytic = (mp or chart or day or bool(date) or dossier or
                     any(k in q for k in _ANALYTIC_WORDS))
@@ -1096,11 +1570,17 @@ class TrafficAgent:
                 chat = "open"
                 data_ask = False
             elif not data_ask:
+                def _chat_hit(word, text):
+                    # 2026-12-13 R2：英文短寒暄词（hi/hey/bye）用词边界匹配，
+                    # 避免 "hi" 命中 "Which"/"this" 把英文查询误判成寒暄。
+                    if re.fullmatch(r"[a-zA-Z][a-zA-Z ]*", word):
+                        return bool(re.search(r"\b" + re.escape(word) + r"\b", text, re.I))
+                    return word in text
                 for _kind, _words in _CHAT_INTENTS:
-                    if any(k in ql for k in _words):
+                    if any(_chat_hit(k, ql) for k in _words):
                         chat = _kind
                         break
-                if chat is None and any(k in ql for k in _CHITCHAT_WORDS):
+                if chat is None and any(_chat_hit(k, ql) for k in _CHITCHAT_WORDS):
                     chat = "chitchat"
         # 未支持条件信号（2026-11-19）：condition_parser 明确报 unparsed_condition
         # 且问题里没有任何显式筛选时，这句话包含一个数据里不存在的条件。
@@ -1111,7 +1591,7 @@ class TrafficAgent:
         if not (out_year or region_out or realtime) and (
                 _condition_parser is not None and q.strip()):
             try:
-                _cp_sig = _condition_parser.parse_cause_condition(q, llm=None)
+                _cp_sig = _condition_parser.parse_cause_condition(road_search.residual_conditions(q), llm=None)
                 unsupported_condition = (
                     _cp_sig.get("status") == "unparsed_condition" and
                     any("筛选维度不支持" in str(x) for x in
@@ -1127,7 +1607,16 @@ class TrafficAgent:
                                dossier or data_ask or source) and
                           not unsupported_condition and
                           chat not in ("model", "capability"))
+        # 2026-12-21：知识图谱辅助信号（只建议、不强制路由）。图谱从现有
+        # 知识卡/工具目录/措施库构建，给出"这个词该用哪个工具"的候选，
+        # 记入 signals 供 trace 与后续消歧；最终工具仍由既有规划决定。
+        try:
+            from engine import knowledge_graph as _kg
+            _kg_tools = _kg.suggest_tools(question)
+        except Exception:
+            _kg_tools = []
         return {
+            "kg_tools": _kg_tools,
             "scope": scope,
             "capability_ask": _is_capability_ask_question(question),
             "memory_ask": (_is_memory_ask_question(question) and
@@ -1219,6 +1708,13 @@ class TrafficAgent:
             return {"tool": tool, "params": params or {}, "road_hint": None,
                     "rationale": rationale}
 
+        # 2026-12-13：高峰+几点/哪个时段 → analyze_time_slots（确定性，防路由抖动）。
+        # 实测「早高峰一般是几点最堵？」6 次有 2 次误走 dashboard_stats。
+        if (any(k in q for k in ("高峰", "几点最堵", "哪个时段", "什么时段",
+                                 "peak hour", "rush hour")) and
+                any(k in q for k in ("几点", "哪个", "什么", "时段", "hour", "when"))):
+            return _r("analyze_time_slots", {"question": q},
+                      "确定性规则：高峰时段问句 → analyze_time_slots")
         # -2) 全量看板统计：优先于 scope 元问题与 Chicago 旁路。
         #     数字来自 engine.dashboard_data 的预计算产物，不重算、不混 12 路抽样。
         _di = _dashboard_intent(q)
@@ -1303,6 +1799,16 @@ class TrafficAgent:
             params = {}
             if sig["date"]:
                 params["date"] = sig["date"]
+            else:
+                # 2026-12-21 GPT P0-3：裸「那天/某天的曲线」无日期时，先从会话
+                # 继承上一轮已确认的日期；继承不到才追问，绝不默认 5-07 顶包。
+                _last = self._last_get() or {}
+                _inh = (_last.get("date") or _last.get("scope_from") or
+                        ((_last.get("result") or {}).get("date")))
+                if _inh and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(_inh)):
+                    params["date"] = str(_inh)
+                else:
+                    params["need_date"] = True
             if sig["road"]:
                 params["road_id"] = sig["road"]
             return _r("daily_profile", params, "信号兜底：单日/日期意图")
@@ -1323,6 +1829,18 @@ class TrafficAgent:
                     r = self._extract_road(q)
                     if r:
                         params["road_id"] = r
+                    elif tool in _SPECIFIC_TOOLS:
+                        # 2026-12-21 A41 值守修：单路查询后「它/那条路」做异常/预测/查询，
+                        # 文本抽不到路名时会落到 _resolve_road(None)→TOP(恶化第一) 串线到
+                        # 别的路。focus 已由 _remember_focus 正确记住本轮分析对象，这里在
+                        # 含裸路指代时显式继承，与 dossier 路径一致。无 focus 时保持既有 TOP 默认。
+                        _rdref = ("它", "那条路", "这条路", "该路", "这条", "那条",
+                                  "这路", "这个", "刚才那个")
+                        if any(w in q for w in _rdref):
+                            _focus = self._focus_get()
+                            if _focus and _focus[0] and _focus[0][0]:
+                                params["road_id"] = self._coerce_road(_focus[0][0]) or _focus[0][0]
+                                params["road_from_context"] = True
                 return _r(tool, params, "确定性关键词兜底")
 
         # 5) 明确查询词或抽到具体路名 → 查询该路
@@ -1413,43 +1931,59 @@ class TrafficAgent:
             # 排除疑问/指代类词被当成街道名
             if cand.lower() not in ("which", "what", "the", "a", "top", "most", "some", "any"):
                 ctx["street"] = cand
-        hy = re.search(r"((?:19|20)\d{2})\s*[-/年]\s*(\d{1,2})\s*[-/月]?\s*(\d{1,2})?\s*日?", q)
-        if hy:
-            ctx["date_from"] = "%s-%02d-%02d" % (hy.group(1), int(hy.group(2)), int(hy.group(3) or 1))
-            ctx["date_to"] = ctx["date_from"]
-        elif re.search(r"((?:19|20)\d{2})\s*年", q):
-            y = re.search(r"((?:19|20)\d{2})\s*年", q).group(1)
-            ctx["date_from"], ctx["date_to"] = y + "-01-01", y + "-12-31"
-        hm = re.search(r"(?:上午|下午|早上|晚上)?\s*(\d{1,2})\s*点", q)
-        if hm:
-            h = int(hm.group(1))
-            if "下午" in q or "晚上" in q:
-                h += 12 if h < 12 else 0
-            ctx["hour_from"] = ctx["hour_to"] = min(h, 23)
+        # 日期/时段：与 map_query 共用 parse_time_scope（唯一实现）。
+        # 2026-12-15：这里原来另有一套旧正则 —— 月份单位可选，于是「2025 年 7 月」
+        # 被读成 2025-07-01 单日、「7 点到 9 点」被压成 7~7；而下游
+        # _enrich_ctx_from_question 只在字段为空时才补，agent 已填的错值永远
+        # 纠正不过来（线上 e73a3bb7bc9c：「2025 年 7 月下雨天的事故」回 0 条）。
+        # 现在两边同调一份，解析结果直接覆盖（问句是事实来源，不是可保留的默认值）。
+        try:
+            _ts = _map_query.parse_time_scope(q) if _map_query is not None else {}
+        except Exception:
+            _ts = {}
+        for _k in ("date_from", "date_to", "hour_from", "hour_to"):
+            if _ts.get(_k) not in (None, ""):
+                ctx[_k] = _ts[_k]
         # 成因筛选：统一交给 condition_parser（单一事实来源）。
         # 旧实现用"让行专用短语列表"判正向意图，"跟车太近虽在词表却判 False"
         # 导致静默全量——这是 GPT 第三轮指出的根因。新解析器用通用句式 + 40 枚举白名单。
         # 注意：agent 侧只做确定性解析（llm=None），不做模型理解。
         # 受约束 LLM 理解统一在 map_query 真正执行查询前做一次，避免同一次
         # 问答调两次模型、也避免 fast 首屏被模型拖慢。这里的结果仅用于 ctx。
-        cp = (_condition_parser.parse_cause_condition(q, llm=None) if _condition_parser else
+        cp = (_condition_parser.parse_cause_condition(road_search.residual_conditions(q), llm=None) if _condition_parser else
               {"status": "none", "mode": None, "values": [], "conditions": [],
                "candidates": [], "reason": "解析器不可用"})
         ctx["condition_parse"] = cp
         if cp["status"] == "ok":
-            if cp["mode"] == "include":
-                ctx["cause_include"] = cp["values"]
-                ctx["cause_include_label"] = "、".join(
-                    c["label"] for c in cp["conditions"])
-                ctx["cause_evidence"] = [c["evidence"] for c in cp["conditions"]]
-            else:
-                ctx["cause_exclude"] = cp["values"]
-                ctx["cause_exclude_label"] = "、".join(
-                    c["label"] for c in cp["conditions"])
-                ctx["cause_evidence"] = [c["evidence"] for c in cp["conditions"]]
+            # 2026-12-15：天气分支的 cp["values"] 是天气枚举（RAIN），原来被直接
+            # 写进 cause_include —— 那是"拿天气当成因"的错口径（下游 map_query 会
+            # 清掉，但不能靠下游兜）。成因只认 cause_values；天气只进 weather_condition。
+            _cv = cp.get("cause_values")
+            if _cv is None:
+                _cv = [] if cp.get("weather_condition") else cp["values"]
+            _cm = cp.get("cause_mode") or (
+                "exclude" if cp["mode"] == "exclude" else "include")
+            _clabel = "、".join(
+                c["label"] for c in cp["conditions"]
+                if c["field"] == "prim/sec_contributory_cause") or \
+                "、".join(c["label"] for c in cp["conditions"])
+            if _cv and _cm == "include":
+                ctx["cause_include"] = _cv
+                ctx["cause_include_label"] = _clabel
+            elif _cv:
+                ctx["cause_exclude"] = _cv
+                ctx["cause_exclude_label"] = _clabel
+            ctx["cause_evidence"] = [c["evidence"] for c in cp["conditions"]]
         elif cp["status"] == "crash_type":
-            ctx["crash_type"] = cp["values"]
-            ctx["crash_type_label"] = "、".join(c["label"] for c in cp["conditions"])
+            # 2026-12-15：排除类（「排除追尾」）不能写进包含字段，否则反向。
+            if (cp.get("crash_type_mode") or "include") == "exclude":
+                ctx["crash_type_exclude"] = cp["values"]
+                ctx["crash_type_exclude_label"] = "、".join(
+                    c["label"] for c in cp["conditions"])
+            else:
+                ctx["crash_type"] = cp["values"]
+                ctx["crash_type_label"] = "、".join(
+                    c["label"] for c in cp["conditions"])
         elif cp["status"] == "needs_clarify":
             ctx["needs_clarify"] = True
             ctx["clarify_candidates"] = cp["candidates"]
@@ -1478,6 +2012,15 @@ class TrafficAgent:
                                             if k != "question"},
                         "_trace": {"tool": "dashboard_stats",
                                    "constraint_check": _code}}
+            # 2026-12-13：day_rank 排序方向由原句确定性判定（不靠模型传参），
+            # 修"最堵/最不堵返回同一批日期"。asc=最堵，desc=最不堵。
+            _order = params.get("order")
+            if not _order:
+                _neg = any(k in (_q0 or "") for k in (
+                    "最不堵", "最不拥堵", "最畅通", "最通畅", "最低速排名",
+                    "least congested", "most free", "slowest first none",
+                    "不那么堵", "最不挤"))
+                _order = "desc" if _neg else "asc"
             return _dd.query(
                 question=params.get("question") or "",
                 metric=params.get("metric") or "overview",
@@ -1488,7 +2031,8 @@ class TrafficAgent:
                 top_n=params.get("top_n") or 10,
                 pick=params.get("pick"),
                 window_days=params.get("window_days"),
-                select_n=params.get("select_n"))
+                select_n=params.get("select_n"),
+                order=_order, weekdays=params.get("weekdays", ()))
         if tool == "chicago_query":
             if "chicago_query" not in self.tool_catalog:
                 return {"error": "地图旁路不可用：无法查询芝加哥数据"}
@@ -1505,7 +2049,7 @@ class TrafficAgent:
             return self._cmp_cache
         if tool == "analyze_time_slots":
             rids = params.get("road_ids")
-            return analyze_time_slots_tool(self.ds, road_ids=rids, hour_range=params.get("hour_range"))
+            return analyze_time_slots_tool(self.ds, road_ids=rids)
         if tool == "detect_anomalies":
             rid = self._resolve_road(params.get("road_id") or params.get("road_hint"))
             return detect_anomalies_tool(self.ds, rid, k=float(params.get("k", 3.5)))
@@ -1524,10 +2068,29 @@ class TrafficAgent:
         if tool == "simulate_options":
             return simulate_options()
         if tool == "daily_profile":
+            # 2026-12-21 GPT P0-3：裸日指代继承不到日期时如实追问，不默认 5-07。
+            if params.get("need_date") and not params.get("date"):
+                return {"kind": "intent_clarify", "needs_user": True,
+                        "error": {"code": "need_date",
+                                  "message": "你说的'那天'我这边没有可继承的日期，请给出具体日期（如 2012-05-13），我不拿默认日期顶包。"},
+                        "supported_instead": ["METR-LA · 2012-03-01 – 2012-06-27"]}
             return daily_profile_tool(self.ds, date=params.get("date"),
                                       road_id=params.get("road_id"))
         if tool == "visualize_heatmap":
             w = (params.get("window") or "W1").upper()
+            # 2026-12-14 P0-1：模型可能把用户给的日期区间当成 window 传进来
+            # （实测「给我 2012-05-07 至 2012-05-13 的热力图」→ 500）。
+            # 这里先做形状校验，非法值给结构化拒绝，不把异常抛给外壳。
+            if w not in ("W1", "W0"):
+                return {"supported": False,
+                        "error": "热力图窗口只支持 W1 / W0，收到 %r（看起来是日期区间）" % (params.get("window"),),
+                        "kind": "invalid_window",
+                        "requested_window": params.get("window"),
+                        "supported_windows": ["W1", "W0"],
+                        "hint": "想按任意日期看图请用看板；问答页热力图只有 W1/W0 两个固定窗口。",
+                        "_trace": {"tool": "visualize_heatmap",
+                                   "rejected": True, "reason": "invalid_window",
+                                   "requested_window": params.get("window")}}
             return visualize_heatmap_tool(self.ds, window=w)
         if tool == "visualize_map":
             return visualize_map_tool(self.ds, hour=int(params.get("hour", 17)),
@@ -1573,15 +2136,22 @@ class TrafficAgent:
             out = {k: res.get(k) for k in
                    ("kind", "metric", "scope_label", "date_from", "date_to",
                     "scope_from", "scope_to",
+                    # 统一结果定位（GPT 架构评审一节）：单一权威来源，下游只读这里
+                    "selection", "result_type", "available_actions", "order", "unit",
                     "n_days", "links", "window_pick", "caliber_note",
-                    "ranked_days", "select_n", "ranked_by", "coverage_note",
+                    "ranked_days", "ranking_days", "weekdays", "select_n", "ranked_by", "coverage_note",
                     "provenance", "kpi", "top10", "top_n", "sensor_id", "sensor",
                     "n_buckets", "n_days", "eligible",
                     "excluded_below_threshold", "coverage_threshold",
                     "available_from", "available_to", "asked_date", "dataset",
                     "not_this", "example", "example2", "source_md5",
+                    "hourly", "hourly_scope", "hourly_caliber", "daily",
                     "error")
                    if k in res}
+            # 2026-12-15 GPT 评审：原版只留 n_buckets 把小时桶明细裁掉，
+            # 合成层看不到 hourly 就只能说"无法指认最慢时段"。现在连同口径
+            # 标签一起透传——若 hourly_scope=all_period，合成层要明说这是全期
+            # 均值、拒绝当成某日；若是 daily_profile 的明细则可据以作答。
             out["trace"] = res.get("_trace")
             return out
         if tool == "chicago_query":
@@ -1613,7 +2183,7 @@ class TrafficAgent:
                     "error": res.get("error"),
                     "trace": res.get("_trace")}
         if tool == "compare_periods":
-            # 全局统计实算后随结果一起交给 LLM：ranking_top 只有前 6 条，
+            # 保留已计算的完整周排名，支持后续按名次查阅。
             # 没有全局计数时 LLM 会把「前 6 条全为正」错误推广成「全部为正」。
             _pr = res.get("per_road", {})
             _vals = [v for v in _pr.values()
@@ -1630,7 +2200,7 @@ class TrafficAgent:
             return {
                 "windows": res.get("windows"),
                 "summary(_from_all_roads)": _summary,
-                "ranking_top": res.get("ranking", [])[:6],
+                "ranking_top": res.get("ranking", []),
                 "absolute_top": res.get("absolute_top"),
                 "stability": res.get("stability"),
                 "n_ranked": len(res.get("ranking", [])),
@@ -1639,7 +2209,7 @@ class TrafficAgent:
                              if not v.get("passes_cov")],
                 "trace": res.get("_trace"),
                 "hint": ("summary(_from_all_roads) 是全部参与排名道路的实算统计；"
-                         "ranking_top 只列前 6 条，不许据此推断全体符号，"
+                         "不要从前几行推断全体符号，"
                          "谈「整体/全部/所有路」必须引用 summary。"),
             }
         if tool == "analyze_time_slots":
@@ -1750,15 +2320,40 @@ class TrafficAgent:
         out = re.findall(r"\d[\d,]*\.?\d*", translated or "")
         # 日期归一化：2012-06-01 / 06-01 / 6月1日 视为同一个日期。
         def _hit(n, text):
-            if n in out:
+            # 数字写法归一：去空格（含不换行/窄空格）与千分位逗号。
+            def norm(s):
+                return re.sub(r"[\s\u00a0\u202f]", "", s or "").replace(",", "")
+            nt, no = norm(text), [norm(o) for o in out]
+            nn = norm(n)
+            if nn in nt or nn in no:
                 return True
             m = re.match(r"(\d{4})-(\d{2})-(\d{2})$", n)
             if m:
                 y, mo, d = m.groups()
-                return any(k in text for k in (
-                    "%s-%s-%s" % (y, mo, d), "%s-%d-%d" % (y, int(mo), int(d)),
-                    "%d月%d日" % (int(mo), int(d)), "%s/%s/%s" % (y, mo, d)))
-            return any(o.startswith(n) for o in out)
+                mi, di = int(mo), int(d)
+                months = ("January", "February", "March", "April", "May", "June",
+                          "July", "August", "September", "October", "November", "December")
+                en_month = months[mi - 1] if 1 <= mi <= 12 else ""
+                en_short = en_month[:3]
+                candidates = (
+                    "%s-%s-%s" % (y, mo, d), "%s-%d-%d" % (y, mi, di),
+                    "%d月%d日" % (mi, di), "%s/%s/%s" % (y, mo, d),
+                    "%s/%d/%d" % (y, mi, di), "%s.%s.%s" % (y, mo, d),
+                    "%s.%d.%d" % (y, mi, di),
+                    "%s %s %s" % (en_month, di, y),
+                    "%s %d, %s" % (en_month, di, y),
+                    "%s %d %s" % (en_short, di, y),
+                    "%d %s %s" % (di, en_month, y),
+                    "%d %s %s" % (di, en_short, y),
+                )
+                low = norm(text).lower()
+                return any(norm(c).lower() in low for c in candidates if c)
+            # 更精确表达：59.2 命中 59.22；反之不允许。
+            try:
+                return any(abs(float(o) - float(n)) < 0.05 and len(o) <= len(nn) + 1
+                           for o in no if re.fullmatch(r"-?\d+\.?\d*", o))
+            except ValueError:
+                return False
         missing = [n for n in base if not _hit(n, translated or "")]
         # 覆盖率只是提示差：明显写错（56.6→76.6）才算；
         # 更精确表达（99.31% 对 99.3）与省略都不算错。
@@ -1818,6 +2413,8 @@ class TrafficAgent:
                 "独立日期排名要说明「按每日有效观测均速升序、日期可不相邻」；"
                 "**必须逐字列出结果里每个日期及其均速、有效观测数、覆盖率**，"
                 "不得只讲口径而省略具体数值；低覆盖日期要主动提醒可能受缺测影响；"
+                "若写统计区间与天数，必须原样取结果里的 date_from/date_to/n_days 三件套，"
+                "**严禁用排名日期推算区间或自行计算天数**（曾出现'05-24至06-15共119天'的错误）；"
                 "看板链接由程序另附，**你不要输出任何 URL**。\n"
                 if tool == "dashboard_stats" else "") +
              "输出纯目标语言回答，不要 JSON，不要重复系统说明。"},
@@ -1939,7 +2536,7 @@ class TrafficAgent:
                 for v in ab:
                     ls.append(f"  · {v['road_name']}：W1 均值 {v['mean_c_w1']}（{v['band']}）")
                 ls.append("注意：这与「恶化幅度 ΔC 排名」是两回事——前者看绝对水平，"
-                          "后者看本周相对上周的变化；下方结果卡两者都给了。")
+                          "后者看 W1 相对 W0 的变化；下方结果卡两者都给了。")
                 ls.append("分级为项目工作阈值，非官方等级。")
                 return "\n".join(ls)
             lines = [f"周度恶化对比（W1 {_wd(w1)} vs W0 {_wd(w0)}）："]
@@ -2129,6 +2726,17 @@ class TrafficAgent:
             res.get("source_file") or "data/METR-LA.h5",
             p.get("md5_short") or "")
         m = res.get("metric")
+        if m == "day_rank" and res.get("weekdays"):
+            # n_days counts the calendar span, not the candidates after filtering.
+            label = "、".join("周" + "一二三四五六日"[i] for i in res["weekdays"])
+            direction = "从高到低" if res["order"] == "desc" else "从低到高"
+            lines = [f"{res['date_from']} 至 {res['date_to']}，仅比较{label}，"
+                     f"共 {res['ranking_days']} 天。按全网 207 个传感器的每日有效观测均速{direction}排名。"]
+            for row in res["ranked_days"]:
+                lines.append(f"{row['date']} · {row['mean']} mph · {row['n_valid']:,} 条有效观测")
+            if res.get("links",{}).get("dashboard"):
+                lines.append(f"[查看看板]({res['links']['dashboard']})")
+            return "\n\n".join(lines)
         # 11-24 16:1x：答复固定分两栏，绝不拿执行参数拼「你问…」。
         from engine import day_constraints as _dcv
         _req = _dcv.describe_requirements(question)
@@ -2251,43 +2859,59 @@ class TrafficAgent:
             return head + "\n\n按日趋势共 %s 个有效日桶；每桶为该日全部有效观测的算术均值，空桶留空不补数。" % (
                 res.get("n_buckets"))
         if m == "hourly":
-            return head + "\n\n日内典型曲线共 %s 个小时桶；口径为跨日同钟点聚合，与按日趋势不同。" % (
+            return head + "\n\n日内曲线共 %s 个小时桶，按所选范围内各钟点的有效观测计算。" % (
                 res.get("n_buckets"))
         return head + _scope_block + "\n\n已返回看板统计结果。"
 
     def synthesize(self, question, tool, res, lang="zh"):
         trimmed = self._trim(tool, res)
-
-        def fallback_text(original):
-            if lang == "en":
-                return "An English explanation is unavailable. See the structured results for the computed values."
-            if lang == "vi":
-                return "Chưa có phần diễn giải tiếng Việt. Hãy xem số liệu trong kết quả phân tích."
-            return original
-
-        def valid_answer(text, baseline, key_numbers):
-            if lang in ("en", "vi") and direct_queries.language(text, default="en") != lang:
-                return False
-            return bool(text) and self._synth_numbers_ok(baseline, text, key_numbers)
-
+        # 2026-12-15 GPT 评审建议 2：工具输出契约校验（可选依赖，缺 pydantic 自动跳过）。
+        # 只在"明细被裁掉"这类结构缺陷时留证到 trace，绝不改工具算出的数字。
+        try:
+            from engine.tool_contract import check as _contract_check
+            _ok, _why = _contract_check(tool, res)
+            if not _ok:
+                if isinstance(trimmed, dict):
+                    _tr = trimmed.get("trace") if isinstance(trimmed.get("trace"), dict) else {}
+                    _tr["contract_violation"] = _why
+                    trimmed["trace"] = _tr
+                try:
+                    self._contract_last_violation = (tool, _why)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        # 2026-12-21 GPT 一节：统一结果定位模型。任何工具结果先归一化成
+        # ResultLocation（selection.date 为唯一权威锚点），下游地图/曲线/导出
+        # 只读 selection，不再各自解析散落字段。挂在 synthesize 入口，
+        # 只附加字段、不重算不改数字；结构错误显式抛，不静默降级。
+        try:
+            from engine.result_model import attach as _attach_location
+            res = _attach_location(tool, res)
+        except Exception as _e:
+            # 结构非法：留证到 trace，降级为诚实说明，不静默放行
+            if isinstance(trimmed, dict):
+                _tr = trimmed.get("trace") if isinstance(trimmed.get("trace"), dict) else {}
+                _tr["result_location_error"] = str(_e)
+                trimmed["trace"] = _tr
         if getattr(self._local, "fast_mode", False):
             # 结果先出：数字/图表/来源已由工具算好，用确定性摘要立即返回，
             # 不调 LLM（实测合成中位 21s，工具仅 45ms）。标记 synth_via
             # 供前端区分"先出的结果"与"后补的解释"。
-            return fallback_text(self._format_basic(question, tool, res)), trimmed, "deterministic-fast"
+            return self._format_basic(question, tool, res), trimmed, "deterministic-fast"
         if tool == "dashboard_stats":
             # 2026-11-24 22:1x：正文也由模型基于同一份结构化结果生成，
             # 数字/日期/链接仍由程序提供。模型只组织语言，不改数。
             # 关键数字逐项校验；失败回退确定性正文并如实标注未生成。
             _zh = self._dashboard_answer(question, res)
-            if self.llm is None or res.get("error"):
-                return fallback_text(_zh), trimmed, "deterministic" if lang == "zh" else "fallback(localized-status)"
+            if self.llm is None or res.get("error") or (res.get("weekdays") and lang == "zh"):
+                return _zh, trimmed, "deterministic"
         elif tool == "chicago_query":
             # 芝加哥旁路：答案由 map_query 从真实 CSV 当场算出，一字不改直接用，
             # 绝不交给 LLM 改写（避免数字被润色错）。
             _zh = str(res.get("answer") or "未能从芝加哥数据得到答案。")
             if lang == "zh" or self.llm is None:
-                return fallback_text(_zh), trimmed, "deterministic" if lang == "zh" else "fallback(localized-status)"
+                return _zh, trimmed, "deterministic"
         else:
             _zh = None
         if self.llm is not None:
@@ -2301,14 +2925,15 @@ class TrafficAgent:
                 for _synth_try in range(2):
                     ans = (self.llm.chat(_synth_msgs, temperature=0.3,
                                          max_tokens=900, timeout=45) or "").strip()
-                    if valid_answer(ans, _zh, _kn):
+                    if ans and self._synth_numbers_ok(_zh, ans, _kn):
                         break
-                    if _synth_try == 0:
+                    if _synth_try == 0 and tool == "dashboard_stats":
                         # 首轮空返回或漏数字：追加一次明确指令重试，不换数据。
                         _synth_msgs = list(_synth_msgs) + [
                             {"role": "user", "content":
-                             "Try again in the specified target language. Preserve the required tool values."}]
-                if valid_answer(ans, _zh, _kn):
+                             "请重答：必须逐字列出结果里的每个日期、均速、"
+                             "有效观测数和覆盖率，数字不得改动或省略。"}]
+                if ans and self._synth_numbers_ok(_zh, ans, _kn):
                     # 约束披露与看板链接由程序附，不让模型改写或漏写。
                     if tool == "dashboard_stats" and not res.get("error"):
                         from engine import day_constraints as _dcs
@@ -2317,20 +2942,20 @@ class TrafficAgent:
                                    "%s ~ %s" % (res.get("date_from"), res.get("date_to")))
                         if lang == "zh":
                             ans += ("\n\n**用户要求**：%s。\n**实际计算范围**：%s。\n"
-                                "（两栏由程序按原句与实际结果生成，未交由模型改写。）") % (
-                            _dcs.describe_requirements(question), _actual)
-                        else:
-                            scope = {"en": "Analysis window", "vi": "Khoảng thời gian phân tích"}[lang]
-                            ans += f"\n\n**{scope}**: {_actual.replace('、', ', ')}"
+                                    "（两栏由程序按原句与实际结果生成，未交由模型改写。）") % (
+                                _dcs.describe_requirements(question), _actual)
+                        elif rkd or (res.get("date_from") and res.get("date_to")):
+                            label = "Phạm vi tính" if lang == "vi" else "Calculated scope"
+                            ans += f"\n\n**{label}**: " + _actual.replace("、", ", ")
                         db = (res.get("links") or {}).get("dashboard")
                         if db:
-                            label = {"en": "Open dashboard", "vi": "Mở dashboard", "zh": "打开看板查看"}[lang]
+                            label = {"vi": "Mở bảng điều khiển", "en": "Open dashboard"}.get(lang, "打开看板查看")
                             ans += f"\n\n[{label}]({db})"
                     return ans, trimmed, "llm"
-                return fallback_text(_zh or self._format_basic(question, tool, res)), trimmed, "fallback(output-check)"
+                return (_zh or self._format_basic(question, tool, res)), trimmed, "fallback(number-check)"
             except Exception as e:
-                return fallback_text(self._format_basic(question, tool, res)), trimmed, f"fallback({type(e).__name__})"
-        return fallback_text(self._format_basic(question, tool, res)), trimmed, "fallback(no-llm)"
+                return self._format_basic(question, tool, res), trimmed, f"fallback({type(e).__name__})"
+        return self._format_basic(question, tool, res), trimmed, "fallback(no-llm)"
 
     # ---------- 复合问句：一次规划多件工具 ----------
     def _answer_composite(self, question, parts):
@@ -2341,22 +2966,56 @@ class TrafficAgent:
         # 确定性兜底：若递归落 general/capability 而拆解阶段给它分配了真实
         # 分析工具，按同一工具重跑一次（默认参数，不编数字、不改问句语义），
         # 保证「判定两件工具、执行也是两件」。不改用户看到的子句文本。
-        for p in parts:
-            # 决策类子任务要带上前面几步的真实诊断结论，措施才不是空泛模板
-            aq = p
-            if any(k in p for k in ("措施", "疏导", "建议", "治理", "对策")) and evidence:
-                aq = p + "（前序诊断结论：" + "；".join(evidence) + "）"
-            sub = self.answer(aq, _composite=False)
-            # 判定与执行统一：拆解阶段 _route_fallback 给这个子句分配了真实
-            # 分析工具，但递归执行可能因 data_ask=False 落进 general/对话。
-            # 此时按同一份确定性工具重跑一次（用默认参数，不编数字、不改问句
-            # 语义），避免「判定说要两件工具、执行只剩一件」导致整句回退。
-            if sub.get("tool") in ("general", "capability"):
-                expected = self._route_fallback(p)["tool"]
+        # 2026-12-13 R4/4.5 分组并行：独立子任务（排名/时段/单路等）并行执行，
+        # 依赖型子任务（措施/疏导/建议，需拼前序 evidence）等独立的跑完再串行执行。
+        # 避免「措施」子任务全并行时退化成空泛模板（它依赖前序诊断结论）。
+        _DEP_WORDS = ("措施", "疏导", "建议", "治理", "对策")
+        dep = [(i, p) for i, p in enumerate(parts) if any(k in p for k in _DEP_WORDS)]
+        indep = [(i, p) for i, p in enumerate(parts) if not any(k in p for k in _DEP_WORDS)]
+        results = [None] * len(parts)
+
+        def _run(sub_q):
+            # 判定与执行统一：拆解阶段分配了真实工具但递归落 general 时重跑一次。
+            s = self.answer(sub_q, _composite=False)
+            if s.get("tool") in ("general", "capability"):
+                expected = self._route_fallback(sub_q)["tool"]
                 if expected not in ("general", "capability"):
-                    sub = self.answer(p + "（按前序同一数据集工具：" + expected + "）",
-                                      _composite=False)
-            if sub["tool"] in ("capability", "general"):
+                    s = self.answer(sub_q + "（按前序同一数据集工具：" + expected + "）",
+                                    _composite=False)
+            return s
+
+        # 独立子任务并行（最多 3 个，单步 8s 软超时由外层 60s 硬超时兜底）。
+        if indep:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(3, len(indep))) as pool:
+                futs = {pool.submit(_run, p): i for i, p in indep}
+                for fut, i in futs.items():
+                    try:
+                        results[i] = fut.result(timeout=25)
+                    except Exception:
+                        results[i] = None
+        # 先收集独立子任务的 evidence，再串行执行依赖型子任务。
+        def _collect(s, p):
+            if not s or s.get("tool") in ("capability", "general", None):
+                return
+            t, res = s["tool"], s.get("result") or {}
+            if t == "analyze_time_slots" and (res.get("per_road") or {}):
+                evidence.append("高峰低速反复出现")
+            if t == "compare_periods" and (res.get("ranking_top") or []):
+                evidence.append("绕行需求")
+            if t == "detect_anomalies" and res.get("n_anom"):
+                evidence.append("事故处置")
+        for i, p in indep:
+            _collect(results[i], p)
+        for i, p in dep:
+            aq = p + ("（前序诊断结论：" + "；".join(evidence) + "）" if evidence else "")
+            s = _run(aq)
+            results[i] = s
+            _collect(s, p)
+        # 按原顺序组装 steps（不并行乱序）
+        for i, p in enumerate(parts):
+            sub = results[i]
+            if not sub or sub.get("tool") in ("capability", "general"):
                 continue
             steps.append({
                 "q": p, "tool": sub["tool"], "params": sub.get("params") or {},
@@ -2364,14 +3023,6 @@ class TrafficAgent:
                 "trace": sub.get("trace"), "via": sub.get("via"),
                 "synth_via": sub.get("synth_via"),
             })
-            # 只从真实返回里提取结论关键词，不编造
-            t, res = sub["tool"], sub.get("result") or {}
-            if t == "analyze_time_slots" and (res.get("per_road") or {}):
-                evidence.append("高峰低速反复出现")
-            if t == "compare_periods" and (res.get("ranking_top") or []):
-                evidence.append("绕行需求")
-            if t == "detect_anomalies" and res.get("n_anom"):
-                evidence.append("事故处置")
         if len(steps) < 2:
             return self.answer(question, _composite=False)
 
@@ -2511,8 +3162,18 @@ class TrafficAgent:
         return "\n".join(lines), res
 
     def _chicago_scope_facts(self):
-        """读取当前 Chicago 数据目录，只用于能力说明，不触发事故/许可统计。"""
+        """读取当前 Chicago 数据目录，只用于能力说明，不触发事故/许可统计。
+
+        2026-12-15 用户拍板：演示只用 LA，Chicago 数据留在本机但不再上线。
+        线上包默认 LA-only —— PROD_LA_ONLY 缺省为 1，直接屏蔽 Chicago；
+        本机要保留 Chicago 能力时，须同时显式设 PROD_LA_ONLY=0 与
+        ENABLE_CHICAGO_QUERY=1。这样即便服务器误留 ENABLE_CHICAGO_QUERY=1，
+        线上包也不会暴露 Chicago 的数据、工具与说法。
+        这是产品口径开关，不涉及任何密钥/脱敏逻辑（那些注释原样保留）。
+        """
         if self.ds.source == "uploaded_csv":
+            return {"available": False}
+        if os.environ.get("PROD_LA_ONLY", "1").strip().lower() not in ("0", "false", "no", "off"):
             return {"available": False}
         if _map_query is None or os.environ.get("ENABLE_CHICAGO_QUERY") != "1":
             return {"available": False}
@@ -2627,7 +3288,7 @@ class TrafficAgent:
          "why": "单日速度切片的低速排名，不是拥堵排名"},
         {"q": "芝加哥2021年追尾事故有多少",
          "why": "碰撞类型维度统计（与事故成因分开）"},
-        {"q": "哪条路这周恶化最严重？",
+        {"q": "W1 比 W0 哪条路恶化最严重？",
          "why": "当前道路观测的跨周恶化对比"},
     )
 
@@ -2688,6 +3349,9 @@ class TrafficAgent:
                        "data_version": self.ds.version,
                        "computed_at": datetime.now(timezone.utc).isoformat()},
         }
+        if "chicago_query" not in self.tool_catalog:
+            ans = "洛杉矶 METR-LA 只提供历史速度观测，缺少天气和因果对照数据，无法判断拥堵成因。" + opts_text
+            res["supported_instead"] = ["洛杉矶拥堵指数曲线与跨日重复低速"]
         return ans, res
 
     def _chicago_scope_answer(self, question):
@@ -2719,6 +3383,43 @@ class TrafficAgent:
                           "computed_at": datetime.now(timezone.utc).isoformat()}}
         return ans, res
 
+    def _chat_download(self, question, lang):
+        _, res = self._meta_export_answer(question)
+        labels = {
+            "zh": "浏览器将下载当前对话的诊断 JSON，包含此前各轮问答、工具记录和附件预览。分享前请检查隐私信息。若未开始下载，请点结果卡的「证据溯源 → 导出诊断」。",
+            "en": "Your browser will download this chat’s diagnostic JSON with prior turns, tool records and attachment previews. Review it before sharing. If needed, select Export diagnostics on a result card.",
+            "vi": "Trình duyệt sẽ tải JSON chẩn đoán gồm các lượt trước, công cụ và bản xem trước tệp. Hãy kiểm tra trước khi chia sẻ. Nếu cần, chọn Xuất chẩn đoán trên thẻ kết quả.",
+        }
+        return {"tool": "general", "params": {}, "answer": labels.get(lang, labels["zh"]),
+                "result": res, "trace": res["_trace"], "via": "meta-export",
+                "route": {"tool": "general", "params": {}, "via": "meta-export"},
+                "synth_via": "deterministic"}
+
+    def _meta_export_answer(self, question):
+        """2026-12-13：导出「对话历史/本次会话」是前端能力，不是数据查询。
+
+        用户反复问「导出本次历史对话的 json」，此前被 refuse 兜底答成
+        「做不了动态交通量」，属答非所问。这里如实说明：导出是按需的，
+        点结果卡「导出诊断」或本句触发时才下载。 """
+        ans = (
+            "你要导出的是**本次对话历史**，这不是数据查询，而是界面功能：\n"
+            "现在导出是按需的——点任意结果卡的「导出诊断」按钮，或直接说这句，"
+            "此刻才会下载一份 `diagnose-N轮次-时间戳.json`，"
+            "里面含整段对话、每轮的意图/工具/结果/溯源、附件与页面错误。"
+            "把这份发给我即可让我分析。\n"
+            "若只要某一张结果卡的数据，可点该卡片的「导出 JSON / 下载研判报告」。"
+        )
+        res = {
+            "kind": "meta_export", "available": True, "needs_user": False,
+            "query_executed": False, "question": question,
+            "reason": "对话历史导出由前端自动完成，无需服务端查询",
+            "supported_instead": ["按需导出当前对话诊断 JSON", "单张结果卡导出 JSON/CSV/报告"],
+            "_trace": {"tool": "meta-export", "query_executed": False,
+                       "data_version": self.ds.version,
+                       "computed_at": datetime.now(timezone.utc).isoformat()},
+        }
+        return ans, res
+
     def _unsupported_metric_answer(self, question):
         """明确做不了：没有动态交通量时间序列，不用事故记录顶包。"""
         opts_text, opts = self._nearby_options(question)
@@ -2746,6 +3447,53 @@ class TrafficAgent:
                        "data_version": self.ds.version,
                        "computed_at": datetime.now(timezone.utc).isoformat()},
         }
+        if "chicago_query" not in self.tool_catalog:
+            ans = "洛杉矶 METR-LA 记录的是历史速度，没有车流量时间序列，无法计算交通量变化。" + opts_text
+            res["supported_instead"] = ["洛杉矶拥堵指数曲线与跨日重复低速"]
+        return ans, res
+
+    def _realtime_unavailable_answer(self, question):
+        """明确回答「没有实时数据」，不套动态交通量模板。
+
+        2026-12-14（Doubao 报告 §4.1 M05；本地两次稳定复现）：模型把
+        「有没有实时数据」判成 refuse_out_of_scope、confidence 0.95、
+        理由「无实时数据，仅静态历史观测」——判得对；但 refuse 分支的兜底
+        只有 _unsupported_metric_answer，正文于是变成「你要的是动态交通量/
+        车流量随时间变化……芝加哥只有事故与施工许可」，把"要实时"错答成
+        "要交通量"，还拿芝加哥记录顶包。实时类拒绝有自己的一句实话。
+        """
+        start, end, n_days = self._date_range
+        chi = self._chicago_scope_facts()
+        opts_text, opts = self._nearby_options(question)
+        slot = getattr(self.ds, "slot_minutes", None) or 5
+        if chi.get("available"):
+            chi_line = ("芝加哥侧只有事故与施工许可记录，另有 %s 单日速度切片，"
+                        "同样不是实时路况。" % (chi.get("speed_date") or "2023-06-13"))
+        else:
+            chi_line = ""
+        ans = ("没有实时数据。这套系统用的是静态历史观测：洛杉矶 METR-LA 为 %s 至 %s"
+               "（%d 天，原始 %d 分钟粒度，按固定抽样传感器入库），%s"
+               "不联网取数，也没有路侧实时检测数据，所以「现在堵不堵 / 今天的路况」"
+               "这类问题我答不了，也不会拿别的日期顶包。"
+               "能替代的是历史同口径：指定某个历史日期或时段，我按当时的观测算。"
+               % (start, end, n_days, slot, chi_line)) + opts_text
+        res = {
+            "kind": "realtime_unavailable", "available": False,
+            "needs_user": False, "query_executed": False,
+            "question": question,
+            "reason": "数据集是静态历史观测，没有实时路况",
+            "data_range": {"start": start, "end": end, "n_days": n_days},
+            "supported_instead": [
+                "按历史日期查当天 0-23 点拥堵曲线",
+                "历史同期对比（周度恶化 / 时段画像）",
+                "道路 × 24 小时热力图与真实经纬度路况地图（历史小时回放）",
+            ],
+            "nearby_options": opts,
+            "_trace": {"tool": "capability", "kind": "realtime_unavailable",
+                       "query_executed": False,
+                       "data_version": self.ds.version,
+                       "computed_at": datetime.now(timezone.utc).isoformat()},
+        }
         return ans, res
 
     def _memory_answer(self, question):
@@ -2758,9 +3506,273 @@ class TrafficAgent:
         q = re.sub(r"\s+", "", question or "")
         hist = self._history()
         turns_now = len(hist) // 2
+        # 2026-12-19：质问"有没有上下文"时，如实报出当前会话真记住的东西；
+        # 只从代码里的 _last/_focus 读，绝不编。让"我有上下文"变成可验证的事实。
+        _mem_ask = any(k in q for k in ("没有上下文", "没上下文", "没有记忆",
+                                        "你记得我", "你在听吗", "你记住了",
+                                        "记得我说", "有上下文吗", "重复我的问题",
+                                        "重复我说", "我刚才问", "记得我刚才",
+                                        "你说什么了", "你记得什么",
+                                        "说说你记", "你记的", "说说记得",
+                                        "你是不是忘了", "你忘了", "你不记得",
+                                        "失忆", "也不记得", "记住了啥",
+                                        "没告诉你", "我没说过", "上下文念",
+                                        "上下文是什么", "哪条路来着",
+                                        "脑子里", "复述一下", "上一句", "上下文里",
+                                        "你记着", "都聊了啥", "把记住的",
+                                        # 2026-12-20 B 班 12:33 补：索取记忆日期的口语变体
+                                        # （你记得几号/我刚才问的是哪天/你记着日期吗）。
+                                        # 这些措辞专指系统自身记忆，不会出现在交通数据查询里；
+                                        # 回答层词表只在已判为 meta 后生效，不影响路由、不误伤数据查询。
+                                        "你记得几号", "问的是哪天", "你记着日期", "记得几号",
+                                        # 2026-12-20 A 班 13:06 补：与路由层 _MEMORY_ASK_WORDS 同步
+                                        # （探查 A 组索取记忆变体），只报真实 scope，不误伤数据查询。
+                                        "刚记住", "现在记着", "哪天来着", "上下文说",
+                                        "你说的日期", "之前那条是哪天",
+                                        # 2026-12-20 B 班 13:33 补：与路由层同步（探查 C 组）
+                                        "都记得啥", "记了些什么", "听到我说什么",
+                                        "掌握的信息有", "复盘一下我们", "复盘一下刚才",
+                                        # 2026-12-20 A 班 14:10 补：与路由层 _MEMORY_ASK_WORDS 同步
+                                        "先前记的", "还原一下我们", "刚才聊到", "那天是哪天",
+                                        "刚才那句", "回忆一下我们", "刚说到几号", "你记得上次",
+                                        # 2026-12-20 B 班 14:33 补：与路由层 _MEMORY_ASK_WORDS 同步
+                                        "之前聊的啥来着", "先前记住的是哪天", "刚才说的是哪天",
+                                        "之前那轮我提的日期", "刚记下的日期是哪天",
+                        # 2026-12-20 B 班 22:36 补：质疑系统记忆状态类 meta
+                        # （你有记忆吗/有记忆吗/你有记忆么/你能记住事吗）路由层 _MEMORY_ASK_WORDS
+                        # 已命中（含"有记忆吗"/"有记忆"/"能记住"），但回答层词表只认
+                        # "有上下文吗"/"没有记忆"，导致这些句子落回容量说明分支、不报真实
+                        # scope，与同类"你有上下文吗/你没有记忆吗/你有没有记忆"行为不一致。
+                        # 补这 3 个专指子串，不含数据词、不影响路由、不误伤容量问句
+                        # （"你能记住多少轮对话/记忆容量是多少/有限制吗"仍走容量说明）。
+                        "有记忆吗", "有记忆么", "能记住事",
+                        # 2026-12-20 A 班 23:02 补：质疑能否记住上文的口语变体
+                        # （你能记住我之前说的吗/能记住刚才的吗/你记住之前问的吗/
+                        # 记住之前那条了吗/你记住之前说的日期吗...）此前路由层
+                        # _MEMORY_ASK_WORDS 命中"能记住/记住之前"进本函数，但回答层
+                        # 词表与 B18/A19/A25/A27/B28/B30 正则均不覆盖"能记住/记住
+                        # + 宾语(我之前/刚才/之前) + 疑问焦点"结构，落容量说明分支、
+                        # 不报真实 scope。补带宾语/语气结尾的专指子串，不含容量词/
+                        # 日期数字，误伤实测 27/27 零命中（含容量问句/数据查询
+                        # "你能记住刚才哪条路最堵吗"/更正/claims_event，
+                        # 见 _pred_a33_20261220.py）。
+                        "能记住我之前", "能记住我刚才", "能记住我说的",
+                        "能记住刚才的", "能记住刚才我说的",
+                        "记住之前问的", "记住之前那条", "记住之前说的"))
+        # 2026-12-20 A 班 17 轮补：裸疑问式索取记忆日期（你记得哪天/你还记得哪天/
+        # 你记得是哪天/你记得日期吗/你记得当时的日期）此前掉 claims_event 否认分支答"没打过招呼"，
+        # 不报真实 scope。用整句精确匹配（去掉尾部标点/语气词）而非子串，避免误伤
+        # "你记得哪天最堵/你记得哪天的数据/你记得哪条路最堵"等数据查询（这些词尾会接名词）。
+        if not _mem_ask:
+            _bare = q.rstrip("？?。.！!~～ ")
+            # 2026-12-20 B 班 15:36：A17 的 5 个硬编码整句治标不治本——同类裸疑问式
+            # 变体（你还记得日期吗/你记得那天吗/你记得哪一天/你记得哪条路...）仍掉
+            # claims_event 否认分支。改为正则整句锚定：主语(你)(还) + 记得 + (是) +
+            # 时间修饰(当时/刚才/那时/上次) + 的 + 疑问焦点(哪天/哪一天/哪条路/日期/
+            # 那天/几号) + 语气词(吗/呢/呀/吧/啊/么/啦)。疑问焦点后必须到句尾，
+            # 故"你记得哪天最堵/你记得哪天的数据/你记得哪条路最堵"等数据查询零误伤
+            # （预判 19/19 零误伤，见 _pred_b18_20261220.py）。不含主语的"记得哪天"
+            # 仍走 unmatched 安全拒绝（无主语裸词，补词有误伤风险，记录观察不改）。
+            # 2026-12-20 B 班 19:36 补：裸焦点"哪条/哪个"（你记得哪条/你记得哪个）
+            # 此前有 scope 却掉 claims_event 否认分支答"没有打过招呼"，不报真实记忆。
+            # 焦点集合末尾追加"哪条|哪个"，整句锚定不变：焦点后须到句尾(可带语气词)，
+            # 故"你记得哪条路最堵/你记得哪个传感器的数据"因焦点后接名词零误伤
+            # （预判 7/7 命中、9/9 数据查询零误伤，见值守日志 B24）。
+            _BARE_MEMORY_RE = re.compile(
+                r"^(你)?(还)?记得(是)?(当时|刚才|那时|上次)?的?"
+                r"(哪天|哪一天|哪条路|哪个路段|哪条传感器|哪个传感器|几号传感器|几点钟|几点|日期|那天|几号|哪条|哪个)"
+                r"(吗|呢|呀|吧|啊|么|啦|来着)?$")
+            if _BARE_MEMORY_RE.match(_bare):
+                _mem_ask = True
+            # 2026-12-20 A 班 21 轮补：疑问焦点扩到"几点/哪个传感器/哪条传感器/哪个路段/
+            # 几点钟"，语气词补"来着"——"你记得几点吗/你记得是哪个传感器吗/你记得当时几点/
+            # 你还记得哪个路段/你记得几点来着"此前有 scope 却掉 claims_event 否认分支答
+            # "没有打过招呼"。整句锚定不变：疑问焦点后须到句尾(可带语气词)，故
+            # "你记得几点最堵/你记得哪个传感器的数据/你记得哪个路段最堵的路"因焦点后接名词
+            # 零误伤(预判 9/9 命中、8/8 旧变体保留、11/11 数据查询零误伤，见 _pred_a21)。
+            # 2026-12-20 A 班 19 轮补：带具体日期的裸疑问式 meta（你记得的是5-12吗/
+            # 你记得5-12吗/你记得日期是5-12吗/你记得的是5月12号吗...）此前 _mem_ask
+            # 为 False，落到 claims_event 分支因"你记得"命中而答"没有打过招呼"，
+            # 不报真实 scope。B18 正则只覆盖"哪天/日期/几号"疑问焦点结尾，不覆盖
+            # 具体数字日期。整句锚定：你记得 + (的|当时|刚才|上次)? + (是)? +
+            # (日期|那天)? + 具体日期 + 语气词，日期后到句尾才命中，故
+            # "你记得5-12的数据吗/你记得5-12那天最堵的路"因日期后接名词零误伤
+            # （预判 11/11 命中、16/16 零误伤，见 _pred_a19_20261220.py）。
+            _BARE_DATE_MEM_RE = re.compile(
+                r"^(你)?(还)?记得(的|当时|刚才|那时|上次)?(是)?(日期|那天)?(是)?"
+                r"(?:(?:19|20)\d{2}[-/.年])?\d{1,2}[-/.月]\d{1,2}[日号]?"
+                r"(吗|呢|呀|吧|啊|么|啦|对吧|对不对)?$")
+            if _BARE_DATE_MEM_RE.match(_bare):
+                _mem_ask = True
+            # 2026-12-20 A 班 25 轮补：质疑式空白记忆追问（你还记得吗/还记得吗/
+            # 你记得之前问的什么吗/你记得刚才问的什么吗/你记得之前吗/你还记得刚才吗/
+            # 你记得刚才吗/记得之前/你记得之前说过什么/还记得之前问的吗/
+            # 你记得刚才说的日期吗）此前路由层 _MEMORY_ASK_WORDS 命中"还记得/
+            # 记得之前/记得刚才"进本函数，但回答层 _mem_ask 词表与 B18/A19 正则均
+            # 不覆盖"记得+时间修饰+疑问尾巴"结构，落 claims_event 否认分支答
+            # "没有打过招呼"、不报真实 scope。整句锚定：记得后须接时间修饰(之前/
+            # 刚才/当时/那时/上次)或疑问尾巴(问的什么/说的日期/语气词)到句尾，
+            # "你记得之前哪条路最堵/你记得之前的数据吗/你记得几点最堵"等数据查询
+            # 因尾巴后接名词或焦点为数据词零误伤（预判 11/11 命中、21/21 零误伤，
+            # 见 _pred_a25_20261220.py）。
+            _REMEMBER_WHAT_RE = re.compile(
+                r"^(你)?(还)?记得"
+                r"(?:"
+                r"(之前|刚才|当时|那时|上次)(?:问的什么|说的什么|说过什么|问的吗|说的日期|问的日期)?"
+                r"|(问的什么|说的什么|说过什么|问的吗|说的日期|问的日期)"
+                r"|(吗|呢|呀|吧|啊|么|啦|来着)"
+                r")"
+                r"(吗|呢|呀|吧|啊|么|啦|来着)?$")
+            if _REMEMBER_WHAT_RE.match(_bare):
+                _mem_ask = True
+            # 2026-12-20 A 班 27 轮补："记得住/记得牢/记得全/记得准"系列质疑式 meta
+            # （你记得住吗/你还记得住吗/你记得牢吗/你记得住之前问的吗/你记得住日期吗/
+            # 你记得住刚才那条路吗...）此前路由层 _MEMORY_ASK_WORDS 命中"你记得/
+            # 还记得"进本函数，但回答层词表与 B18/A19/A25 正则均不覆盖"记得+住/牢/
+            # 全/准"结构，落 claims_event 否认分支答"没有打过招呼"、不报真实 scope。
+            # 整句锚定：须以(你)(还)记得(住|牢|全|准)开头、并以语气词结尾，且尾巴
+            # 不含数字/数据/曲线/最堵/哪条路/哪个传感器等数据查询词——故
+            # "你记得住哪条路最堵/你记得住5-12的数据吗/你记得住哪个传感器的数据/
+            # 你记得住日期改成5-13"等数据查询与更正零误伤（预判 12/12 命中、
+            # 15/15 零误伤，见 _pred_a27_20261220.py）。
+            _m = re.match(
+                r"^(你)?(还)?记得(住|牢|全|准)(.*)(吗|呢|呀|吧|啊|么|啦|来着)$", _bare)
+            if _m and not re.search(
+                    r"\d|数据|曲线|最堵|堵不堵|哪条路|哪个传感器|哪天最", _m.group(4) or ""):
+                _mem_ask = True
+            # 2026-12-20 B 班 28 轮补："记得 + 回忆短语 + 疑问焦点"系列 meta
+            # （你记得刚才问的是哪一天/你还记得之前那条是什么时候/你记得之前问的日期是什么/
+            # 你记得自己刚说的日期吗/你还记得刚才那条路是哪个/你记得当时的日期是几号来着/
+            # 你记得刚才我提的是哪天/你还记得之前问的那条路是哪个传感器/
+            # 你记得刚刚问的日期是哪一天/你记得先前提到的日期是什么时候/
+            # 你还记得我们看过哪天吗）此前路由层 _MEMORY_ASK_WORDS 命中"你记得/还记得"进本函数，
+            # 但回答层词表与 B18/A25/A27 正则均不覆盖"记得 + 回忆短语(问的是/那条是/
+            # 自己刚说的/当时 的/先前提到的) + 疑问焦点(哪一天/什么时候/是什么/哪个/哪天)"结构，
+            # 落 claims_event 否认分支答"没有打过招呼"、不报真实 scope。
+            # 整句锚定：疑问焦点须到句尾(可带语气词)，故"你记得之前问的日期是哪天的曲线/
+            # 你记得我们刚才看的是几号最堵/你记得之前问的那条路的数据"等因焦点后接名词
+            # 零误伤（预判 11/11 命中、25/25 误伤句零命中，见 _pred_b28_20261220.py）。
+            _B28_RECALL_RE = re.compile(
+                r"^(您|你)?(还)?记得.{1,18}?"
+                r"(哪一天|什么时候|是什么时候|是什么|哪个传感器|哪条传感器|哪个路段|哪个|哪条|几号|哪天|日期|几点钟|几点)"
+                r"(吗|呢|呀|吧|啊|么|啦|来着)?$")
+            if _B28_RECALL_RE.match(_bare):
+                _mem_ask = True
+            # 2026-12-20 A 班 31 轮补："您 + 记得我 + 非刚才时间修饰(上次/之前/
+            # 先前/上一条) + 疑问焦点到句尾"结构（您记得我上次问的日期吗/
+            # 您还记得我上次问的是哪一天/您记得我上次问的那条路是哪个/
+            # 您记得我上次问的是几点...）此前有 scope 却掉 claims_event 否认分支
+            # 答"没有打过招呼"、不报真实 scope。根因：B28 正则主语只认"你"、
+            # B30 正则动词后不接受宾语"我"，故"您记得我<修饰><焦点>"两条都不命中。
+            # 最小修复：B28 正则主语扩为(您|你)?、焦点集补"几点钟|几点"——
+            # 复用其 .{1,18}?+焦点到句尾的整句锚定语义，焦点后接名词的数据查询
+            # ("您记得我上次问的日期是哪天的曲线/几点最堵/日期改成5-13")零误伤
+            # （预判 12/12 命中、38/38 误伤句零命中，见 _pred_a31_20261220.py）。
+            # 2026-12-20 B 班 30 轮补："您"礼貌主语 + "记不记得/记得住"正反问 meta
+            # （您还记得之前那条路吗/您还记得住吗/你记不记得刚才问的日期/
+            # 记不记得之前那条路/您还记得日期吗/您记不记得是哪天...）此前路由层
+            # _MEMORY_ASK_WORDS 命中"还记得/记得之前/记得刚才/记得住"进本函数，
+            # 但回答层词表与 B18/A19/A25/A27/B28 正则均不覆盖"您"(主语)与
+            # "记不记得"(正反问)结构，落 claims_event 否认分支答"没有打过招呼"、
+            # 不报真实 scope。整句锚定：疑问焦点须到句尾(可带语气词)，故
+            # "您还记得几点最堵/您记得是什么路最堵/你记不记得5-12的数据/
+            # 您还记得那天是哪天最堵的路吗"等焦点后接名词的数据查询零误伤
+            # （预判 9/9 命中、33/33 误伤句零命中，见 _pred_b30_20261220.py）。
+            # 2026-12-21 A 班值守第 35 轮补："记得 + 宾语我 + 语气词"结构
+            # （您记得我吗/您还记得我吗/记不记得我/你记不记得我/您记不记得我/
+            # 还记得我不/您记得我呀）此前有 scope 却掉 claims_event 否认分支答
+            # "没有打过招呼"、不报真实记忆。根因：路由层 _MEMORY_ASK_WORDS
+            # 含裸"记得我"能进本函数，但回答层词表只有"你记得我"(带主语你)，
+            # B28/B30 正则动词后不接受宾语"我"，故"您/记不记得 + 我 + 语气词"
+            # 全不命中。最小修复：B30 正则动词后加可选宾语(我)、句末语气词补"不"；
+            # 焦点后须到句尾，"你记得我说的5-12最堵的路吗/你记得我刚才问的曲线吗/
+            # 你记得我吗改成5-13"等数据查询与更正零误伤（预判 13/13 命中、
+            # 21/21 零误伤，见 _pred_a35_20261221.py）。
+            _B30_RECALL_RE = re.compile(
+                r"^(您|你)?(还)?(记不记得|记得住|记得牢|记得全|记得准|记得)"
+                r"(我)?"
+                r"(之前|刚才|当时|那时|上次)?"
+                r"(问的|说的|提的|是)?"
+                r"(哪一天|什么时候|是什么时候|是什么|哪个传感器|哪条传感器|哪个路段|"
+                r"哪个|哪条|几号|哪天|日期|那条路|那条|路|什么|几点钟|几点|吗|呢|呀|吧|啊|么|啦|来着|不)?"
+                r"(吗|呢|呀|吧|啊|么|啦|来着|不)?$")
+            if _B30_RECALL_RE.match(_bare):
+                _mem_ask = True
+            # 2026-12-21 B 班值守第 44 轮补：裸代词焦点 meta（你记得它吗/还记得那个吗/
+            # 你记得刚才那个吗/你记得这条吗/你记得上面那个吗/您记得它吗...）此前路由层
+            # _MEMORY_ASK_WORDS 命中"你记得/还记得/记得"进本函数，但回答层词表与
+            # B18/A19/A21/A25/A27/B28/B30/A31/A35 正则均不覆盖"记得 + 裸代词焦点(它/
+            # 那个/这条/这路/那路/这个/那条)"结构，落 claims_event 否认分支答"没有
+            # 打过招呼"、不报真实 scope——与行为层矛盾：A41 已让"预测它/查询那条路"
+            # 正确继承 METR-773062，meta 却谎报"没记住"，属诚实性 bug。
+            # 整句锚定：裸代词焦点后必须到句尾(可带语气词/来着)，故"你记得它的数据吗/
+            # 你记得它最堵吗/你记得它的曲线吗/你记得那个传感器的数据/你记得它吗改成5-13"
+            # 等数据查询与更正因焦点后接名词零误伤（预判 16/16 命中、28/28 零误伤，
+            # 见 _pred_b44_20261221.py）。无 scope 时走 3519 分支如实说"还没有可引用"。
+            _B44_PRONOUN_RE = re.compile(
+                r"^(您|你)?(还)?记得(刚才|之前|先前|上面|前面|上次)?"
+                r"(它|那个|这条|这路|那路|这个|那条)"
+                r"(吗|呢|呀|吧|啊|么|啦|来着)?$")
+            if _B44_PRONOUN_RE.match(_bare):
+                _mem_ask = True
+            # 2026-12-21 A 班值守第 53 轮补："记得 + 用的/调用的 + 工具/模型 + 语气词"
+            # 结构（你记得用的是哪个工具吗/你记得用的什么工具/你还记得用的工具吗/
+            # 你记得调用的工具吗/您记得用的是哪个工具吗...）此前路由层
+            # _MEMORY_ASK_WORDS 命中"你记得/还记得"进本函数，但回答层词表与
+            # B18/A19/A21/A25/A27/B28/B30/A31/A35/B44 正则均不覆盖"记得+用的+
+            # 工具"结构，落 claims_event 否认分支答"没有打过招呼"、不报真实 scope
+            # ——与同结构"你记得用的工具是什么"(命中 B28 报 scope)自相矛盾，属诚实
+            # 性 bug。整句锚定：(哪个|什么)? + 工具|模型 + 语气词到句尾，故
+            # "你记得用的工具数据吗/你记得用的是哪个工具查一下/你记得用什么工具
+            # 最堵/你记得用的是哪个工具吗改成5-13"等后接名词的数据查询与更正零误伤
+            # （预判 9/9 命中、14/14 误伤零命中，见 _pred_a53_20261221.py）。
+            # 注：系统记忆只存 date/road scope，不存工具名，本修复只保证如实报出
+            # 已记住的 scope，不虚构"上一轮用的是 X 工具"。
+            _A53_TOOL_RE = re.compile(
+                r"^(您|你)?(还)?记得(我)?(刚才|之前|先前|上次|当时|那时)?"
+                r"(用的是|用的|调用的是|调用的|使用的|查询的|查的)?"
+                r"(哪个|什么|这|那)?"
+                r"(工具|模型)"
+                r"(是哪个|是什么|吗|呢|呀|吧|啊|么|啦|来着)?$")
+            if _A53_TOOL_RE.match(_bare):
+                _mem_ask = True
+        if _mem_ask:
+            last = self._last_get() or {}
+            focus = self._focus_get() or []
+            remembered = []
+            if last.get("date"):
+                remembered.append("日期 " + str(last["date"]))
+            if last.get("date_from") and last.get("date_to"):
+                remembered.append("窗口 " + str(last["date_from"]) + "~" + str(last["date_to"]))
+            if last.get("road") or last.get("focus"):
+                remembered.append("道路 " + str(last.get("road") or last.get("focus")))
+            if focus and isinstance(focus, list):
+                labels = [str(x[1]) for x in focus if isinstance(x, (list, tuple)) and len(x) > 1]
+                if labels:
+                    remembered.append("关注点 " + "/".join(labels[:3]))
+            if remembered:
+                body = ("有上下文。这一轮会话里我确实记着：" + "；".join(remembered) +
+                        "。你说「这天」「那个」「标出来」，我会接着这份往下算，不会当第一句。")
+            else:
+                body = ("这一段会话目前还没有可引用的查询结果或选路，所以我手上没有具体的"
+                        "日期/道路上下文可以继承。等你问过一次具体数据，我就能接住"
+                        "「这天」「把它标出来」这类追问。")
+            ans = body
+            res = {
+                "kind": "memory_facts",
+                "question": question,
+                "context_scope": remembered,
+                "turns_in_current_session": turns_now,
+                "available": bool(remembered),
+                "_trace": {"tool": "memory", "kind": "memory_facts",
+                           "query_executed": False, "via": "deterministic-guard"},
+            }
+            return ans, res
         claims_event = any(k in q for k in ("打过招呼", "记得我", "你记得",
                                             "还记得", "记得之前", "记得刚才",
-                                            "说过什么"))
+                                            "说过什么", "我刚才问", "记得我刚才",
+                                            "你说什么了", "你记得什么"))
+        persisted = bool(getattr(self._session_store, "enabled", False))
         if claims_event:
             body = (
                 "没有。这段对话里没有「打过招呼」或你说的那类交互记录，"
@@ -2771,17 +3783,11 @@ class TrafficAgent:
             )
         else:
             body = (
-                "只记当前这一段对话，而且很短：最多 %d 轮（%d 条消息），"
-                "现在这段已经用了 %d 轮；超出就丢掉最早的，不往磁盘写。"
-                "另外「上一轮查了哪条路」这类上下文只留 1 轮；"
-                "查询结果按编号只留 15 分钟。"
+                "当前会话最多可参考最近 %d 轮（%d 条消息），现在有 %d 轮可供参考。"
                 % (self._CHAT_HISTORY_MAX // 2, self._CHAT_HISTORY_MAX, turns_now)
             )
-        ans = body + (
-            " 换算成使用上的意思：刷新页面，前端聊天气泡清空；"
-            "服务重启，服务端的对话记忆也清零；换个浏览器或设备，"
-            "从头开始、不共享记忆。数字一律由确定性工具当场算，我这边不存任何统计结论。"
-        )
+        ans = body + ("当前已启用会话数据库，服务重启后可以恢复同一会话的上下文。"
+                      if persisted else "当前没有启用会话数据库，服务重启后会丢失上下文。")
         res = {
             "kind": "memory_facts",
             "question": question,
@@ -2789,7 +3795,7 @@ class TrafficAgent:
             "memory_messages_max": self._CHAT_HISTORY_MAX,
             "turns_in_current_session": turns_now,
             "per_session": True,
-            "persisted_to_disk": False,
+            "persisted_to_disk": persisted,
             "result_ttl_minutes": 15,
             "claimed_event_denied": bool(claims_event),
             "answer": ans,
@@ -2802,7 +3808,348 @@ class TrafficAgent:
         }
         return ans, res
 
-    def _intent_clarify_answer(self, question, error, plan=None, *, lang="zh"):
+    def _invalid_road_id_answer(self, question, lang=None):
+        """2026-12-13 R4/4.2：字面 METR-编号白名单前置校验。
+
+        不存在的编号（含 123456/999999 等占位符）统一回"编号不存在 + 可查列表"，
+        不再跑到 refuse 套"动态交通量"模板。TOP/FIRST 等指代不含 METR 前缀，
+        不在此拦截，交给后续指代解析。
+        """
+        # 提取完整 "METR-xxxxxx" 与白名单（同样是完整串）比较。
+        # 2026-12-13 回归修复：曾只提取数字部分与带前缀白名单比，导致合法 ID 全被判无效。
+        ids = re.findall(r"METR-\d{6}", question or "", re.I)
+        if not ids:
+            return None
+        valid = {rid.upper() for rid, _ in self._roads}
+        bad = [x for x in ids if x.upper() not in valid]
+        if not bad:
+            return None
+        sample = [rid for rid, _ in self._roads[:12]]
+        if lang == "en":
+            body = ("Sensor **%s** does not exist in the current dataset. "
+                    "Available IDs (sample): %s." % (bad[0], ", ".join(sample)))
+        elif lang == "vi":
+            body = ("Cảm biến **%s** không tồn tại trong bộ dữ liệu hiện tại. "
+                    "Mã có thể tra cứu (mẫu): %s." % (bad[0], ", ".join(sample)))
+        else:
+            body = ("**%s** 这个编号在当前数据集中不存在。可查的编号（前 %d 个）：%s。"
+                    % (bad[0], len(sample), "、".join(sample)))
+        res = {"kind": "invalid_road_id", "requested": bad, "available_sample": sample,
+               "query_executed": False,
+               "_trace": {"tool": "road-id-guard", "query_executed": False,
+                          "data_version": self.ds.version,
+                          "computed_at": datetime.now(timezone.utc).isoformat()}}
+        return {"tool": "general", "params": {"requested": bad}, "answer": body,
+                "result": res, "trace": res["_trace"],
+                "via": "road-id-guard", "synth_via": "deterministic"}
+
+    def _date_existence_answer(self, question, lang=None):
+        """2026-12-13 R2/2.3 + G01：日期存在性是确定性事实，不进模型。
+
+        识别「有没有 <ISO日期> 这一天的数据 / is there data for <date>」，
+        直接查看板 days 列表回答"有/没有 + 天数"。同时修 G01：
+        模型偶发超时/解析失败时，这类问句也不该变成"取不到数"。
+        不适用返回 None。
+        """
+        q = question or ""
+        m = re.search(r"(\d{4}-\d{2}-\d{2})", q)
+        if not m:
+            return None
+        date = m.group(1)
+        # 只处理"数据存在性"问法，不抢"那天的均速/曲线"等查询请求。
+        if not re.search(r"有没有|是否有|存在.*(吗|\?)|有数据|is there|any data|exist",
+                         q, re.I):
+            return None
+        if re.search(r"均速|速度|曲线|排名|最堵|多少|曲线|走势|speed|curve|rank", q, re.I):
+            return None
+        from engine import dashboard_data as _dd
+        try:
+            _daily = _dd.daily()
+            days = (_daily.get("days") or []) if _daily else []
+        except Exception:
+            return None
+        hit = date in days
+        if lang == "en":
+            body = ("**%s**: %s in the dashboard coverage (%s ~ %s, %d days)."
+                    % (date, "present" if hit else "not present",
+                       days[0] if days else "—", days[-1] if days else "—", len(days)))
+        elif lang == "vi":
+            body = ("**%s**: %s trong phạm vi bảng điều khiển (%s ~ %s, %d ngày)."
+                    % (date, "có" if hit else "không có",
+                       days[0] if days else "—", days[-1] if days else "—", len(days)))
+        else:
+            body = ("**%s**：在看板覆盖范围内%s（覆盖 %s ~ %s，共 %d 天有观测）。"
+                    % (date, "有数据" if hit else "没有数据",
+                       days[0] if days else "—", days[-1] if days else "—", len(days)))
+        res = {"kind": "date_existence", "date": date, "exists": hit,
+               "coverage_from": days[0] if days else None,
+               "coverage_to": days[-1] if days else None, "n_days": len(days),
+               "query_executed": False,
+               "_trace": {"tool": "date-existence", "query_executed": False,
+                          "data_version": self.ds.version,
+                          "computed_at": datetime.now(timezone.utc).isoformat()}}
+        return {"tool": "general", "params": {"date": date}, "answer": body,
+                "result": res, "trace": res["_trace"],
+                "via": "date-existence", "synth_via": "deterministic"}
+
+    def _answer_example_week(self, question, lang=None):
+        """2026-12-13：模糊的「任意/最近一周」缺具体日期时，不甩空澄清卡，
+        用一个**确定性示例周**（数据覆盖范围内最后一个完整周，周一~周日）
+        直接执行 dashboard_stats(window)，并在正文注明这是示例周、可指定别的。
+        不是随机：同一问句始终给同一个示例周，可复现、可回指溯源。
+        不适用（非周请求 / 已给日期 / 非 METR-LA）时返回 None。"""
+        q = re.sub(r"\s+", "", (question or "").lower())
+        # 只拦「任意/某个/随便哪一周」这种无界表述；「最近一周」有明确语义，
+        # 交给模型正常算 compare_periods，不抢它的活。
+        if not re.search(r"任意.{0,4}周|某个?周|随便.{0,4}周|anyweek|randomweek", q, re.I):
+            return None
+        if re.search(r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}", q):  # 已给具体日期，交给正常流程
+            return None
+        if self.ds.source != "METR-LA" or "dashboard_stats" not in self.tool_catalog:
+            return None
+        start, end, _ = self._date_range
+        if not (start and end):
+            return None
+        try:
+            last = datetime.fromisoformat(end).date()
+            monday = last - timedelta(days=last.weekday())
+            # 若最后一天不足一整周（周一~周日），往前退一周取完整周。
+            if monday + timedelta(days=6) > last:
+                monday = monday - timedelta(days=7)
+            sun = monday + timedelta(days=6)
+            df, dt = monday.isoformat(), sun.isoformat()
+        except Exception:
+            return None
+        params = {"question": question, "metric": "window", "date_from": df, "date_to": dt}
+        res = self.execute("dashboard_stats", params)
+        if not isinstance(res, dict) or res.get("error"):
+            return None
+        self._fire_exec(res, "dashboard_stats", question)
+        ans, trimmed, synth_via = self.synthesize(question, "dashboard_stats", res, lang or "zh")
+        lead = {
+            "zh": ("你没有指定具体哪一周，我用数据覆盖范围内最后一个完整周 **%s ~ %s** 作为示例算出来了。"
+                   "这是可复现的示例周，不是随机选的；想查别的周请给出起止日期。\n\n") % (df, dt),
+            "en": ("You did not name a specific week, so I used the last complete week in the data "
+                   "coverage (**%s ~ %s**) as a reproducible example. Specify start/end dates for another week.\n\n") % (df, dt),
+            "vi": ("Bạn chưa nêu cụ thể tuần nào, nên tôi dùng tuần đầy đủ cuối cùng trong phạm vi dữ liệu "
+                   "(**%s ~ %s**) làm ví dụ có thể lặp lại. Hãy nêu ngày bắt đầu/kết thúc cho tuần khác.\n\n") % (df, dt),
+        }.get(lang or "zh")
+        ans = (lead or "") + ans
+        trace = res.get("_trace") if isinstance(res, dict) else None
+        if isinstance(trace, dict):
+            trace["example_week"] = {"date_from": df, "date_to": dt, "deterministic": True}
+        route = {"tool": "dashboard_stats", "params": params,
+                 "rationale": "模糊周请求→确定性示例周", "via": "example-week"}
+        return {"tool": "dashboard_stats", "params": params, "answer": ans,
+                "result": trimmed, "trace": trace, "route": route,
+                "via": "example-week", "synth_via": synth_via}
+
+    def _answer_day_rank_desc(self, question, lang=None, di=None):
+        """2026-12-13 第三批：day_rank 反向排序（最不堵/最畅通）确定性执行。
+
+        公网实测「最不拥堵的三天是哪三天？」被模型判 clarify，并在正文里
+        声称「日排名工具仅支持按均速升序取最堵」——这是错的，代码已支持
+        order=desc。此类原句含义明确、参数可由规则完整确定，直接执行，
+        不让生成层假拒答。只拦“天/日排名 + 反向词”，不抢“哪条路最不堵”。
+        """
+        q = re.sub(r"\s+", "", (question or "").lower())
+        _neg = any(k in q for k in (
+            "最不堵", "最不拥堵", "最畅通", "最通畅", "最不挤", "不那么堵",
+            "最低速排名", "least congested", "most free", "least traffic"))
+        if not _neg:
+            return None
+        if self.ds.source != "METR-LA" or "dashboard_stats" not in self.tool_catalog:
+            return None
+        _d = di or _dashboard_intent(question)
+        if not _d or _d[0] != "day_rank" or not _d[8]:
+            return None
+        params = {"question": question, "metric": "day_rank",
+                  "select_n": _d[8], "order": "desc"}
+        res = self.execute("dashboard_stats", params)
+        if not isinstance(res, dict) or res.get("error"):
+            return None
+        self._fire_exec(res, "dashboard_stats", question)
+        ans, trimmed, synth_via = self.synthesize(
+            question, "dashboard_stats", res, lang or "zh")
+        lead = {
+            "zh": "按均速降序取最不拥堵的天数（均速越高越畅通；速度代理量，非官方拥堵等级）。\n\n",
+            "en": "Ranked by descending mean speed: the least congested days "
+                  "(higher speed means freer flow; speed proxy, not an official congestion grade).\n\n",
+            "vi": "Xếp theo tốc độ trung bình giảm dần: những ngày ít ùn tắc nhất "
+                  "(tốc độ càng cao càng thông thoáng; chỉ là chỉ số thay thế, không phải cấp độ ùn tắc chính thức).\n\n",
+        }.get(lang or "zh")
+        ans = (lead or "") + ans
+        trace = res.get("_trace") if isinstance(res, dict) else None
+        if isinstance(trace, dict):
+            trace["rank_direction"] = {"order": "desc", "deterministic": True}
+        route = {"tool": "dashboard_stats", "params": params,
+                 "rationale": "确定性规则：day_rank 反向排序 → order=desc",
+                 "via": "rule-day-rank-desc"}
+        return {"tool": "dashboard_stats", "params": params, "answer": ans,
+                "result": trimmed, "trace": trace, "route": route,
+                "via": "rule-day-rank-desc", "synth_via": synth_via}
+
+    def _map_date_params(self, question):
+        """One date, all observed sensors. Preserve more specific road constraints."""
+        if self.ds.source != "METR-LA" or not re.search(r"地图|\bmap\b|bản đồ", question, re.I):
+            return None
+        sig = self._signals(question)
+        if any(sig.get(k) for k in ("hard_refusal","chicago_word","unsupported_metric","unsupported_condition")):
+            return None
+        if any(name.casefold() in question.casefold() for name in hourly_speed.road_groups() if not name.isdigit()):
+            return None
+        if road_search._NUMBER_101.search(question.casefold()) or re.search(r"早高峰|晚高峰|上午|下午|晚上|\d+:([1-5]\d|0[1-9])",question):
+            return None
+        if road_search.query_choices(question) or re.search(r"附近|热力|预测|实时|\d{6}|高速|freeway|highway",question,re.I):
+            return None
+        dates = list(road_search._DATE_IN_QUERY.finditer(question))
+        if len(dates) != 1:
+            return None
+        if re.search(r"早上|中午|凌晨|傍晚|工作日|周末|对比|比较|日期排名|哪一天|哪天", question):
+            return None
+        day = road_search._date_string(dates[0], self.ds.meta["raw_time_range"])
+        hours = re.findall(r"(?<!\d)(\d{1,2})\s*(?:点|时|:00)", question)
+        if len(hours) > 1:
+            return None
+        return day, int(hours[0]) if hours else None
+
+    def _answer_map_date_scope(self, question, lang=None):
+        parsed = self._map_date_params(question)
+        if parsed:
+            day, hour = parsed
+            return self._observed_map(question, day, lang, hour)
+
+    def _observed_map(self, question, day, lang, hour=None, *, ranked_days=None):
+        out = SpeedPlan(Metric.SLOWEST, day, hour=hour).run(self.ds, lang)
+        if ranked_days:
+            out["result"]["ranked_days"] = ranked_days
+        out["via"] = "day-map"
+        if out["result"]["available"]:
+            out["result"].update(kind="daily_speed_map", unit="mph", hours=24)
+            out["trace"].update(via="day-map", map_date=day, map_hours=24)
+            out["answer"] += "\n\n" + {
+                "zh":"地图按该日 0–23 时回放观测速度（mph），非拥堵指数。灰点表示该小时缺测。",
+                "en":"Replay 00–23 h for this date. Values are observed speeds in mph, not a congestion index. Gray indicates missing data.",
+                "vi":"Phát lại 0–23 giờ trong ngày. Giá trị là tốc độ quan sát (mph), không phải chỉ số ùn tắc. Màu xám là thiếu dữ liệu."
+            }.get(lang or "zh", "Observed speed (mph).")
+        self._fire_exec(out["result"], out["tool"], question)
+        return out
+
+    def _answer_heatmap_request(self, question, lang=None):
+        """2026-12-14：明确的可视化请求直接执行，不让「你能…吗」被读成能力咨询。
+
+        实测同一句热力图请求：`看看热力图` / `给我看热力图` / `给我一张热力图`
+        都执行 visualize_heatmap；换成「你能给我演示热力图吗」就被判成
+        capability/澄清卡，甚至遇到规划器 parse_error 直接拒答。热力图工具
+        只依赖 window（默认 W1），参数可由规则完整确定，因此请求式问法
+        直接执行，不经过模型规划。
+        """
+        q = re.sub(r"\s+", "", (question or "").lower())
+        if not ("热力" in q or "heatmap" in q):
+            return None
+        # 「热力图是什么/怎么画/用什么口径」是解释类，不是让我现在就画。
+        if any(k in q for k in ("什么是", "是什么", "怎么画", "如何画", "怎么生成",
+                                "用什么口径", "什么口径", "原理", "怎么读")):
+            return None
+        if not any(k in q for k in ("看看", "看一下", "看下", "给我", "要一张",
+                                    "给我一张", "给我来", "演示", "画一", "画个",
+                                    "画张", "显示", "展示", "生成", "出一张",
+                                    "来一张")):
+            return None
+        if "visualize_heatmap" not in self.tool_catalog:
+            return None
+        # 2026-12-14 P0-1：用户明确给了日期，就不能拿默认 W1 顶替。
+        # 线上 T10 原现象：问「2012-05-13 至 2012-05-19」，这里直接执行
+        # window=W1（05-07~05-13），先渲染一张别的窗口的图，再在正文里
+        # 声明「不匹配」——图已经给出去了，声明只是补丁。用户拿到的是一张
+        # 看似有据、实际不对的图。
+        # 现在：能落到某个窗口就按窗口渲染；落不进任何窗口就明确说做不到，
+        # 不先出图、不静默换窗口；确实没给日期才用默认 W1（并在正文声明）。
+        from engine import day_constraints as _dc
+        from engine.time_utils import get_windows as _get_windows
+        _ask = _dc.extract_constraints(question)
+        _ask_from = _ask.get("date_from") or ""
+        _ask_to = _ask.get("date_to") or _ask_from
+        _win, _win_why = "W1", "default"
+        try:
+            _wins = _get_windows(self.ds.cutoff)
+        except Exception:
+            _wins = None
+        if _ask_from and _wins:
+            _hit = None
+            for _k in ("W1", "W0"):
+                _lo, _hi = _wins[_k]
+                if str(_lo.date()) <= _ask_from and _ask_to <= str(_hi.date()):
+                    _hit = _k
+                    break
+            if not _hit:
+                _w1a, _w1b = _wins["W1"][0].date(), _wins["W1"][1].date()
+                _w0a, _w0b = _wins["W0"][0].date(), _wins["W0"][1].date()
+                res = {"kind": "out_of_range",
+                       "requested_from": _ask_from, "requested_to": _ask_to,
+                       "supported_windows": {"W1": [str(_w1a), str(_w1b)],
+                                             "W0": [str(_w0a), str(_w0b)]},
+                       "rendered": False,
+                       "note": "请求区间不落在可渲染窗口内：未出图，未改用默认窗口"}
+                if lang == "en":
+                    _msg = ("The heatmap can only be rendered on two fixed windows: "
+                            "W1 = %s to %s, W0 = %s to %s. Your range %s to %s is "
+                            "not inside either one, so nothing was drawn this round — "
+                            "drawing W1 and calling it your range would give you a "
+                            "chart that looks sourced but answers a different question. "
+                            "Ask for one of those two windows, or drag any date range "
+                            "yourself on the dashboard." %
+                            (_w1a, _w1b, _w0a, _w0b, _ask_from, _ask_to))
+                else:
+                    _msg = ("热力图只能按两个固定窗口渲染：W1 = %s 至 %s，W0 = %s 至 %s。"
+                            "你要的 %s 至 %s 不在其中，所以本轮没有出图 —— "
+                            "拿 W1 的图充当你要的区间，会得到一张看着有据、实际答的是"
+                            "另一个问题的图。可以改问这两个窗口之一，或用看板自己拖任意日期。"
+                            % (_w1a, _w1b, _w0a, _w0b, _ask_from, _ask_to))
+                return {"tool": "visualize_heatmap",
+                        "params": {"question": question, "window": None},
+                        "answer": _msg, "result": res,
+                        "trace": {"tool": "visualize_heatmap",
+                                  "query_executed": False, "rendered": False,
+                                  "rule": "explicit_visual_request",
+                                  "window": None, "window_reason": "out_of_range",
+                                  "requested_from": _ask_from,
+                                  "requested_to": _ask_to,
+                                  "lang": lang or "zh",
+                                  "lang_note": ("deterministic-zh-only"
+                                                if lang == "vi" else None)},
+                        "route": {"tool": "visualize_heatmap",
+                                  "params": {"question": question, "window": None},
+                                  "road_hint": None,
+                                  "rationale": "请求区间不在可渲染窗口内 → 明确说明做不到，不出图",
+                                  "via": "rule-visual-request"},
+                        "via": "rule-visual-request", "synth_via": "rule-text"}
+            _win, _win_why = _hit, "asked"
+        params = {"question": question, "window": _win}
+        res = self.execute("visualize_heatmap", params)
+        if not isinstance(res, dict) or res.get("error"):
+            return None
+        self._fire_exec(res, "visualize_heatmap", question)
+        ans, trimmed, synth_via = self.synthesize(
+            question, "visualize_heatmap", res, lang or "zh")
+        trace = res.get("_trace") if isinstance(res, dict) else None
+        if isinstance(trace, dict):
+            trace["rule"] = "explicit_visual_request"
+            # 本轮实际用的窗口与它为什么是它（用户指定 / 默认），可追溯
+            trace["window"] = _win
+            trace["window_reason"] = _win_why
+            if _ask_from:
+                trace["requested_from"] = _ask_from
+                trace["requested_to"] = _ask_to
+        route = {"tool": "visualize_heatmap", "params": params,
+                 "road_hint": None,
+                 "rationale": "确定性规则：请求式热力图问句直接执行",
+                 "via": "rule-visual-request"}
+        return {"tool": "visualize_heatmap", "params": params, "answer": ans,
+                "result": trimmed, "trace": trace, "route": route,
+                "via": "rule-visual-request", "synth_via": synth_via}
+
+    def _intent_clarify_answer(self, question, error, plan=None):
         """模型理解失败/歧义时，明确说没把握，不退回容易误执行的关键词路由。"""
         error = error or {"code": "unresolved_intent"}
         # 服务层故障：不是用户没说清楚，不要求改问法，也不回显含密钥的原始异常。
@@ -2821,11 +4168,7 @@ class TrafficAgent:
                    "本轮不执行任何查询、也不会编数字来凑答案。"
                    "后台已按类别记录（不含密钥），可据此区分限流、余额、鉴权与超时。" %
                    fault_hint)
-            if lang == "en":
-                ans = "The planning service is temporarily unavailable. Please retry the same question."
-            elif lang == "vi":
-                ans = "Dịch vụ phân tích câu hỏi tạm thời chưa khả dụng. Hãy thử lại cùng câu hỏi."
-            res = {"kind": "intent_clarify", "needs_user": True,
+            res = {"kind": "intent_clarify", "needs_user": False,
                    "error": {"code": "planner_unavailable",
                              "message": "模型理解服务暂时不可用，请稍后重试同一句",
                              "fault_type": error.get("fault_type") or "unknown"},
@@ -2838,25 +4181,145 @@ class TrafficAgent:
                               "data_version": self.ds.version,
                               "computed_at": datetime.now(timezone.utc).isoformat()}}
             return ans, res
-        why = error.get("message") or "我还没可靠地判断你要做哪一项操作"
-        candidates = error.get("candidates") or []
+        # 2026-12-06：内部回灌信号不进用户正文（静默回退由上层处理）。
+        # 2026-12-14：error.message 是校验器写给开发者的诊断话术（例如
+        # 「该类工具应由范围/澄清意图处理」「用户在问能力，不能直接执行查询」），
+        # 原先被原样拼进用户正文。公网实测 `能计算什么数据` 时，正文出现
+        # 「该类工具应由范围/澄清意图处理」——用户读不懂，还暴露了内部概念。
+        # 改为：只有明确写给用户看的 code 才透传 message（unsupported_condition
+        # 与 missing_* 的 message 本身就是人话/已本地化），其余一律用中性措辞；
+        # 原始 message 仍保留在 result.error 里供导出与排障，不再进 answer。
+        _code = str(error.get("code") or "")
+        _passthrough = (_code == "unsupported_condition" or
+                        _code.startswith("missing_"))
+        if error.get("silent_fallback"):
+            why = "我还没可靠地判断你要做哪一项操作"
+        elif _passthrough and error.get("message"):
+            why = error.get("message")
+        else:
+            why = {
+                "low_confidence": "我还没可靠地判断你要做哪一项操作",
+                "ambiguous_candidates": "这句可能对应好几种操作",
+                "wrong_intent": "这句更像另一类问题，我没法可靠对上具体操作",
+                "hard_guard": "这句超出这套交通数据能回答的范围",
+                "false_refusal": "我不该把它当成做不到，但也没能确定要执行哪一项操作",
+                "unsupported_field": "这句里的条件不在可用范围内",
+                "invalid_hour": "小时数不在可用范围内",
+                "invalid_horizon": "预测时长不在可用范围内",
+                "invalid_dashboard_metric": "统计指标不在可用范围内",
+                "invalid_dashboard_pick": "排序方向不在可用范围内",
+                "invalid_dashboard_date": "日期不在可用范围内",
+                "invalid_window_days": "统计天数不在可用范围内",
+                "model_must_not_compute": "数字只能由工具计算，我没能确定该调用哪一项",
+            }.get(_code, "我还没可靠地判断你要做哪一项操作")
+        # 2026-12-13：并入 7ff353f 的候选兜底（规划器 candidates 也能作为可选方向）。
+        candidates = error.get("candidates") or (plan or {}).get("candidates") or []
         extra = ""
         if candidates:
-            extra = "可选方向是：" + "、".join(str(x) for x in candidates[:6]) + "。"
+            # 2026-12-14：澄清卡原先直接打印内部 tool_id（capability /
+            # visualize_heatmap），用户看不懂。改用 /api/info 里同一套中文 label。
+            _CLARIFY_LABEL = {
+                "capability": "能力说明", "visualize_heatmap": "拥堵热力图",
+                "visualize_map": "路况地图", "daily_profile": "单日曲线",
+                "detect_anomalies": "异常识别", "analyze_time_slots": "时段画像",
+                "predict_traffic": "短时预测", "compare_periods": "周度恶化对比",
+                "query_traffic": "观测查询", "dashboard_stats": "看板统计",
+                "retrieve_measures": "疏导建议", "road_dossier": "单路档案",
+                "chicago_query": "芝加哥数据", "simulate_options": "方案仿真",
+                "road_search": "道路检索", "general": "通用问答",
+                # 2026-12-14 R12：candidates 里混的并不只有 tool_id，校验器还会塞
+                # intent_type 枚举。留出集实测「上次你给我的那个结论靠谱吗」的
+                # 澄清卡正文直接打印「可选方向是：scope_answer、query_tool」——
+                # 第五批只补了 tool_id 的 label，没管这一半。补上意图级中文名。
+                "scope_answer": "能力与数据范围说明", "query_tool": "查数 / 算数 / 画图",
+                "clarify": "补充条件后再问", "refuse_out_of_scope": "范围外说明",
+                "chat": "普通对话",
+            }
+            # 白名单之外的内部字符串（未来新增的 tool_id、内部枚举）一律不进正文，
+            # 只在 result.candidates 里留给导出与排障 —— 与 why 的白名单化同一原则：
+            # 用户正文只允许出现这里登记过的中文名。
+            _shown_c = [_CLARIFY_LABEL[str(x)] for x in candidates[:6]
+                        if str(x) in _CLARIFY_LABEL]
+            if _shown_c:
+                extra = "可选方向是：" + "、".join(_shown_c) + "。"
         missing = (plan or {}).get("missing_fields") or []
         if missing:
-            extra += "还缺：" + "、".join(str(x) for x in missing[:4]) + "。"
+            # 2026-12-06：不把规划器内部字段名（hour / day_rank / select_n）原样给用户。
+            _FIELD_HINT = {
+                "hour": "要看当天的哪个小时（0—23）",
+                "date": "具体日期", "date_from": "起始日期", "date_to": "结束日期",
+                "road_id": "道路或传感器编号", "sensor_id": "道路或传感器编号",
+                "day_rank": "最堵日的判定口径", "select_n": "需要几天",
+                "window_days": "统计天数", "metric": "统计指标",
+                "parts": "要拆开的几个子问题",
+            }
+            _shown = []
+            # 2026-12-14 R15：编号类缺失要分清三种情况，不能一律说「还缺编号」：
+            #   ① 用户已经给了合法编号  → 不再是缺失，别报（留出集实测会误报）；
+            #   ② 用户给的编号不在可查清单 → 说"这个编号查不到"并给可用编号，
+            #      否则用户以为是自己没说，同一句重试永远失败；
+            #   ③ 用户真没给 → 照常提示。
+            # 只影响展示层，不改执行逻辑；清单来自数据里的真实道路。
+            _given_road, _unknown_ids, _road_ids = False, [], []
+            try:
+                _ids = set(str(_rid).lower() for _rid, _ in self._list_roads())
+                _road_ids = sorted(_ids)
+                # 先把 metr- 前缀抹掉再抽数字，否则 (?<![\d-]) 会把
+                # 「METR-717462」里的编号当成"前面跟着连字符"而漏掉。
+                _qn = re.sub(r"metr-", "", (question or "").lower())
+                for _tok in re.findall(r"(?<![\d-])(\d{5,6})(?![\d-])", _qn):
+                    if ("metr-%s" % _tok) in _ids or _tok in _ids:
+                        _given_road = True
+                    else:
+                        _unknown_ids.append(_tok)
+            except Exception:
+                _given_road, _unknown_ids = False, []
+            if _unknown_ids:
+                _sample = "、".join(x.replace("metr-", "") for x in _road_ids[:4])
+                extra += ("（编号 %s 不在可查的 %d 条道路里；可用的是 %s 等。"
+                          "你在看板 /dashboard 可以看到全部 %d 条。）" %
+                          (", ".join(_unknown_ids[:2]), len(_road_ids),
+                           _sample, len(_road_ids)))
+            if _unknown_ids and not _given_road:
+                # 编号这件事已经解释清楚，再说「还缺编号」就是自相矛盾。
+                _given_road = True
+            for _m in missing[:4]:
+                _k = str(_m).strip(); _low = _k.lower()
+                if _given_road and _low in ("road_id", "sensor_id"):
+                    continue
+                if _low in _FIELD_HINT:
+                    _shown.append(_FIELD_HINT[_low])
+                elif any(_t in _k for _t in ("口径", "时刻", "时段", "范围", "确认")):
+                    _shown.append(_k)
+            if _shown:
+                extra += "还缺：" + "、".join(_shown[:2]) + "。"
         # 2026-11-24：规划失败只报本轮状态，不附带任何预录的「相近问法」
         # 业务推荐。那些 Chicago 例句是固定话术，会把因果/链接问句引向
         # 不相干的事故统计，属于用户要求删净的固定答复。
+        # 2026-12-14 R9：尾句按场景分写。原先一律「请把对象或动作说具体一点，
+        # 或原句重试一次」——三种情况都被塞同一句话，问题有三处：
+        #   ① hard_guard（硬越界）说「重试一次」是错话：同一句重试结果不变；
+        #   ② invalid_*（参数越界）也一样，该说的是「换成范围内的值」；
+        #   ③ 真有候选时该说「直接说其中一个方向」，比「说具体一点」可操作。
+        # 只改尾句，不改 why / extra / 结果结构，判据（禁用词、候选 label）不受影响。
+        if _code == "hard_guard":
+            # why 已经说了「超出这套交通数据能回答的范围」，尾句不再重复同一句，
+            # 只把"重试没用"和"什么样的问法会真执行"说清楚。
+            _next = ("原句重试结果一样；换成道路、时段、拥堵对比这类问法，"
+                     "才会真的执行查询。")
+        elif _code.startswith("invalid_"):
+            _next = ("把条件换成范围内的值再说一次就行——"
+                     "原句原样重试不会得到不同结果。")
+        elif missing:
+            _next = "补上缺的条件，我就能直接算。"
+        elif candidates:
+            _next = "直接说其中一个方向，或者把对象（道路/日期/时段）说具体一点。"
+        else:
+            _next = ("把想看的对象（城市、道路或日期）和指标分开说清楚就行，"
+                     "比如「2012-05-01 的均速」或「哪条路最堵」。")
         ans = ("我读到你问的是「%s」，但目前还不能可靠确定该怎么执行：%s。%s"
-               "为避免拿错数据，本轮不执行任何查询、也不给出业务答案；"
-               "请把对象或动作说具体一点，或原句重试一次。" %
-               (question or "", why, extra))
-        if lang == "en":
-            ans = "I couldn't identify a supported analysis. Which location, time period, and measure are you asking about?"
-        elif lang == "vi":
-            ans = "Tôi chưa xác định được phân tích phù hợp. Bạn muốn xem vị trí, khoảng thời gian và chỉ số nào?"
+               "为避免拿错数据，本轮不执行任何查询、也不给出业务答案。%s" %
+               (question or "", why, extra, _next))
         res = {"kind": "intent_clarify", "needs_user": True,
                "error": error,
                "question": question, "plan": plan,
@@ -2866,6 +4329,28 @@ class TrafficAgent:
                           "data_version": self.ds.version,
                           "computed_at": datetime.now(timezone.utc).isoformat()}}
         return ans, res
+
+    def _query_clarification(self, question, lang, missing_field):
+        prompts = {
+            "date": ("你说的是哪一天？请补上日期，例如 YYYY-MM-DD。",
+                     "Which date do you mean? Please give a date, for example YYYY-MM-DD.",
+                     "Bạn muốn xem ngày nào? Hãy nhập ngày theo dạng YYYY-MM-DD."),
+            "road": ("你想查哪条路？请补上道路名称或传感器编号。",
+                     "Which road do you mean? Please provide a road name or sensor ID.",
+                     "Bạn muốn xem đường nào? Hãy cho biết tên đường hoặc mã cảm biến."),
+            "metric": ("你想看哪些路最堵、几点最堵，还是看一张拥堵热力图？要查某条路或某一天，也可以直接补上路名或日期。",
+                       "Would you like to see the most congested roads, peak hours, or a heatmap? You can also give a road name or date.",
+                       "Bạn muốn xem đường ùn tắc nhất, giờ cao điểm hay bản đồ nhiệt? Bạn cũng có thể nhập tên đường hoặc ngày."),
+        }
+        answer = prompts[missing_field][{"en": 1, "vi": 2}.get(lang, 0)]
+        _, result = self._intent_clarify_answer(
+            question, {"code": "missing_" + missing_field, "message": answer})
+        if missing_field == "metric":
+            result["suggestions"] = ["哪条路绝对最堵？", "早高峰一般是几点最堵？",
+                                     "给我一张图显示哪条路哪个时段最堵"]
+        return {"tool": "general", "params": {}, "answer": answer, "result": result,
+                "trace": result["_trace"], "via": "deterministic-guard",
+                "synth_via": "deterministic"}
 
     def _source_answer(self):
         """数据出处元问题：正面说明「数据是哪来的」，全部字段实算、带 _trace。
@@ -2915,13 +4400,13 @@ class TrafficAgent:
             if chi.get("available") else "",
             "",
             "结论限于上述观测时段和道路范围。",
-            "想看具体数字，直接问「哪条路这周恶化最严重」，或点页面上的示例问题。",
+            "想看具体数字，直接问「W1 比 W0 哪条路恶化最严重」，或点页面上的示例问题。",
         ]
         return "\n".join(lines), res
 
     # ---------- 对外入口 ----------
     # ---------- 对话层：先接住人话，再谈边界 ----------
-    def _chat_answer(self, question, kind, route, lang="zh"):
+    def _chat_answer(self, question, kind, route, lang="zh", pregenerated=None):
         """把「寒暄 / 理解确认 / 自我介绍 / 感谢 / 反馈 / 追问 / 闲聊」当对话处理。
 
         之前这些话全被塞进一张「我不能回答所有问题」的能力清单，用户看到的是
@@ -2955,9 +4440,9 @@ class TrafficAgent:
                       "Lưu ý: trang này trả lời theo quy tắc, không bật mô hình sinh, nên tôi chỉ dùng dữ liệu đã nạp." % (q, scope),
             },
             "greeting": {
-                "zh": "你好，我在。想聊两句还是查路况都行——查数据的话给我一个具体问题，比如「哪条路这周恶化最严重？」",
-                "en": "Hi, I'm here. We can just talk, or you can ask for an analysis — e.g. \"Which road deteriorated most this week?\"",
-                "vi": "Xin chào, tôi ở đây. Có thể trò chuyện hoặc hỏi phân tích — ví dụ \"Tuyến nào xuống cấp nhiều nhất tuần này?\"",
+                "zh": "你好，我在。想聊两句还是查路况都行——查数据的话给我一个具体问题，比如「W1 比 W0 哪条路恶化最严重？」",
+                "en": "Hi, I'm here. We can just talk, or you can ask for an analysis — e.g. \"Which road deteriorated most from W0 to W1?\"",
+                "vi": "Xin chào, tôi ở đây. Có thể trò chuyện hoặc hỏi phân tích — ví dụ \"Tuyến nào xấu đi nhiều nhất từ W0 đến W1?\"",
             },
             "identity": {
                 "zh": "我是这个课程项目里的拥堵研判助手，带的是一份 %s 静态历史数据（%s）。\n"
@@ -3121,29 +4606,40 @@ class TrafficAgent:
         # 确定性解释：本系统的口径由代码说了算，不能让模型自由发挥后覆盖掉。
         _own_wording_q = _is_about_our_own_wording(q)
         if llm_usable and kind != "model" and not _own_wording_q:
-            try:
-                text, meta = self._generative_reply(q, kind, lang or "zh")
-                # 中文正文始终用中文；越语/英语正文用目标语言（已在 _generative_reply 内校验），
-                # 其余语种留第 1500 行的确定性兜底译文，绝不把越语/英语界面的中文塞进 replies[lang]。
+            if pregenerated and str(pregenerated).strip():
+                # The planner already understood this turn and wrote its chat
+                # reply in the same model call. Do not pay for a second generation.
+                text = str(pregenerated).strip()
+                meta = {"model": getattr(self.llm, "model", None),
+                        "history_turns": len(self._history() or []) // 2,
+                        "lang": lang or "zh", "intent": kind,
+                        "finish_reason": getattr(self.llm, "last_finish_reason", None),
+                        "max_tokens": 900, "single_pass_planner_response": True}
                 if (lang or "zh") == "zh":
                     replies["zh"] = text
                 if (lang or "zh") in ("en", "vi"):
                     replies[lang] = text
                 gen = "llm"
-            except Exception as e:
-                gen = "fallback"
-                meta = {"error": type(e).__name__}
-                # 只记可判定的故障类别，不记可能含密钥的原始报文。
-                _es = str(e)
-                meta["fault_hint"] = (
-                    "429" if "429" in _es else
-                    "timeout" if ("timeout" in _es.lower() or "timed out" in _es.lower()) else
-                    "json" if ("json" in _es.lower() or "parse" in _es.lower()) else
-                    "unknown")
-        if llm_usable:
-            # 生成/降级两种结果都进记忆，下一轮才接得上；规则版不写，避免污染。
-            self._push_chat(q, replies["zh"])
-
+            else:
+                try:
+                    text, meta = self._generative_reply(q, kind, lang or "zh")
+                    # 中文正文始终用中文；越语/英语正文用目标语言（已在 _generative_reply 内校验），
+                    # 其余语种留第 1500 行的确定性兜底译文，绝不把越语/英语界面的中文塞进 replies[lang]。
+                    if (lang or "zh") == "zh":
+                        replies["zh"] = text
+                    if (lang or "zh") in ("en", "vi"):
+                        replies[lang] = text
+                    gen = "llm"
+                except Exception as e:
+                    gen = "fallback"
+                    meta = {"error": type(e).__name__}
+                    # 只记可判定的故障类别，不记可能含密钥的原始报文。
+                    _es = str(e)
+                    meta["fault_hint"] = (
+                        "429" if "429" in _es else
+                        "timeout" if ("timeout" in _es.lower() or "timed out" in _es.lower()) else
+                        "json" if ("json" in _es.lower() or "parse" in _es.lower()) else
+                        "unknown")
         can_do = {
             "zh": ["查周度恶化、时段画像、异常尖峰与短时预测基线",
                    "画道路 × 24 小时热力图、真实经纬度路况地图",
@@ -3155,7 +4651,7 @@ class TrafficAgent:
                    "Bản đồ nhiệt tuyến × 24 giờ và bản đồ mạng lưới tọa độ thật",
                    "Đường cong một ngày, hồ sơ một tuyến, hoặc hỏi tiếp câu trả lời trước"],
         }
-        sug = (self.suggestions or [])[:4] or ["哪条路这周恶化最严重？"]
+        sug = (self.suggestions or [])[:4] or ["W1 比 W0 哪条路恶化最严重？"]
         mdl_name = meta.get("model") or (rt.get("model") or "交大大模型")
         note = {
             "zh": ("这段由 %s 当场逐字生成，带 %d 轮对话记忆；只组织语言，"
@@ -3210,7 +4706,10 @@ class TrafficAgent:
                 "computed_at": datetime.now(timezone.utc).isoformat(),
             },
         }
-        return replies["zh"], res
+        # 2026-12-13 R1：展示按 lang 出文；memory 固定中文（上方 _push_chat / reply
+        # 仍用 replies["zh"]），避免跨语言会话历史混合、污染指代解析。
+        _display = replies.get(lang) or replies.get("en") or replies["zh"]
+        return _display, res
 
     def _fire_exec(self, res, tool, question):
         cb = getattr(self._local, "on_exec", None)
@@ -3221,13 +4720,14 @@ class TrafficAgent:
                 pass  # 存储失败不能拖垮回答本身
 
     def answer(self, question, _composite=True, lang=None, fast=False, on_exec=None,
-               session_id=None):
+               session_id=None, road_context=None, action_context=None, action_executor=None,
+               lang_mode="auto"):
         """对外入口：跑完一次回答后记下真实结论，供下一轮追问接得上。
 
         session_id：Web 外壳传来的会话标识（浏览器标签/设备级）。
         不传则用 default，保证命令行、回归测试与老客户端行为逐字不变。
         复合任务内部用 _composite=False 递归，不会污染上下文。
-        lang 由 Web 外壳按界面语言传入（zh/en/vi），只影响生成式对话的用词。
+        lang 为界面语言。lang_mode 为 manual 时，用户手动选择的语言优先于自动检测。
         fast=True：跳过生成式合成，用确定性摘要立即返回（工具数字已算好）。
         实测（2026-11-17）：工具执行中位数 45ms，回答合成中位数 21.4s，
         故 fast 模式能让用户先看到数字/图表/来源，解释再异步补上。
@@ -3236,22 +4736,775 @@ class TrafficAgent:
         # 用 try/finally 恢复，避免嵌套递归调用污染外层会话。
         _prev_sid = getattr(self._local, "session_id", None)
         self._set_session(session_id)
+        self._local.action_context = action_context
+        self._local.action_executor = action_executor
+        # Pasted queries can include a quotation pair around the whole utterance.
+        routing_question = question.strip()
+        for opening, closing in (("“", "”"), ("「", "」"), ("‘", "’"), ('"', '"')):
+            if (len(routing_question) >= 2 and routing_question.startswith(opening)
+                    and routing_question.endswith(closing)
+                    and closing not in routing_question[1:-1]):
+                routing_question = routing_question[1:-1].strip()
+                break
+        ui_lang = lang if lang in ("zh", "en", "vi") else "zh"
+        lang_mode = "manual" if lang_mode == "manual" else "auto"
+        lang, lang_source = _resolve_answer_lang(routing_question, ui_lang, lang_mode)
+        language_context = {"ui_lang": ui_lang, "lang_mode": lang_mode,
+                            "lang_source": lang_source, "answer_lang": lang}
+        prior_language = {k: getattr(self._local, k, None) for k in language_context}
+        for key, value in language_context.items():
+            setattr(self._local, key, value)
         try:
-            return self._answer_once(question, _composite, lang, fast, on_exec)
+            missing_required = (self.ds.source == "METR-LA" and not self._llm_enabled()
+                                and os.getenv("REQUIRE_MODEL") == "1")
+            # Keep established offline clarification and knowledge flows. Route
+            # memory and constrained time requests through guarded recovery.
+            guarded_offline = False
+            if missing_required and _composite:
+                from engine import day_constraints, query_scope
+                bounds = query_scope.extract(routing_question)
+                guarded_offline = bool(self._signals(routing_question).get("memory_ask")
+                                       or bounds.relative or bounds.hours or bounds.weekdays
+                                       or bounds.start != bounds.end
+                                       or day_constraints.explicit_day_order(routing_question))
+            use_unified = (_composite and (self._llm_enabled() or guarded_offline) and
+                           os.environ.get("UNIFIED_GRAPH", "1").strip() != "0")
+            if use_unified:
+                self._local.on_exec = on_exec
+                try:
+                    from engine.unified_graph import run_unified
+                    out = run_unified(self, routing_question, lang, road_context)
+                finally:
+                    self._local.on_exec = None
+            else:
+                out = self._answer_once(routing_question, _composite, lang, fast, on_exec, road_context)
+            if isinstance(out, dict):
+                _trj = out.get("trace")
+                if not isinstance(_trj, dict): _trj = {}; out["trace"] = _trj
+                _trj.setdefault("model_judged", False)
+            # 2026-12-13 第三批：前置守门的提前 return 绕过了 _answer_once
+            # 末尾的三阶段状态归一化，诊断包里 trace.lang 会是 null。
+            # 只对缺失字段补写，不覆盖正常路径已算好的值。
+            if isinstance(out, dict):
+                _tr = out.get("trace")
+                if not isinstance(_tr, dict):
+                    _tr = {}
+                    out["trace"] = _tr
+                out.setdefault("planner_status", "fallback")
+                out.setdefault(
+                    "tool_status",
+                    "not_run" if out.get("tool") in ("general", "capability")
+                    else "ok" if out.get("result") else "failed")
+                out.setdefault("synthesis_status",
+                               "ok" if out.get("synth_via") == "llm" else "deterministic")
+                # 2026-12-14 R14：输出层一致性兜底。现象：规划成功
+                # （via=llm-intent / kind=dataset_scope / query_executed=False）
+                # 却输出 planner_unavailable 分支的「这一句没能调用到模型来理解：
+                # 模型接口超时…」。两次定向验证（直接调 agent 用干净历史、
+                # 手动把该文案注入上一轮 assistant 历史）都没复现，
+                # 所以不声称已定位根因；只保证这条自相矛盾的正文不会出现在
+                # 用户眼前，命中时改写进 trace 留证。
+                _hit_mm = _answer_result_mismatch(out.get("answer"), out.get("result"))
+                if _hit_mm:
+                    try:
+                        _fa, _fr = self._capability_overview_answer(question, True)
+                    except Exception:
+                        _fa = None
+                    out["answer"] = _fa or (
+                        "这一轮没能生成解释（模型侧没有返回可用内容）。"
+                        "本轮没有执行任何查询，也没有给出任何数字。")
+                    _tmm = out.get("trace")
+                    if not isinstance(_tmm, dict):
+                        _tmm = {}
+                        out["trace"] = _tmm
+                    _tmm["answer_mismatch_replaced"] = {
+                        "orig_head": str(_hit_mm)[:80],
+                        "result_kind": (out.get("result") or {}).get("kind"),
+                        "note": "正文与结果类型自相矛盾，已换成实算文本；根因未定位"}
+                # Diagnose actual final text, including fallbacks, rather than the UI or plan.
+                from engine.i18n_answer import localize_boundary
+                localized = localize_boundary(out, lang, question, self._history, self._last_get)
+                if localized:
+                    out["answer"] = localized
+                    if "answer" in (out.get("result") or {}):
+                        out["result"]["answer"] = localized
+                language = _language_trace(out.get("answer"), ui_lang, lang_mode, lang, lang_source)
+                if language_switch(question) == lang and not _tr.get("fault_type"):
+                    language["switch_lang"] = lang
+                _tr.update(language)
+                nested = (out.get("result") or {}).get("_trace")
+                if isinstance(nested, dict):
+                    nested.update(language)
+            # Tool and boundary text is final. A second free-form generation can erase facts.
+            self._remember_turn(question, out, _composite)
+            return out
         finally:
+            self._local.on_exec = None
+            self._local.action_context = None
+            self._local.action_executor = None
             self._local.session_id = _prev_sid
+            for key, value in prior_language.items():
+                if value is None:
+                    delattr(self._local, key)
+                else:
+                    setattr(self._local, key, value)
 
-    def _answer_once(self, question, _composite=True, lang=None, fast=False, on_exec=None):
+    def _remember_turn(self, question, out, _composite=True):
+        """2026-12-14 P0-2：轮次上下文（_last / 对话历史）的唯一落点。
+
+        线上 12 轮 T10→T11 的现象：用户明确给了 05-13~05-19，热力图请求由
+        前置规则直接 return（当时还硬编码 W1），于是 `_last` 停在更早的 T4；
+        下一轮追问读到的链接与传感器是 T4 的，看似有据、其实过期。
+        根因不是「结果没存」（result store 里有 T10 的 result_id），而是
+        「写上下文的代码在函数末尾，六条前置规则在中段就 return 了」。
+
+        因此写入上移到外层包装 _answer_once：前置规则、模型路径、复合路径
+        全部经过这里。语义与原实现保持一致：
+        - 只有 tool 不在 (general, capability) 时才覆盖「最近一次数据结果」；
+        - 对话历史照记（原实现也是对所有 tool 记）。
+        """
+        if not isinstance(out, dict) or not _composite:
+            return
+        _tool = out.get("tool")
+        result = out.get("result") or {}
+        if _tool in ("general", "capability") and out.get("via") != "conversation":
+            previous = self._last_get()
+            if (result.get("kind") == "result_analysis" and result.get("view")
+                    and previous.get("result_id") == result.get("source_result_id")):
+                previous = dict(previous, last_read={k:result[k] for k in ("view","op","positions")})
+                previous.pop("hour_focus",None)
+                if result["view"]=="hours" and result["op"] in ("pick","min","max") and len(result.get("items") or [])==1:
+                    item = result["items"][0]
+                    hour = int(item["label"].split(":")[0])
+                    previous["hour_focus"] = dict(hour=hour,mean_mph=item["value"],n_valid=item["n_valid"])
+                self._last_set(previous)
+            if result.get("kind") == "realtime_unavailable":
+                previous = dict(previous, realtime_unavailable=True)
+                self._last_set(previous)
+            if result.get("speed_draft") or previous.get("speed_draft"):
+                previous = dict(previous, speed_draft=result.get("speed_draft"))
+                self._last_set(previous)
+            draft = result.get("road_search")
+            pending_day = result.get("pending_day")
+            pending_map = result.get("pending_map") or (previous.get("pending_map") if result.get("kind")=="knowledge" else False)
+            if pending_map or previous.get("pending_map") or draft or pending_day or previous.get("road_search") or previous.get("pending_day"):
+                self._last_set(dict(previous, road_search=draft, pending_day=pending_day, pending_map=bool(pending_map)))
+        if _tool not in ("general", "capability") and not result.get("needs_user"):
+            ans = " ".join((out.get("answer") or "").split())
+            _res_scope = out.get("result") or {}
+            _rec = {"tool": _tool, "answer_head": ans[:160],
+                    "result": out.get("result"),
+                    "effective_params": self._effective_params(out)}
+            # 2026-12-19：把 scope 提到顶层，供"你有没有上下文"元问题实算报出。
+            # 只从本轮真实结果取，缺的留空，绝不编。
+            for _k in ("date", "date_from", "date_to", "road", "sensor_id", "hour", "kind"):
+                if _res_scope.get(_k) is not None:
+                    _rec[_k] = _res_scope[_k]
+            if _res_scope.get("kind") == "observed_speed":
+                last = self._last_get() or {}
+                prior = last.get("result") or {}
+                if prior.get("kind")=="observed_speed" and not last.get("realtime_unavailable"):
+                    _rec["prior_mean"] = {k:prior.get(k) for k in ("date","scope_label","mean_mph","n_valid")}
+                    _rec["prior_mean"]["result_id"] = last.get("result_id")
+                    focus = last.get("hour_focus")
+                    if focus and list(_res_scope.get("hours_filter") or [])==[focus["hour"],focus["hour"]+1]:
+                        label = prior["scope_label"].split(" · ")[0] + f" · {focus['hour']:02d}:00"
+                        _rec["prior_mean"].update(focus,scope_label=label)
+            if _res_scope.get("analysis"):
+                _rec["last_read"] = {k:_res_scope["analysis"][k] for k in ("view","op","positions")}
+            _rid = out.get("result_id")
+            if _rid:
+                _rec["result_id"] = _rid
+            self._last_set(_rec)
+        if self._llm_enabled() and not result.get("needs_user"):
+            from engine.reply_state import MAX_TEXT, descriptor
+            answer = str(out.get("answer") or "").strip()
+            if answer:
+                self._push_chat(question, answer[:MAX_TEXT], descriptor(out))
+
+    def _unified_trace(self, out, validated, execution="model-plan"):
+        """Attach one planning record without hiding the actual execution path."""
+        if not isinstance(out, dict):
+            return out
+        trace = out.get("trace")
+        if not isinstance(trace, dict):
+            trace = {}
+            out["trace"] = trace
+        result = out.get("result")
+        trace.update({"intent_plan": validated, "model_judged": True,
+                      "planner_status": "ok", "unified_execution": execution})
+        if isinstance(result, dict):
+            result["_trace"] = dict(trace)
+        route = out.get("route")
+        if isinstance(route, dict):
+            route["intent_plan"] = validated
+        out["planner_status"] = "ok"
+        return out
+
+    def _unified_dispatch(self, state):
+        """Single dispatch target called by LangGraph's execute node."""
+        question = state["question"]
+        lang = state.get("lang") or "zh"
+        sig = state.get("signals") or {}
+        error = state.get("error") or {}
+        plan = state.get("plan")
+        if error.get("code") == "planner_unavailable":
+            fault = error.get("fault_type") or "model_error"
+            # This is a post-failure fallback, never a pre-model semantic route.
+            # The trace keeps model_judged=false and the precise fault category.
+            from engine import action_plan, direct_queries
+            fallback = (self._chat_download(question, lang)
+                        if knowledge.explicit_chat_export(question) else None)
+            if knowledge.export_help(question):
+                fallback = self._unified_dispatch(dict(state, error=None, validated={"intent_type":"export_help"}))
+            if fallback is None and "incident" in knowledge.search(question):
+                try:
+                    fallback = knowledge.answer(question, lang=lang,
+                                                last=self._last_get(), llm=self.llm)
+                except Exception:
+                    fallback = None
+            executor = getattr(self._local, "action_executor", None)
+            context = getattr(self._local, "action_context", None)
+            # Stored-result operations are not new queries. They must be tried
+            # before direct_queries, whose map fallback would otherwise create
+            # a fresh W1 map and overwrite the very result being referenced.
+            if fallback is None and executor and context and state["scope"].can_replay() and action_plan.should_handle(question, context):
+                try:
+                    fallback = executor(question, context)
+                except Exception:
+                    fallback = None
+            if fallback is None and sig.get("memory_ask"):
+                try:
+                    ans, res = self._memory_answer(question)
+                    fallback = {"tool": "general", "answer": ans, "result": res,
+                                "trace": res["_trace"], "via": "memory-fallback",
+                                "synth_via": "deterministic"}
+                except Exception:
+                    fallback = None
+            # LA-only region availability is a hard fact, not a generic missing
+            # observation. Keep it on post-failure fallback too, with the model
+            # failure still disclosed in the trace.
+            if fallback is None and self.ds.source == "METR-LA" and (
+                    sig.get("region_out") or
+                    (sig.get("chicago_word") and "chicago_query" not in self.tool_catalog)):
+                labels = {"zh": "当前站点只接入洛杉矶历史路况，所问地区暂无数据。",
+                          "en": "Only historical Los Angeles data is available for this site.",
+                          "vi": "Trang này chỉ có dữ liệu lịch sử của Los Angeles."}
+                fallback = {
+                    "tool": "capability", "answer": labels.get(lang, labels["zh"]),
+                    "result": {"kind": "region_unavailable", "query_executed": False},
+                    "trace": {"query_executed": False, "scope": "METR-LA"},
+                    "via": "scope-guard-fallback", "synth_via": "deterministic"}
+            # Only bounded state transitions and scope guards are safe after a failed
+            # model request. Never start a fresh default-window ranking or curve.
+            from engine import day_constraints
+            if fallback is None:
+                scope = state["scope"]
+                guarded = bool(day_constraints.explicit_day_order(question) or scope.hours
+                               or scope.problem({"tool": None}))
+                try:
+                    fallback = direct_queries.resolve(self, question, sig, lang,
+                                                      state.get("road_context"), safe_only=True,
+                                                      boundary_only=guarded)
+                except Exception:
+                    fallback = None
+            if fallback:
+                fallback.setdefault("trace", {})["model_judged"] = False
+                fallback["trace"]["model_unavailable_fallback"] = fault
+                fallback["trace"]["fault_type"] = fault
+                fallback["planner_status"] = "failed"
+                result = fallback.get("result")
+                if isinstance(result, dict) and isinstance(result.get("_trace"), dict):
+                    result["_trace"].update(fallback["trace"])
+                return fallback
+            message = {"zh": "模型暂时无法完成问题理解，请稍后重试同一句。",
+                       "en": "The language model is temporarily unavailable. Please retry the same question.",
+                       "vi": "Mô hình tạm thởi không khả dụng. Vui lòng thử lại câu hỏi."}
+            return {"tool": "general", "answer": message.get(lang, message["zh"]),
+                    "via": "model_unavailable", "result": {"kind": "model_unavailable"},
+                    "trace": {"model_judged": False, "fault_type": fault,
+                              "query_executed": False},
+                    "planner_status": "failed", "tool_status": "not_run",
+                    "synthesis_status": "not_run"}
+        validated = state.get("validated")
+        if error or not validated:
+            ans, res = self._intent_clarify_answer(question, error or {
+                "code": "invalid_plan", "message": "模型没有返回可执行的结构化计划"}, plan)
+            res["_trace"]["planner_status"] = "failed"
+            return {"tool": "general", "params": {}, "answer": ans, "result": res,
+                    "trace": res["_trace"], "via": "intent-guard",
+                    "route": {"tool": "general", "params": {}, "via": "intent-guard"},
+                    "synth_via": "deterministic", "planner_status": "failed"}
+        intent = validated.get("intent_type")
+        # Region availability is a hard fact check after model planning. Apply
+        # it even when the planner misclassifies a Chicago request as a normal
+        # query; otherwise direct_queries would relabel it missing_observations.
+        if self.ds.source == "METR-LA" and (sig.get("region_out") or
+                (sig.get("chicago_word") and "chicago_query" not in self.tool_catalog)):
+            labels = {"zh": "当前站点只接入洛杉矶历史路况，所问地区暂无数据。",
+                      "en": "Only historical Los Angeles data is available for this site.",
+                      "vi": "Trang này chỉ có dữ liệu lịch sử của Los Angeles."}
+            out = {"tool": "capability", "via": "scope-guard",
+                   "answer": labels.get(lang, labels["zh"]),
+                   "result": {"kind": "region_unavailable", "query_executed": False},
+                   "trace": {"query_executed": False, "scope": "METR-LA"},
+                   "synth_via": "deterministic"}
+            return self._unified_trace(out, validated, "typed-region-boundary")
+        if self.ds.source == "METR-LA" and "chicago_query" not in self.tool_catalog:
+            if re.search(r"天气.*(?:造成|导致|有关|影响)|拥堵.*天气", question):
+                missing = self._missing_data_answer(question, sig)
+                if missing:
+                    missing["result"]["kind"] = "missing_observations"
+                    return self._unified_trace(missing, validated, "weather-evidence")
+            if (state.get("last") or {}).get("realtime_unavailable") and re.fullmatch(
+                    r"(?:你)?(?:刚才|上轮)?(?:用(?:了|的是)哪些数据|为什么(?:你)?(?:认为|觉得)这里拥堵)[？?。]?", question):
+                out = {"tool": "capability", "via": "scope-guard", "synth_via": "deterministic",
+                       "answer": "刚才没有查询实时数据，也没有判定这里拥堵或发生车祸。"
+                                 "本站只有 METR-LA 历史速度观测，无法据此确认当前路况或事故。",
+                       "result": {"kind": "realtime_unavailable", "query_executed": False},
+                       "trace": {"query_executed": False}}
+                return self._unified_trace(out, validated, "realtime-evidence")
+        if intent == "missing_speed_slot":
+            from engine.dialogue import ask_for_slot
+            return self._unified_trace(ask_for_slot(state["scope"], lang), validated, "slot-clarify")
+        if intent == "query_tool":
+            # Typed road/date flows execute only after model understanding. They no
+            # longer decide whether the question may reach the model.
+            from engine import direct_queries
+            from engine import query_scope
+            scope = state["scope"]
+            issue = scope.problem(validated)
+            if issue and not any(sig.get(k) for k in ("region_out","realtime","unsupported_metric","year_out")):
+                return self._unified_trace(query_scope.clarification(issue, lang), validated, "constraint-clarify")
+            if not any(sig.get(k) for k in ("hard_refusal", "unsupported_metric",
+                                              "unsupported_condition", "realtime", "year_out")):
+                profile = scope.profile(self, question, lang)
+                if profile:
+                    return self._unified_trace(profile, validated, "scoped-observations")
+            if scope.weekdays:
+                validated = dict(validated, params=dict(validated["params"], weekdays=scope.weekdays))
+            if (validated.get("params") or {}).get("metric") == "day_rank" and scope.start:
+                return self._unified_execute_query(question, validated, sig, lang)
+            out = direct_queries.resolve(self, question, sig, lang,
+                                         state.get("road_context"), safe_only=True)
+            if out:
+                return self._unified_trace(out, validated, "typed-deterministic")
+            if scope.mean and (scope.roads or sig.get("unsupported_condition")):
+                return self._unified_trace(query_scope.clarification("subject", lang), validated, "constraint-clarify")
+            return self._unified_execute_query(question, validated, sig, lang,
+                                               None if scope.start else state.get("ordinal_date"))
+        if intent == "export_help":
+            text = {"zh":"打开回答下方的「证据溯源」，点「导出诊断」保存当前对话，或点「导出 JSON」只保存这张卡。",
+                    "en":"Open the source panel and choose Export diagnostics for this chat or Export JSON for one card.",
+                    "vi":"Mở mục nguồn và chọn Xuất chẩn đoán cho cuộc trò chuyện hoặc Xuất JSON cho một kết quả."}
+            return self._unified_trace(dict(answer=text[lang], tool="general", via="export-help",
+                    result={"kind":"export_help"}, trace={"query_executed":False},
+                    synth_via="deterministic"), validated, "export-help")
+        if intent == "map_ranked_date":
+            out = self._observed_map(question, validated["date"], lang)
+            out["trace"]["source_result_id"] = state["last"].get("result_id")
+            return self._unified_trace(out, validated, "date-from-ranked-result")
+        if intent == "meta_export":
+            out = self._chat_download(question, lang)
+            return self._unified_trace(out, validated, "frontend-export-facts")
+        if intent == "result_action":
+            executor = getattr(self._local, "action_executor", None)
+            context = getattr(self._local, "action_context", None)
+            if not state["scope"].can_replay():
+                from engine import query_scope
+                return self._unified_trace(query_scope.clarification("filter", lang), validated, "constraint-clarify")
+            if executor and context:
+                out = executor(question, context)
+                return self._unified_trace(out, validated, "stored-result-action")
+            ans, res = self._intent_clarify_answer(question, {
+                "code": "missing_context", "message": "没有可操作的上一份真实结果"}, validated)
+            out = {"tool": "general", "params": {}, "answer": ans, "result": res,
+                   "trace": res["_trace"], "via": "llm-intent",
+                   "route": {"tool": "general", "params": {}, "via": "llm-intent"},
+                   "synth_via": "deterministic"}
+            return self._unified_trace(out, validated, "stored-result-missing")
+        if intent == "memory":
+            ans, res = self._memory_answer(question)
+            out = {"tool": "general", "params": {"memory_ask": True}, "answer": ans,
+                   "result": res, "trace": res["_trace"], "via": "llm-intent",
+                   "route": {"tool": "general", "params": {"memory_ask": True},
+                             "via": "llm-intent"}, "synth_via": "deterministic"}
+            return self._unified_trace(out, validated, "session-checkpoint-facts")
+        if intent in ("scope_answer", "system_meta", "chat", "revise_reply"):
+            if intent == "scope_answer":
+                from engine import direct_queries
+                boundary = direct_queries.resolve(self, question, sig, lang, state.get("road_context"),
+                                                  safe_only=True, boundary_only=True)
+                if boundary:
+                    return self._unified_trace(boundary, validated, "typed-scope-facts")
+            from engine.conversation import respond
+            return respond(state, validated)
+        if intent == "knowledge":
+            note = knowledge.answer(question, lang=lang, last=self._last_get(), llm=self.llm)
+            if note:
+                return self._unified_trace(note, validated, "source-grounded-retrieval")
+            ans = ("当前知识库没有找到能支持这条问题的可核验来源，我不编造交通结论。"
+                   "可以到[知识库](/knowledge)查看已收录的指标口径、拥堵成因边界与预测误差说明。")
+            res = {"kind": "knowledge", "sources": [], "citations": [],
+                   "_trace": {"tool": "knowledge-search", "query_executed": False}}
+            out = {"tool": "general", "answer": ans, "result": res,
+                   "trace": res["_trace"], "via": "llm-intent",
+                   "route": {"tool": "general", "params": {}, "via": "llm-intent"},
+                   "synth_via": "deterministic"}
+            return self._unified_trace(out, validated, "knowledge-no-source")
+        if intent == "clarify" and (state["scope"].hours or state["scope"].relative
+                                    or state["scope"].weekdays or state["scope"].issue):
+            from engine import query_scope
+            reason = state["scope"].problem(validated) or "filter"
+            return self._unified_trace(query_scope.clarification(reason, lang), validated, "constraint-clarify")
+        if intent == "clarify":
+            # Some clarifications are typed flows with frontend state (for
+            # example pending_map). Preserve those fields after model planning.
+            from engine import direct_queries
+            out = direct_queries.resolve(self, question, sig, lang,
+                                         state.get("road_context"), safe_only=True)
+            if out:
+                return self._unified_trace(out, validated, "typed-clarification")
+            ans, res = self._intent_clarify_answer(question, {
+                "code": "needs_user", "message": validated.get("reason") or "意思还不够明确"}, validated)
+            out = {"tool": "general", "params": {}, "answer": ans, "result": res,
+                   "trace": res["_trace"], "via": "llm-intent",
+                   "route": {"tool": "general", "params": {}, "via": "llm-intent"},
+                   "synth_via": "deterministic"}
+            return self._unified_trace(out, validated, "model-clarify")
+        if intent == "refuse_out_of_scope":
+            # Preserve the precise, user-facing boundary kinds (forecast,
+            # missing observations, region, realtime) after model planning.
+            from engine import direct_queries
+            out = direct_queries.resolve(self, question, sig, lang,
+                                         state.get("road_context"), safe_only=True)
+            if out:
+                return self._unified_trace(out, validated, "typed-boundary-facts")
+            if sig.get("year_out"):
+                # The model already classified this as out-of-scope; a dated
+                # boundary must state the real coverage, never the unrelated
+                # traffic-volume template.
+                start, end = [v[:10] for v in self.ds.meta.get("raw_time_range", self._date_range[:2])]
+                year = sig.get("bare_year") or "所问年份"
+                ans = ("没有 %s 年的数据。本站只接入洛杉矶 METR-LA 历史观测，"
+                       "覆盖 %s 至 %s（%s 年）；超出该范围不做外推。"
+                       % (year, start, end, "/".join(self._years)))
+                res = {"kind": "out_of_range", "year_out": True,
+                       "requested_year": year, "available": False,
+                       "query_executed": False, "question": question,
+                       "coverage_from": start, "coverage_to": end,
+                       "_trace": {"tool": "capability", "kind": "out_of_range",
+                                  "query_executed": False,
+                                  "data_version": self.ds.version}}
+            elif sig.get("realtime"):
+                ans, res = self._realtime_unavailable_answer(question)
+            elif _is_causal_claim_question(question):
+                ans, res = self._causal_claim_answer(question)
+            elif sig.get("chicago"):
+                ans, res = self._chicago_scope_answer(question)
+            else:
+                ans, res = self._unsupported_metric_answer(question)
+            out = {"tool": "capability", "params": {"question": question}, "answer": ans,
+                   "result": res, "trace": res["_trace"], "via": "llm-intent",
+                   "route": {"tool": "capability", "params": {"question": question},
+                             "via": "llm-intent"}, "synth_via": "deterministic"}
+            return self._unified_trace(out, validated, "validated-refusal")
+        ans, res = self._intent_clarify_answer(question, {
+            "code": "unknown_intent", "message": "模型意图无法安全执行"}, validated)
+        return {"tool": "general", "answer": ans, "result": res, "trace": res["_trace"],
+                "via": "intent-guard", "synth_via": "deterministic"}
+
+    def _unified_execute_query(self, question, validated, sig, lang, ordinal_date=None):
+        tool = validated["tool"]
+        params = dict(validated.get("params") or {})
+        if tool == "dashboard_stats" and params.get("output") == "map":
+            mapped = self._ranked_day_map(question, params)
+            if mapped:
+                return self._unified_trace(mapped, validated, "rank-then-observed-map")
+            return self._unified_trace({
+                "tool": "dashboard_stats", "result": {"available": False},
+                "answer": "该范围没有可用于排名的有效日期。",
+                "trace": {"via": "rank-map-empty", "query_executed": True},
+                "via": "llm-intent", "synth_via": "deterministic"}, validated, "rank-map-empty")
+        if ordinal_date and params.get("date") != ordinal_date:
+            params["model_original_date"] = params.pop("date", None)
+            params["date"] = ordinal_date
+            params["date_from_ordinal"] = True
+        qnorm = re.sub(r"\s+", "", (question or "").lower())
+        if (ordinal_date and any(k in qnorm for k in ("几点", "小时", "逐时", "每小时", "日内"))
+                and "2012-03-01" <= ordinal_date <= "2012-06-27"):
+            tool = "dashboard_stats"
+            params = {"question": question, "metric": "hourly", "date": ordinal_date,
+                      "date_from_ordinal": True}
+        route = {"tool": tool, "params": params, "road_hint": None,
+                 "rationale": "统一模型计划经结构与边界校验后执行", "via": "llm-intent",
+                 "intent_plan": validated}
+        if tool == "visualize_map" and not params.get("focus"):
+            focus = self._resolve_focus(question)
+            if focus:
+                params["focus"] = focus
+        if tool in ("chicago_query", "dashboard_stats"):
+            params["question"] = question
+        if tool == "query_traffic":
+            road = (params.get("road_id") or route.get("road_hint") or sig.get("road"))
+            if not road:
+                return self._query_clarification(question, lang, "road")
+            params["road_id"] = road
+        if sig.get("hard_refusal") and tool != "capability" and not (
+                tool == "dashboard_stats" and params.get("date")):
+            ans, res = self._unsupported_metric_answer(question)
+            out = {"tool": "capability", "params": {"question": question}, "answer": ans,
+                   "result": res, "trace": res["_trace"], "via": "llm-intent",
+                   "route": route, "synth_via": "deterministic"}
+            return self._unified_trace(out, validated, "hard-boundary")
+        res = self.execute(tool, params)
+        self._fire_exec(res, tool, question)
+        self._remember_focus(tool, res)
+        from engine.result_tools import ranked_answer
+        text = ranked_answer(res, lang, validated.get("detail"))
+        if tool == "compare_periods" and validated.get("detail")!="evidence":
+            from engine.result_tools import summary
+            text = summary(dict(tool=tool,result=self._trim(tool,res),
+                                trace={"query_executed":True}), lang, validated.get("detail"), question)
+        if text:
+            ans, trimmed, synth_via = text, self._trim(tool, res), "verified-facts"
+        else:
+            ans, trimmed, synth_via = self.synthesize(question, tool, res, lang)
+        execution_trace = dict(res.get("_trace") or {}) if isinstance(res, dict) else {}
+        # This branch is reached only after execute() returned. Some tools omit
+        # the flag in their own trace; the unified boundary must still report
+        # the real execution rather than making consumers infer it from text.
+        execution_trace["query_executed"] = True
+        out = {"tool": tool, "params": params, "answer": ans, "result": trimmed,
+               "trace": execution_trace,
+               "route": route, "via": "llm-intent", "synth_via": synth_via}
+        return self._unified_trace(out, validated, "deterministic-tool")
+
+    def _model_judge(self, question, lang="zh"):
+        """Legacy A1 classifier. The unified graph deliberately does not call it."""
+        import os
+        if os.environ.get("ALL_VIA_MODEL", "1").strip() == "0": return None
+        if self.llm is None:
+            return {"judge_failed":"not_configured"} if os.getenv("REQUIRE_MODEL") == "1" else None
+        try:
+            sys = ('交通意图判别器。只输出JSON: '
+                   '{"intent":"data_query|capability|clarify|chitchat|out_of_scope",'
+                   '"has_date":true/false}')
+            j = self.llm.chat_json(
+                [{"role": "system", "content": sys},
+                 {"role": "user", "content": question}],
+                temperature=0.0, max_tokens=256, timeout=10)
+            if (not isinstance(j, dict) or type(j.get("has_date")) is not bool
+                    or j.get("intent") not in ("data_query","capability","clarify","chitchat","out_of_scope")):
+                return {"judge_failed": "invalid_schema"}
+            return {"intent": j["intent"], "has_date": j["has_date"]}
+        except Exception as e:
+            return {"judge_failed": "parse_error" if isinstance(e,ValueError) else _classify_llm_fault(e)}
+
+    def _effective_params(self, out):
+        """本轮实际生效的筛选条件 —— 只从结果自身字段取，不从问句反推。
+
+        用户问的日期可能被规则丢弃，如实记「实际用了什么」才是追问能核对
+        的前提（T10 之问题正是没有这个字段可查）。
+        """
+        res = out.get("result") if isinstance(out.get("result"), dict) else {}
+        tr = out.get("trace") if isinstance(out.get("trace"), dict) else {}
+        eff = {}
+        # 工具层已记录的「实际生效参数」优先（看板/查询类工具都写了这个字段）
+        if isinstance(tr.get("effective_params"), dict):
+            eff.update(tr["effective_params"])
+        for k in ("window", "date_from", "date_to", "n_days", "scope_label",
+                  "sensor_id", "coverage_threshold", "excluded_below_threshold"):
+            if res.get(k) not in (None, "", [], {}):
+                eff.setdefault(k, res.get(k))
+        if isinstance(res.get("window_pick"), dict):
+            eff.setdefault("window_pick", res["window_pick"])
+        if isinstance(tr.get("params"), dict) and tr["params"]:
+            eff.setdefault("trace_params", tr["params"])
+        return eff
+
+    def remember_result_id(self, rid, question=None, session_id=None):
+        """Web 外壳把同一份结果存进 result store 后回填编号。
+
+        外壳的 on_exec 回调在 answer() 返回之后才生成 result_id，agent 此刻
+        拿不到，故留这个回填入口：下一轮追问可按编号引用「同一份结果」，
+        不必重新选工具、不必重算。
+
+        2026-12-15 GPT 架构评审（我方实测坐实）：原实现用 `_last_get()`/`_last_set()`
+        走线程本地 sid，而 answer() 的 finally 已在返回前把 sid 恢复成 default，
+        外壳此时回填写进 default 桶（常为空 → `if not cur: return` 直接丢），
+        真实会话的 result_id 始终为 None。**修法：显式传 session_id，直接写对应桶，
+        不依赖易变的线程本地状态**；同时兼容老调用（不传则用当前 sid）。
+        """
+        if not rid:
+            return
+        try:
+            sid = (str(session_id).strip() if session_id is not None
+                   else None) or self._sid()
+            cur = dict(self._last.get(sid) or {})
+            if not cur:
+                # 外壳回填可能发生在 _remember_turn 之后但本轮无数据结果，
+                # 此时仍要留一个最小记录，避免 result_id 凭空丢失。
+                cur = {"tool": None, "answer_head": ""}
+            cur["result_id"] = str(rid)
+            if question:
+                cur["question"] = question
+            self._last[sid] = cur
+            # 会话持久化：与内存同步落盘（无 DB 时是 no-op）
+            self._persist_session(sid)
+        except Exception:
+            pass
+
+    def _split_for_fallback(self, question):
+        """P0-3 用的保守拆分：只在句子边界切，切不出两段就认作单句。
+
+        不用 plan.split_subquestions，因为它按「另外/还有」直接切，会把
+        「热力图除了这七天你还能另外给我7天数据吗」切成「除了这七天你还能」
+        这种残片——残片送去执行只会得到更奇怪的回答。这里要求每段至少 6 字。
+        """
+        q = (question or "").strip()
+        parts = [p.strip(" ，,。.") for p in re.split(r"[？?！!；;]+", q) if p.strip(" ，,。.")]
+        if len(parts) < 2:
+            parts = [p.strip(" ，,。.")
+                     for p in re.split(r"[，,]\s*(?:另外|还有|以及|同时|顺便|再问|接着)", q)
+                     if p.strip(" ，,。.")]
+        return [p for p in parts if len(p) >= 6]
+
+    def _downgrade_split(self, question, out, lang=None):
+        """2026-12-14 P0-3：复合句整轮失败时拆开逐句答，先答能答的。
+
+        线上现象（T7、复跑 B1/B2）：一句里两个问题，规划器一次判不清，
+        要么整轮给澄清卡，要么落到能力范围分支、模型合成又失败，正文只剩
+        「当前数据为 METR-LA，覆盖 … 至 …。可做 …」这种残句——两个子问题
+        一个都没答。老师课上举的三连问正是这种形态。
+
+        这里不改路由、不猜意图：只对「整轮没给出有效业务答案」的复合句，
+        逐子句各跑一次（fast 模式，数字仍由工具算），把能答的答出来，
+        答不了的逐条说明，不再整轮放弃、也不输出残句。
+        """
+        if not isinstance(out, dict):
+            return out
+        res = out.get("result") if isinstance(out.get("result"), dict) else {}
+        kind = res.get("kind")
+        via = str(out.get("via") or "")
+        tr = out.get("trace") if isinstance(out.get("trace"), dict) else {}
+        _planner_fail = (out.get("planner_status") == "failed" or
+                         tr.get("planner_status") == "failed")
+        _no_body = (out.get("synthesis_status") == "not_generated" and
+                    not tr.get("query_executed"))
+        if not (kind == "intent_clarify" or via == "intent-guard" or
+                _planner_fail or _no_body):
+            return out
+        parts = self._split_for_fallback(question)
+        if len(parts) < 2:
+            return out
+        solved, unsolved = [], []
+        for p in parts[:4]:
+            sub = None
+            try:
+                sub = self._answer_body(p, False, lang, True, None, None)
+            except Exception:
+                sub = None
+            if not isinstance(sub, dict):
+                unsolved.append({"q": p, "why": "这句执行异常，本轮没有结果"})
+                continue
+            _sk = (sub.get("result") or {}).get("kind")
+            _sv = str(sub.get("via") or "")
+            _txt = " ".join(str(sub.get("answer") or "").split())
+            if _sk == "intent_clarify" or _sv == "intent-guard" or not _txt:
+                unsolved.append({"q": p, "why": "这句我没能确定该怎么执行，没有给数"})
+                continue
+            solved.append({"q": p, "tool": sub.get("tool"), "kind": _sk,
+                           "answer": _txt[:400],
+                           "via": _sv,
+                           "query_executed": bool((sub.get("trace") or {}).get("query_executed"))})
+        if not solved:
+            return out  # 一段都答不出来：保留原澄清，别用更差的东西替换
+        lines = ["这一句里我读到 %d 个问题，原句一次规划没成功，下面逐句单独执行：" % len(parts)]
+        for i, s in enumerate(solved, 1):
+            lines.append("%d) 「%s」→ %s" % (i, s["q"], s["answer"]))
+        for j, u in enumerate(unsolved, len(solved) + 1):
+            lines.append("%d) 「%s」→ %s" % (j, u["q"], u["why"]))
+        lines.append("以上数字都由工具当场计算；没答出来的子问题没有编造任何结果。")
+        head_res = {"kind": "composite_partial",
+                    "n_parts": len(parts), "n_solved": len(solved),
+                    "n_unsolved": len(unsolved),
+                    "parts": solved + unsolved,
+                    "note": "整轮规划失败后按子句降级执行，未答项如实标注"}
+        return {"tool": "composite", "params": {"question": question},
+                "answer": "\n".join(lines), "result": head_res,
+                "trace": {"tool": "composite", "rendered": False,
+                          "rule": "split-fallback", "via": "rule-split",
+                          "query_executed": any(s["query_executed"] for s in solved),
+                          "origin_kind": kind, "origin_via": via,
+                          "n_parts": len(parts), "n_solved": len(solved),
+                          "lang": lang or "zh"},
+                "route": {"tool": "composite", "params": {"question": question},
+                          "road_hint": None,
+                          "rationale": "原句一次规划失败 → 按子句降级，先答能答的",
+                          "via": "rule-split"},
+                "via": "rule-split", "synth_via": "rule-text"}
+
+    def _answer_once(self, question, _composite=True, lang=None, fast=False, on_exec=None, road_context=None):
+        """唯一出口：跑完 _answer_body 后统一写上下文（P0-2）。"""
+        out = self._answer_body(question, _composite, lang, fast, on_exec, road_context)
+        if _composite and out.get("via") != "model_unavailable":
+            out = self._downgrade_split(question, out, lang)
+        return out
+
+    def _answer_body(self, question, _composite=True, lang=None, fast=False, on_exec=None, road_context=None):
         # on_exec(res, tool, question)：execute 完成后回调，让调用方把同一份
         # 结果存进 result store。解释阶段只 synthesize 这份结果，不重跑工具。
         self._local.on_exec = on_exec
-        if fast:
+        scope = self._signals(question)
+        if self.ds.source == "METR-LA" and (scope.get("region_out") or
+                (scope.get("chicago_word") and "chicago_query" not in self.tool_catalog)):
+            labels = {"zh":"当前站点只接入洛杉矶历史路况，所问地区暂无数据。",
+                      "en":"Only historical Los Angeles data is available for this site.",
+                      "vi":"Trang này chỉ có dữ liệu lịch sử của Los Angeles."}
+            self._local.on_exec = None
+            return {"tool":"capability", "via":"scope-guard","answer":labels.get(lang,labels["zh"]),
+                    "result":{"kind":"region_unavailable","query_executed":False},
+                    "trace":{"query_executed":False,"scope":"METR-LA"},"synth_via":"deterministic"}
+        from engine import direct_queries
+        # Keep safety boundaries and typed clarification flows ahead of open-ended planning.
+        _model_owns = _composite and self._llm_enabled() and not scope.get('hard_refusal')
+        out = direct_queries.resolve(self, question, scope, lang, road_context,
+                                     safe_only=_model_owns) if _composite else None
+        # Direct tools have already validated scope and parameters. A failed
+        # model request must not block a selection, date reply or known query.
+        _model_judgement = None
+        if not out and self.ds.source == "METR-LA":
+            _model_judgement = self._model_judge(question, lang)
+            failure = (_model_judgement or {}).get("judge_failed")
+            if failure:
+                # A2：模型超时/不可用时，理解权回归规则——完整 direct_queries 兜底。
+                # 这是"模型不可用→规则兜底"既有契约，不是抢占模型理解。
+                try:
+                    from engine import direct_queries as _dq
+                    _fb = _dq.resolve(
+                        self, question, scope, lang, road_context, safe_only=False)
+                    if _fb:
+                        _fb.setdefault("trace", {})["model_unavailable_fallback"] = failure
+                        out = _fb
+                        failure = None
+                except Exception:
+                    pass
+            if failure:
+                message = {"zh":"模型暂时无法完成意图判断，请稍后重试。",
+                           "en":"Intent service unavailable. Please retry.",
+                           "vi":"Không thể xác định ý định. Vui lòng thử lại."}
+                return {"tool":"general", "answer":message.get(lang,message["zh"])+" ("+failure+")",
+                        "via":"model_unavailable", "result":{"kind":"model_unavailable"},
+                        "trace":{"model_judged":False,"fault_type":failure,"query_executed":False},
+                        "planner_status":"failed","tool_status":"not_run","synthesis_status":"not_run"}
+        if not out and fast:
             self._local.fast_mode = True
             try:
                 out = self._answer_impl(question, _composite, lang)
             finally:
                 self._local.fast_mode = False
-        else:
+        elif not out:
             out = self._answer_impl(question, _composite, lang)
         self._local.on_exec = None
         # 三阶段状态（只读、可追溯，不含模型内部思考、不含上游原始异常）。
@@ -3259,6 +5512,17 @@ class TrafficAgent:
         # tool_status 看是否真的执行了工具；synthesis_status 看正文来源。
         _via = out.get("via") or ""
         _trace = out.get("trace") if isinstance(out.get("trace"), dict) else {}
+        # 2026-12-13：trace.lang 落真实值（缺省 zh），供语种断言与诊断包使用。
+        if _model_judgement:
+            _trace.update(model_judged=True, model_intent=_model_judgement)
+        _lang = lang or "zh"
+        _trace["lang"] = _lang
+        _ans_text = str(out.get("answer") or "")
+        _cjk = sum(1 for c in _ans_text if "\u4e00" <= c <= "\u9fff")
+        # 非中文界面却几乎全中文正文 → 记 lang_match=false（不擅自改答案，只标注）。
+        _trace["lang_match"] = bool(_lang == "zh" or len(_ans_text) == 0 or
+                                    _cjk / len(_ans_text) <= 0.5)
+        out["trace"] = _trace
         _plan_ok = bool((out.get("route") or {}).get("intent_plan")) or \
             _via in ("llm-intent", "action-plan")
         out["planner_status"] = (
@@ -3273,10 +5537,26 @@ class TrafficAgent:
             ("ok" if out.get("synth_via") == "llm" else
              "not_generated" if out.get("via") == "intent-guard" else
              "deterministic"))
-        if _composite and out.get("tool") not in ("general", "capability"):
-            ans = " ".join((out.get("answer") or "").split())
-            self._last_set({"tool": out.get("tool"), "answer_head": ans[:160],
-                            "result": out.get("result")})
+        # 2026-12-11 i18n-root: structured rendering for deterministic answers.
+        # General/capability answers often have synth_via=llm but status=not_generated;
+        # only trust a body if the model actually generated it this round.
+        _body_from_llm = (out.get("synth_via") == "llm" and
+                          out.get("synthesis_status") == "ok")
+        if lang in ("en", "vi") and not _body_from_llm and \
+                out.get("tool") in ("general", "capability"):
+            try:
+                from .i18n_answer import render as _render_i18n
+                _kind = (out.get("result") or {}).get("kind")
+                _rendered = _render_i18n(_kind, out.get("result"), lang, question)
+                if _rendered:
+                    out["answer"] = _rendered
+                    out["synth_via"] = "structured-i18n"
+                    out["synthesis_status"] = "ok"
+            except Exception:
+                pass
+        # 2026-12-14 P0-2：_last_set / _push_chat 已上移到外层 _answer_once。
+        # 原先写在这里，而六条前置规则在函数中段就 return，永远走不到这行
+        # （T10 热力图规则就是其中之一，导致下一轮追问读到 T4 的上下文）。
         return out
 
     def _composite_parts(self, question, sig, _composite):
@@ -3310,40 +5590,7 @@ class TrafficAgent:
                 return day
         return None
 
-    def _answer_impl(self, question, _composite=True, lang=None):
-        lang = direct_queries.language(question, lang or "zh")
-        direct = direct_queries.answer(self, question, lang)
-        if direct is not None:
-            return direct
-        sig = self._signals(question)
-        last = self._last_get() or {}
-        prior = (last.get("result") or {}).get("params", {}) if last.get("tool") == replay.TOOL else {}
-        follow = prior and re.search(r"准不准|准确|精度|误差|那.{0,4}分钟呢", question)
-        if (self.ds.source == "METR-LA" and (replay.matches(question) or follow)
-                and not sig.get("region_out") and not sig.get("chicago_word")
-                and not _is_causal_claim_question(question)):
-            params = replay.parameters(question, prior if follow or re.search(r"刚才|这个|该点|它", question) else None)
-            result = replay.query(params)
-            answer = replay.describe(result, lang)
-            if (result["available"] and params["forecast"]=="speed" and not params.get("sensor")):
-                example = {"en":"Example sensor replay","vi":"Ví dụ cảm biến"}.get(lang,"检测器示例回放")
-                answer = example + " · " + answer
-                if re.search(r"准|精度|误差|全网|模型|accura|error",question,re.I):
-                    metrics = replay.network_metrics()
-                    label = {"en":"Network test MAE (207 sensors)","vi":"MAE kiểm thử (207 cảm biến)"}.get(lang,"全网 207 个点的测试平均绝对误差")
-                    answer = label + " · " + " / ".join(
-                        f"{r['minutes']} min {float(r['mae_forest']):.2f} mph" for r in metrics
-                        if not params.get("minutes") or r["minutes"]==params["minutes"]) + "\n" + answer
-            if re.search(r"明天|今天|现在|实时|tomorrow|today|live",question,re.I):
-                note = {"en":"Current observations are unavailable. Historical example:",
-                        "vi":"Chưa có quan trắc hiện tại. Ví dụ lịch sử:"}.get(lang,"当前没有接入近期观测。以下为历史回放。")
-                answer = note + " " + answer
-            trace = {"tool": replay.TOOL, "params": result["params"], "data_source": params["forecast"],
-                     "evaluation": "held-out test", "query_executed": result["available"]}
-            self._fire_exec(result, replay.TOOL, question)
-            return {"tool": replay.TOOL, "answer": answer, "result": result, "trace": trace,
-                    "params": result["params"], "route": {"tool": replay.TOOL, "params": result["params"]},
-                    "via":"deterministic", "synth_via":"deterministic"}
+    def _missing_data_answer(self, question, sig):
         missing = None
         if "chicago_query" not in self.tool_catalog and sig.get("chicago_word") and not any(
                 term in self.ds.city.lower() for term in _CHICAGO_WORDS):
@@ -3352,7 +5599,7 @@ class TrafficAgent:
             missing = ("要分析天气与拥堵的关系，需要同路段、同时段的交通和天气观测、时区与对照时段。"
                        "地图标注还需要事件经纬度。现有数据不足以归因。")
         elif sig.get("unsupported_metric") and "chicago_query" not in self.tool_catalog:
-            missing = "车流量分析需要道路编号、计数时段和各时段的车辆数。"
+            missing = "当前没有车辆计数，不能由速度直接推算车流量。车流量分析需要道路编号、计数时段和各时段的车辆数。"
         if missing:
             trace = {"tool": "capability", "data_version": self.ds.version, "query_executed": False}
             ans = f"当前数据为 {self.ds.source}（{self.ds.city}），覆盖 {self._date_range[0]} 至 {self._date_range[1]}。{missing}"
@@ -3360,20 +5607,30 @@ class TrafficAgent:
                     "result": {"available": False, "reason": missing, "_trace": trace},
                     "route": {"tool": "capability", "params": {}, "rationale": missing},
                     "via": "deterministic-guard", "synth_via": "deterministic"}
-        day = self.sensor_hour_date(question, sig)
-        if day:
-            tool = "daily_slowest_sensor"
-            result = hourly_speed.slowest(self.ds, day)
-            result["show_map"] = sig["map"]
-            answer = hourly_speed.describe(result, lang)
-            trace = {"tool": tool, "data_source": self.ds.source, "data_version": self.ds.version,
-                     "params": {"date": day}, "aggregation": "mean of finite positive raw speeds by sensor and hour",
-                     "query_executed": result.get("reason") not in ("invalid_date", "out_of_range")}
-            result["_trace"] = trace
-            self._fire_exec(result, tool, question)
-            return {"tool": tool, "answer": answer, "result": result, "trace": trace,
-                    "params": trace["params"], "route": {"tool": tool, "params": trace["params"]},
-                    "via": "deterministic", "synth_via": "deterministic"}
+        return None
+
+    def _answer_impl(self, question, _composite=True, lang=None):
+        sig = self._signals(question)
+        missing = self._missing_data_answer(question, sig)
+        if missing:
+            return missing
+        # 2026-12-13：并入 7ff353f 的欠指定问句澄清逻辑（保留线上硬守门 in_sig）。
+        if not any(sig.get(k) for k in ("hard_refusal", "chicago_word", "unsupported_metric",
+                                        "unsupported_condition", "date", "road")):
+            q = re.sub(r"\s+", "", question or "").rstrip("。？?!！")
+            if re.fullmatch(r"(?:洛杉矶)?(?:帮我)?(?:查一下|看看|看一下)?(?:洛杉矶)?"
+                            r"(?:拥堵|路况|(?:有)?哪里(?:比较慢|经常堵|比较堵))", q):
+                return self._query_clarification(question, lang, "metric")
+            if re.match(r"^(?:那|这)(?:一)?天", q) and not self._last_get():
+                return self._query_clarification(question, lang, "date")
+            if (re.match(r"^(?:那|这)(?:条|段)(?:路|道路)", q) and
+                    not self._focus_get() and not sig["map"]):
+                return self._query_clarification(question, lang, "road")
+        day = self.sensor_hour_date(question, sig) if not _composite else None
+        if day and not sig.get("hard_refusal"):
+            out = SpeedPlan(Metric.SLOWEST, day, show_map=sig.get("map")).run(self.ds, lang)
+            self._fire_exec(out["result"], out["tool"], question)
+            return out
         forced_route = None
         # 2026-11-24 架构纠偏：主路径必须是「模型理解 → 结构化意图 →
         # 代码校验 → 执行确定性工具」。_dashboard_intent 只作为模型不可用/
@@ -3407,7 +5664,10 @@ class TrafficAgent:
         # 系统自身记忆/限度元问题：实算正面回答，最高优先级。
         # 绝不交给生成层——实测「怎么就有限制了」被编成「高职院校打了三次招呼」。
         # 硬越界、单路档案仍走各自守门，不被这条吞掉。
-        if (not self._llm_enabled() or sig["hard_refusal"]) and sig.get("memory_ask"):
+        # 2026-12-19：有LLM时模型把meta问题判成capability→clarify，实测线上一直答非所问。
+        # 这类问题模型不可信（会编剧情），无论有无LLM都由代码实算，始终优先。
+        # memory_ask 信号在 _signals 已排除年份/地区/实时/档案，不会误吞那些。
+        if sig.get("memory_ask"):
             ans, res = self._memory_answer(question)
             route = {"tool": "general", "params": {"memory_ask": True},
                      "road_hint": None,
@@ -3431,6 +5691,20 @@ class TrafficAgent:
             return {"tool": "general", "params": {"scope": True}, "answer": ans,
                     "result": res, "trace": res["_trace"], "route": route,
                     "via": route.get("via"), "synth_via": "deterministic"}
+        # 2026-12-14：数据范围/能力元问题本身就是确定事实，模型可用时也不该先送
+        # 规划器、再因「tool=general + 置信 0.6」被判 low_confidence 甩澄清卡。
+        # 5 轮会话第 3 轮「能计算什么数据」即此：模型已判 capability 仍被拒答。
+        # 只在没有看板兜底路由、且非硬越界时生效；真实数据查询带动作词，
+        # _is_data_scope_question 已在入口排除，不会走到这里。
+        if sig.get("scope") and fallback_route is None and not sig.get("hard_refusal"):
+            route = {"tool": "general", "params": {"scope": True},
+                     "road_hint": None,
+                     "rationale": "确定性守门：数据范围/能力元问题直接实算回答",
+                     "via": "deterministic-guard"}
+            ans, res = self._capability_overview_answer(question, True)
+            return {"tool": "general", "params": {"scope": True}, "answer": ans,
+                    "result": res, "trace": res["_trace"], "route": route,
+                    "via": route.get("via"), "synth_via": "deterministic"}
         # 没有的数据直接说没有，不能用 Chicago 事故数或单日速度切片顶包。
         # 11-22：补上「每小时过了多少车」这类没有「流量」二字的动态交通量问法，
         # 否则会落到后面的 chicago_query 强制路由，拿 13 条事故记录顶包车流量。
@@ -3440,7 +5714,7 @@ class TrafficAgent:
             any(k in _vq for k in ("多少车", "车数", "过了多少", "几辆车", "多少辆车")))
         # 「能给出…吗/能否」是能力询问，按既有设计交给模型理解（O-capability）；
         # 直接下命令的「给我每小时过了多少车」才确定性拦截，避免多花一次模型调用。
-        if ((not self._llm_enabled() or sig["hard_refusal"]) and
+        if ((not self._llm_enabled() or sig["hard_refusal"] or not sig["chicago_word"]) and
                 (sig.get("unsupported_metric") or
                  (_asks_vehicle_volume and
                   not _is_capability_ask_question(question)))):
@@ -3476,7 +5750,7 @@ class TrafficAgent:
                 question,
                 {"code": "unsupported_condition",
                  "message": "这句话里的筛选条件在当前数据里没有对应字段，不能拿相近字段代替"},
-                None, lang=lang)
+                None)
             route = {"tool": "general", "params": {}, "road_hint": None,
                      "rationale": "信号守门：用户条件无对应数据字段",
                      "via": "deterministic-guard"}
@@ -3488,9 +5762,20 @@ class TrafficAgent:
         # 被模型判成 clarify / low_confidence 而拒答。
         # 放在硬守门与因果守门之后、needs_model_first 之前：越界/无数据
         # 的问句仍由各自守门处理，不被拆成假答链条。
-        _parts = self._composite_parts(question, sig, _composite)
+        # A2：带模型时复合拆解交给模型规划，不在这里用规则抢先理解。
+        _parts = None if self._llm_enabled() else self._composite_parts(question, sig, _composite)
         if _parts:
             return self._answer_composite(question, _parts)
+        # 2026-12-06：『最堵日 + 地图』单一复合意图的确定性链。
+        # 这句没有问号/连接词，split_subquestions 拆不出两个子句，规则复合层
+        # 走不到；落到 LLM 规划就甩澄清卡。实测用户问法意图清楚（找最堵的那天
+        # + 在地图上显示），因此在模型之前用两个确定性工具串联：
+        #   1) dashboard_stats(day_rank, select_n=1) 取全量 207 路日均速度最低日
+        #   2) visualize_map(hour=地图工具返回的 peak_hour) 渲染，并如实说明口径
+        # hour 取自地图工具真实返回的 peak_hour，不猜、不编。
+        # A2：带模型时最堵日+地图也交给模型规划，规则链只在 no-llm 兜底。
+        if _composite and not self._llm_enabled() and self._daymap_chain(question, sig):
+            return self._daymap_chain(question, sig, execute=True)
         # 混合路由主路径（2026-11-24 架构纠偏）：所有数据类对话一律先由模型
         # 理解，代码按工具清单/参数白名单/硬守门校验后，才允许执行确定性工具。
         # 不再因为「离线关键词已匹配」就跳过模型——那等于让正则替模型理解问法。
@@ -3507,20 +5792,42 @@ class TrafficAgent:
             _last_res = (self._last_get() or {}).get("result") or {}
             _facts_text, _ordinal_date, _ordinal_idx = _dcx.context_facts(
                 question, _last_res)
+            inherit = bool(_ordinal_date or action_plan.has_explicit_context(question)
+                           or sig.get("chat") == "followup")
+            if _dcx.explicit_day_order(question):
+                inherit = False
+                _ordinal_date = None
+            if not inherit:
+                _facts_text = ""
+            if (_last_res.get("kind") == "daily_speed_map" and _last_res.get("ranked_days")
+                    and _dcx.explicit_day_order(question) and "换成" in question
+                    and _dcx.parse_day_count(question) == 1
+                    and not any(k in question for k in ("表格", "文字", "曲线", "不要地图"))):
+                # Carry presentation only. The old computed day is not a filter.
+                _isig["repeat_rank_map"] = True
+                _facts_text = "延续地图展示方式，重新按新方向排名，output=map。"
             _profile = self.describe_data() + ("\n\n" + _facts_text if _facts_text else "")
             if _ordinal_date:
                 _isig["ordinal_date"] = _ordinal_date
             try:
+                # Supply structured facts for explicit references only. Never feed old
+                # clarification cards back to the planner for an independent request.
+                _hist2 = self._history() if inherit else []
                 plan = _intent_planner.build_plan(
-                    self.llm, question, self.tool_catalog, _profile)
+                    self.llm, question, self.tool_catalog, _profile,
+                    history=_hist2)
                 validated, intent_error = _intent_planner.validate_plan(
                     plan, self.tool_catalog, _isig)
-                if intent_error:
+                if intent_error and intent_error.get("code") != "low_confidence":
                     plan = _intent_planner.build_plan(
                         self.llm, question, self.tool_catalog, _profile,
-                        intent_error)
+                        intent_error, history=_hist2)
                     validated, intent_error = _intent_planner.validate_plan(
                         plan, self.tool_catalog, _isig)
+                    if intent_error and intent_error.get("code") == "composite_rule_layer":
+                        _rule_parts = self._composite_parts(question, sig, True)
+                        if _rule_parts:
+                            return self._answer_composite(question, _rule_parts)
             except Exception as exc:
                 # 模型服务层故障（限流/超时/网络/输出不可解析）与「问句歧义」是两类事：
                 # 前者不是用户没说清楚，不能让用户改问法。原始异常可能含
@@ -3534,9 +5841,47 @@ class TrafficAgent:
                 _log_llm_fault(intent_error["fault_type"], question)
                 validated = None
             if intent_error:
+                # 2026-12-13 G01：模型服务抖动（超时/解析失败）时，带明确日期的
+                # dashboard 查询不该变成「取不到数」——用规则路径直接算（0.1 已验证
+                # 规则版能正确出数），并如实标 via。只针对 planner_unavailable，
+                # 歧义问句仍走澄清。
+                _qd2 = re.sub(r"\s+", "", (question or "").lower())
+                if intent_error.get("code") == "planner_unavailable":
+                    # A2：模型超时/解析失败时理解权回归规则——用完整 direct_queries
+                    # 兜底（safe_only=False），否则模型不可用就没有任何理解路径。
+                    # 这是"模型不可用→规则兜底"的既有契约，不是抢占模型理解。
+                    try:
+                        from engine import direct_queries as _dq
+                        _fallback = _dq.resolve(
+                            self, question, sig,
+                            getattr(self._local, "answer_lang", None),
+                            getattr(self._local, "road_context", None), safe_only=False)
+                        if _fallback:
+                            return _fallback
+                    except Exception:
+                        pass
+                    _m = re.search(r"(\d{4}-\d{2}-\d{2})", question or "")
+                    _dash_word = any(k in (question or "") for k in (
+                        "均速", "平均速度", "速度", "最慢", "低速", "全网", "多少",
+                        "mean speed", "average speed", "slowest"))
+                    if _m and _dash_word:
+                        try:
+                            from engine import dashboard_data as _ddx
+                            _days = (_ddx.daily() or {}).get("days") or []
+                            if _m.group(1) in _days:
+                                forced_route = {
+                                    "tool": "dashboard_stats",
+                                    "params": {"question": question, "metric": "overview",
+                                               "date": _m.group(1)},
+                                    "road_hint": None,
+                                    "rationale": "模型抖动降级：明确日期看板查询按规则算",
+                                    "via": "fallback(dashboard-rule)",
+                                    "intent_plan": None}
+                                intent_error = None
+                        except Exception:
+                            pass
                 # 上一轮有序日期已由代码解析成功时，「第一个日期几点最慢」
                 # 不该因模型低置信而卡在澄清：只读事实足以确定查询参数。
-                _qd2 = re.sub(r"\s+", "", (question or "").lower())
                 _hour2 = any(k in _qd2 for k in ("几点", "小时", "逐时", "每小时", "日内"))
                 if (_ordinal_date and _hour2 and
                         "2012-03-01" <= _ordinal_date <= "2012-06-27" and
@@ -3560,18 +5905,24 @@ class TrafficAgent:
                                                      "invalid_plan"):
                     _f_ans, _f_res = _site_links_answer(
                         question, self._last_get() or {})
+                    _ph2 = ""
                     try:
                         _g = self._generative_reply(
-                            question + "\n\n[只读事实：站内可用页面 %s]" % ", ".join(
+                            question + "\n\n[只读事实：站内可用页面 %s。约束：只能说明这些页面路径及用途；不得声称已执行或即将执行任何查询/出图，不得给出具体日期、参数或数值]" % ", ".join(
                                 _f_res.get("links") or []),
                             "chitchat", lang or "zh")[0]
-                        _ans = _g + "\n\n" + "\n".join(
+                        # 2026-12-14：与能力分支同一层兜底——模型若仍写出「我就取某天出图」
+                        # 这类本轮未执行的动作，直接丢弃正文，只保留页面清单。
+                        _ph2 = _false_promise_hit(_g)
+                        _ans = (_f_ans if _ph2 else _g + "\n\n" + "\n".join(
                             "· [%s](%s)" % (x, x) for x in
-                            (_f_res.get("links") or []))
+                            (_f_res.get("links") or [])))
                     except Exception:
                         _ans = _f_ans
                     _res = dict(_f_res)
                     _res["_trace"] = dict(_res.get("_trace") or {})
+                    if _ph2:
+                        _res["_trace"]["promise_removed"] = _ph2
                     _res["_trace"].update({"intent_plan": validated,
                                            "via": "llm-intent",
                                            "planner_status": "ok",
@@ -3583,10 +5934,16 @@ class TrafficAgent:
                     return {"tool": "general", "params": {"site_links": True},
                             "answer": _ans, "result": _res, "trace": _res["_trace"],
                             "route": _route, "via": "llm-intent", "synth_via": "llm"}
+                # 2026-12-13：模糊「任意/最近一周」缺日期 → 用确定性示例周直接算，
+                # 而不是甩空澄清卡。示例周固定、可复现，并明确标注可改日期。
+                if intent_error and intent_error.get("code") in ("low_confidence", "needs_user"):
+                    _ex = self._answer_example_week(question, lang)
+                    if _ex:
+                        return _ex
                 # 2026-11-24：模型可用但规划失败（限流/超时/无效输出/低置信）
                 # 一律终止本轮，不执行工具、不给业务正文。降级只在完全无模型
                 # （CLI / --no-llm）时由前置确定性守门提供，并如实标注 via。
-                ans, res = self._intent_clarify_answer(question, intent_error, plan, lang=lang)
+                ans, res = self._intent_clarify_answer(question, intent_error, plan)
                 res["_trace"]["planner_status"] = "failed"
                 route = {"tool": "general", "params": {}, "road_hint": None,
                          "rationale": "本轮未完成问题理解，未执行任何工具",
@@ -3622,6 +5979,7 @@ class TrafficAgent:
                     # 模型已理解意图；正文由模型基于只读事实生成，不再套模板抢答。
                     # 实算的能力/范围事实仍随结果返回，供前端与证据链核对。
                     _f_ans, _f_res = self._capability_overview_answer(question, True)
+                    _ph = ""
                     try:
                         _g_ans, _g_res = self._chat_answer(
                             question, "capability", {"tool": "general"}, lang)
@@ -3631,6 +5989,12 @@ class TrafficAgent:
                                 "这句我没有对应的数据或工具" in _g_ans):
                             raise ValueError("capability synthesis unavailable")
                         ans = _g_ans
+                        # 2026-12-14：能力/范围正文由模型生成，若它承诺了本轮并未执行的
+                        # 动作（「由工具实际绘制」「我就取某天出图」），丢弃该正文，
+                        # 改用代码实算事实文本；命中片段只进 trace，不给用户看。
+                        _ph = _false_promise_hit(_g_ans)
+                        if _ph:
+                            ans = _f_ans
                         # 结果类型仍用代码实算的范围/能力事实，供前端与证据链核对；
                         # 只把**正文**换成模型基于同一份事实生成的表达。
                         res = dict(_f_res)
@@ -3664,6 +6028,9 @@ class TrafficAgent:
                                               "via": "llm-intent",
                                               "query_executed": False,
                                               "facts_source": "code-computed"})
+                        if _ph:
+                            # 只在证据链里留证：模型正文被空承诺兜底替换过。
+                            res["_trace"]["promise_removed"] = _ph
                     except Exception:
                         # 生成失败：保留实算事实卡，明确标注"解释未生成，可重试"，
                         # 不用模板话术冒充模型正文，也不标成已生成。
@@ -3686,6 +6053,10 @@ class TrafficAgent:
             if forced_route is not None and intent == "clarify":
                 intent = "query_tool"
             if intent == "clarify":
+                # 2026-12-13：模糊「任意/最近一周」→ 确定性示例周直接算，不甩空卡。
+                _ex = self._answer_example_week(question, lang)
+                if _ex:
+                    return _ex
                 # 站内页面路径是只读事实：模型判不清"要哪个链接"时，
                 # 由代码给出完整路径卡片，正文由模型基于该事实表达，
                 # 而不是甩一张空澄清卡、更不是模板业务答案。
@@ -3694,7 +6065,7 @@ class TrafficAgent:
                         question, self._last_get() or {})
                     try:
                         _g = self._generative_reply(
-                            question + "\n\n[只读事实：站内可用页面 %s]" % ", ".join(
+                            question + "\n\n[只读事实：站内可用页面 %s。约束：只能说明这些页面路径及用途；不得声称已执行或即将执行任何查询/出图，不得给出具体日期、参数或数值]" % ", ".join(
                                 _f_res.get("links") or []),
                             "chitchat", lang or "zh")[0]
                         ans = _g + "\n\n" + "\n".join(
@@ -3717,7 +6088,7 @@ class TrafficAgent:
                 ans, res = self._intent_clarify_answer(
                     question, {"code": "needs_user",
                                "message": validated.get("reason") or "意思还不够明确"},
-                    validated, lang=lang)
+                    validated)
                 res["_trace"]["intent_plan"] = validated
                 route = {"tool": "general", "params": {}, "road_hint": None,
                          "rationale": "模型判断需要用户确认", "via": "llm-intent"}
@@ -3730,17 +6101,26 @@ class TrafficAgent:
                 # 11-22：按内容分流，避免「Chicago 天气因素事故」被套上
                 # 「没有动态交通量」这种不相干的拒绝理由。
                 _qd = re.sub(r"\s+", "", (question or "").lower())
+                # 2026-12-13：导出「对话历史/本次会话」是界面功能，不能套动态交通量模板。
+                _asks_meta_export = knowledge.is_chat_export(question)
                 _asks_volume = (
                     sig.get("unsupported_metric") or
                     _is_unsupported_metric_question(question) or
                     (any(k in _qd for k in ("每小时", "逐时", "按小时", "小时")) and
                      any(k in _qd for k in ("多少车", "车数", "过了多少", "几辆"))))
-                if _is_causal_claim_question(question):
+                if _asks_meta_export:
+                    ans, res = self._meta_export_answer(question)
+                elif _is_causal_claim_question(question):
                     ans, res = self._causal_claim_answer(question)
                 elif _asks_volume:
                     # 真问「每小时过了多少车」这类动态交通量，必须直说做不了，
                     # 不能被 Chicago 范围说明冲淡（回归 O-capability）。
                     ans, res = self._unsupported_metric_answer(question)
+                elif (sig.get("realtime") or
+                      any(k in _qd for k in ("实时", "当前路况", "现在堵",
+                                             "今天的路况", "当下路况", "live"))):
+                    # 2026-12-14：实时类拒绝有自己的实话，不能落到交通量模板。
+                    ans, res = self._realtime_unavailable_answer(question)
                 elif sig.get("chicago"):
                     ans, res = self._chicago_scope_answer(question)
                 else:
@@ -3758,6 +6138,14 @@ class TrafficAgent:
                         "synth_via": "deterministic"}
             elif intent == "query_tool":
                 _pp = dict(validated.get("params") or {})
+                if validated["tool"] == "dashboard_stats" and _pp.get("output") == "map":
+                    mapped = self._ranked_day_map(question, _pp)
+                    if mapped:
+                        mapped["trace"]["intent_plan"] = validated
+                        mapped["trace"]["planner_status"] = "ok"
+                        return mapped
+                    return {"tool": "dashboard_stats", "result": {"available": False},
+                            "answer": "该范围没有可用于排名的有效日期。", "trace": {"via": "rank-map-empty"}}
                 # 上一轮有序日期的 ordinal 引用（第一个/最后一个…）：
                 # 用户原句里的事实由代码解析，不能让模型猜或漏传。
                 if _ordinal_date and _pp.get("date") != _ordinal_date:
@@ -3932,6 +6320,12 @@ class TrafficAgent:
         # 用户原句判断「问的是均速还是总数」。原句是事实，执行层一律覆盖。
         if tool == "dashboard_stats":
             route.setdefault("params", {})["question"] = question
+        if tool == "query_traffic":
+            road = (route["params"].get("road_id") or route["params"].get("road_hint") or
+                    route.get("road_hint") or sig["road"])
+            if not road:
+                return self._query_clarification(question, lang, "road")
+            route["params"]["road_id"] = road
         res = self.execute(tool, route["params"])
         self._fire_exec(res, tool, question)
         self._remember_focus(tool, res)

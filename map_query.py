@@ -8,6 +8,7 @@ acceptance cases reproducible even when the model endpoint is unavailable.
 The LA branch receives recurrence_answer() by injection to avoid importing
 agent_web.py (which imports this module).
 """
+import calendar
 import csv
 import hashlib
 import json
@@ -259,6 +260,11 @@ def _crash_stats(rows, ctx):
         # 碰撞类型筛选（first_crash_type）——与成因字段分开，不能用"有没有"判断
         ctype = ctx.get("crash_type") or []
         if ctype and (r.get("first_crash_type") or "").strip() not in ctype:
+            continue
+        # 2026-12-15：排除类碰撞类型（「排除追尾」）。原来只认包含，
+        # 「下雨天排除追尾」被当成「下雨天追尾」，条数与正文都反向。
+        ctex = ctx.get("crash_type_exclude") or []
+        if ctex and (r.get("first_crash_type") or "").strip() in ctex:
             continue
         # 事故时天气状况 weather_condition（与成因字段 WEATHER 严格分开）
         wcond = ctx.get("weather_condition") or []
@@ -586,30 +592,128 @@ _Q_CAUSE_MAP = {
     "闯红灯": ("DISREGARDING TRAFFIC SIGNALS",), "天气": ("WEATHER",),
 }
 
-def _enrich_ctx_from_question(ctx):
-    q = ctx.get("q") or ""
-    # 年份：整年 2021 年 / 具体 2021-05-09
-    if not ctx.get("date_from"):
-        m = re.search(r"((?:19|20)\d{2})\s*[-/年]\s*(\d{1,2})\s*[-/月]?\s*(\d{1,2})?\s*日?", q)
-        if m:
-            ctx["date_from"] = "%s-%02d-%02d" % (m.group(1), int(m.group(2)), int(m.group(3) or 1))
-            ctx["date_to"] = ctx["date_from"]
-        else:
-            y = re.search(r"((?:19|20)\d{2})\s*年", q)
-            if not y:
-                # 英文/无"年"字问法："in 2024"、"crashes 2023"
-                y = re.search(r"\b((?:19|20)\d{2})\b", q)
-            if y:
-                ctx["date_from"], ctx["date_to"] = y.group(1) + "-01-01", y.group(1) + "-12-31"
-    # 时段：几点 / N 时（前端 hour_* 为 None 时）
-    if ctx.get("hour_from") is None:
+def parse_time_scope(q):
+    """从问句抽取日期/时段范围。agent 与 map_query 共用这一份实现。
+
+    2026-12-15：这条解析原来两边各写一套。map_query 这份已按三种严格形态改写，
+    但 engine/agent.py 的 _chicago_context 仍是旧正则（月份单位可选），于是
+    「2025 年 7 月」被读成 07-01 单日、「7 点到 9 点」被压成 7~7；而
+    _enrich_ctx_from_question 只在字段为空时才补，agent 已填的错值永远纠正不过来
+    （线上 e73a3bb7bc9c：「2025 年 7 月下雨天的事故」回 0 条）。
+    抽成唯一实现后两边都调这里，杜绝再次漂移。
+
+    只返回真正识别到的键：date_from/date_to/hour_from/hour_to。
+    """
+    out = {}
+    q = q or ""
+    # 年份：整年 2025 年 / 具体 2025-07-09 / 年月 2025 年 7 月
+    # 单位必须写出来：① 完整日期（月后必须是 月/-/）② 年月（整月到最后一天）③ 只有年。
+    m = re.search(r"((?:19|20)\d{2})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})", q)
+    m2 = None
+    if not m:
+        m2 = re.search(r"((?:19|20)\d{2})\s*(?:年\s*(\d{1,2})\s*月"
+                       r"|[-/](\d{1,2})(?![\d-]))", q)
+    if m:
+        out["date_from"] = "%s-%02d-%02d" % (m.group(1), int(m.group(2)), int(m.group(3)))
+        out["date_to"] = out["date_from"]
+    elif m2:
+        _y, _mo = m2.group(1), int(m2.group(2) or m2.group(3))
+        if 1 <= _mo <= 12:
+            out["date_from"] = "%s-%02d-01" % (_y, _mo)
+            out["date_to"] = "%s-%02d-%02d" % (
+                _y, _mo, calendar.monthrange(int(_y), _mo)[1])
+    else:
+        y = re.search(r"((?:19|20)\d{2})\s*年", q)
+        if not y:
+            # 英文/无"年"字问法："in 2024"、"crashes 2023"
+            y = re.search(r"\b((?:19|20)\d{2})\b", q)
+        if y:
+            out["date_from"], out["date_to"] = y.group(1) + "-01-01", y.group(1) + "-12-31"
+    # 时段：N 点到 M 点 / 几点 / N 时。先认区间，再退回单个小时。
+    # 旧版只取一个"点"，「7 点到 9 点」被压成 7~7（只算 7 点那一小时）→ 回 0 条。
+    # 下午/晚上统一 +12，不做跨日推断（跨日另说）。
+    hr = re.search(r"(?:(上午|下午|早上|晚上|夜里)\s*)?(\d{1,2})\s*[点时]"
+                   r"\s*(?:到|至|-|~|—|–)\s*(\d{1,2})\s*[点时]?", q)
+    if hr:
+        h1, h2 = int(hr.group(2)), int(hr.group(3))
+        if hr.group(1) in ("下午", "晚上", "夜里"):
+            if h1 < 12:
+                h1 += 12
+            if h2 < 12:
+                h2 += 12
+        if 0 <= h1 <= 23 and 0 <= h2 <= 23:
+            out["hour_from"], out["hour_to"] = min(h1, h2), max(h1, h2)
+    else:
         hm = re.search(r"(?:(上午|下午|早上|晚上)\s*)?(\d{1,2})\s*[点时]", q)
         if hm:
             h = int(hm.group(2))
             if hm.group(1) in ("下午", "晚上") and h < 12:
                 h += 12
             if 0 <= h <= 23:
-                ctx["hour_from"] = ctx["hour_to"] = h
+                out["hour_from"] = out["hour_to"] = h
+    return out
+
+
+def _condition_parts(ctx):
+    """把 ctx 里**确实生效**的日期/时段/街道写成可核对的短语（不带"当前条件"前缀）。
+
+    2026-12-15：这段描述原来三处各写一套，两处是错的：
+      · 事故分支根本不写年份 —— 线上「2025 年下雨天的事故」314 条、
+        「2019 年」479 条、不带年份 4101 条，正文除了数字一模一样，
+        用户无法判断 314 是不是 2025 年的（差一个年份差十倍）；
+      · 成因分支 `a[:4]==b[:4]` 只写「2025」，明明按 7 月筛了也不说；
+      · 单小时被渲染成「7–7 点」。
+    统一到这里，谁渲染谁调。只读 ctx 已解析出的值，**不在这里重算任何数字**。
+    """
+    parts = []
+    df = str(ctx.get("date_from") or "")
+    dt = str(ctx.get("date_to") or "")
+    if df or dt:
+        _same_year = (df[4:] == "-01-01" and dt[4:] == "-12-31" and
+                      df[:4].isdigit() and df[:4] == dt[:4])
+        _whole_month = False
+        if not _same_year and len(df) == 10 and df == dt[:7] + "-01":
+            try:
+                _whole_month = (dt[8:] == "%02d" % calendar.monthrange(
+                    int(df[:4]), int(df[5:7]))[1])
+            except Exception:
+                _whole_month = False
+        if _same_year:
+            parts.append("年份 %s 年" % df[:4])
+        elif _whole_month:
+            parts.append("月份 %s 年 %s 月（整月）" % (df[:4], df[5:7]))
+        else:
+            parts.append("日期 %s 至 %s" % (df or "不限", dt or "不限"))
+    hf, ht = ctx.get("hour_from"), ctx.get("hour_to")
+    if hf is not None or ht is not None:
+        if hf is not None and hf == ht:
+            parts.append("时段 %s 点" % hf)
+        else:
+            parts.append("时段 %s–%s 点" % (hf if hf is not None else "不限",
+                                          ht if ht is not None else "不限"))
+    if (ctx.get("street") or "").strip():
+        parts.append("街道 %s" % ctx["street"].strip())
+    return parts
+
+
+def condition_note(ctx):
+    """带前缀的条件句；没有任何条件时返回空串（调用方自己决定写不写"未加条件"）。"""
+    _p = _condition_parts(ctx)
+    return ("当前条件：" + "；".join(_p) + "；") if _p else ""
+
+
+def _enrich_ctx_from_question(ctx):
+    q = ctx.get("q") or ""
+    # 日期/时段：与 agent._chicago_context 共用 parse_time_scope（唯一实现）。
+    # 2026-12-15：原来这段正则只活在这里，agent 侧另有一份旧的，改一边不生效。
+    _ts = parse_time_scope(q)
+    if not ctx.get("date_from"):
+        for _k in ("date_from", "date_to"):
+            if _ts.get(_k):
+                ctx[_k] = _ts[_k]
+    if ctx.get("hour_from") is None and _ts.get("hour_from") is not None:
+        ctx["hour_from"] = _ts["hour_from"]
+        ctx["hour_to"] = _ts["hour_to"]
     # 英文街道名（与 agent 侧同口径，避免"哪些街道"被当街道名）
     if not ctx.get("street"):
         sm = re.search(r"\b([A-Za-z][A-Za-z .'\-]{1,38}?)\s+(?:ave|avenue|st|street|rd|road|blvd|boulevard|dr|drive)\b", q, re.I)
@@ -647,6 +751,32 @@ def _enrich_ctx_from_question(ctx):
         ctx["weather_condition_label"] = "、".join(
             c["label"] for c in cp["conditions"] if c["field"] == "weather_condition")
         ctx["cause_evidence"] = [c["evidence"] for c in cp["conditions"]]
+        # 2026-12-15：天气分支原来不带走 crash_type_values / cause_values，
+        # 「下雨天追尾」「下雨天跟车太近」里的第二条件到这一层就没了
+        # （数字与不提它时一字不差）。三个条件可以同时成立，凡是解析出来的都得用上。
+        if cp.get("crash_type_values"):
+            # 2026-12-15：「排除追尾」不能当「追尾」执行（条数与正文都会反向）。
+            if (cp.get("crash_type_mode") or "include") == "exclude":
+                ctx["crash_type_exclude"] = cp["crash_type_values"]
+                ctx["crash_type_exclude_label"] = "、".join(
+                    c["label"] for c in cp["conditions"]
+                    if c["field"] == "first_crash_type")
+            else:
+                ctx["crash_type"] = cp["crash_type_values"]
+                ctx["crash_type_label"] = "、".join(
+                    c["label"] for c in cp["conditions"]
+                    if c["field"] == "first_crash_type")
+        if cp.get("cause_values"):
+            if cp.get("cause_mode") == "exclude":
+                ctx["cause_exclude"] = cp["cause_values"]
+                ctx["cause_exclude_label"] = "、".join(
+                    c["label"] for c in cp["conditions"]
+                    if c["field"] == "prim/sec_contributory_cause")
+            else:
+                ctx["cause_include"] = cp["cause_values"]
+                ctx["cause_include_label"] = "、".join(
+                    c["label"] for c in cp["conditions"]
+                    if c["field"] == "prim/sec_contributory_cause")
     elif cp["status"] == "ok":
         ctx["cause_evidence"] = [c["evidence"] for c in cp["conditions"]]
         if cp["mode"] == "include":
@@ -659,7 +789,15 @@ def _enrich_ctx_from_question(ctx):
         if cp.get("crash_type_values"):
             ctx["crash_type"] = cp["crash_type_values"]
     elif cp["status"] == "crash_type":
-        ctx["crash_type"] = cp.get("crash_type_values") or cp["values"]
+        # 2026-12-15：「排除追尾的事故」原来按包含执行，条数与正文都反向。
+        _ctv = cp.get("crash_type_values") or cp["values"]
+        if (cp.get("crash_type_mode") or "include") == "exclude":
+            ctx["crash_type_exclude"] = _ctv
+            ctx["crash_type_exclude_label"] = "、".join(
+                c["label"] for c in cp["conditions"]
+                if c["field"] == "first_crash_type")
+        else:
+            ctx["crash_type"] = _ctv
     elif cp["status"] == "unparsed_condition":
         # 显式条件（前端控件/探针给的年份、街道、bbox 等）已经表达了用户意图，
         # 此时问句里的名词只是修饰，不应拦住查询；只有"ctx 没有任何显式筛选"
@@ -667,6 +805,7 @@ def _enrich_ctx_from_question(ctx):
         _explicit = any(ctx.get(k) not in (None, "", []) for k in
                         ("date_from", "date_to", "hour_from", "hour_to",
                          "street", "bbox", "selected_feature_id", "crash_type",
+                         "crash_type_exclude",
                          "cause_include", "cause_exclude", "weather_condition"))
         if not _explicit:
             ctx["needs_clarify"] = True
@@ -808,16 +947,9 @@ def query(q, context=None, la_recurrence_fn=None):
                         for k, v in stats["causes"][:6]) or "无"
         # 把真正生效的筛选条件回显出来，否则用户问"2024 年"却只看到
         # "样本内 N 条"，会以为年份没筛上（数字其实已经是 2024 的）。
-        parts = []
-        if ctx.get("date_from") and ctx.get("date_to"):
-            a, b = ctx["date_from"], ctx["date_to"]
-            parts.append(a[:4] if a[:4] == b[:4] else (a + " 至 " + b))
-        hf, ht = ctx.get("hour_from"), ctx.get("hour_to")
-        if hf is not None and ht is not None:
-            parts.append(("%02d:00–%02d:59" % (hf, ht)) if hf == ht
-                         else ("%02d–%02d 时" % (hf, ht)))
-        if (ctx.get("street") or "").strip():
-            parts.append("街道含「" + ctx["street"].strip() + "」")
+        # 2026-12-15：日期/时段/街道交给 _condition_parts（旧写法 `a[:4]==b[:4]`
+        # 只写「2025」，按 7 月筛了也不说；单小时还会写成「7–7 点」）。
+        parts = _condition_parts(ctx)
         if ctx.get("cause_exclude"):
             lbl = ctx.get("cause_exclude_label") or "、".join(ctx["cause_exclude"])
             parts.append("已排除：" + lbl + "（主因与次因字段均剔除）")
@@ -977,25 +1109,36 @@ def query(q, context=None, la_recurrence_fn=None):
         top = "、".join("%s %d 条" % (k, v)
                        for k, v in stats["top_streets"][:5]) or "无"
         _exl = ctx.get("cause_exclude_label") or "、".join(ctx.get("cause_exclude") or [])
-        excl_note = ("当前条件：已排除 %s（主因与次因字段均剔除）；" % _exl) if ctx.get("cause_exclude") else ""
+        excl_note = ("已排除 %s（主因与次因字段均剔除）；" % _exl) if ctx.get("cause_exclude") else ""
         incl_note = ""
         if ctx.get("cause_include"):
             _inl = ctx.get("cause_include_label") or "、".join(ctx["cause_include"])
             _ev = "、".join(ctx.get("cause_evidence") or [])
-            incl_note = ("当前条件：只看 %s（主因或次因命中）%s；" %
+            incl_note = ("只看 %s（主因或次因命中）%s；" %
                          (_inl, "，对应你说「%s」" % _ev if _ev else ""))
         ctype_note = ""
         if ctx.get("crash_type"):
-            ctype_note = ("当前条件：碰撞类型 " +
+            ctype_note = ("碰撞类型 " +
                           (ctx.get("crash_type_label") or "、".join(ctx["crash_type"])) +
+                          "（first_crash_type，非事故成因）；")
+        elif ctx.get("crash_type_exclude"):
+            ctype_note = ("已排除碰撞类型 " +
+                          (ctx.get("crash_type_exclude_label") or
+                           "、".join(ctx["crash_type_exclude"])) +
                           "（first_crash_type，非事故成因）；")
         wcond_note = ""
         if ctx.get("weather_condition"):
-            wcond_note = ("当前条件：事故时天气状况 " +
+            wcond_note = ("事故时天气状况 " +
                           (ctx.get("weather_condition_label") or
                            "、".join(ctx["weather_condition"])) +
                           "（weather_condition 字段，不是事故成因）；")
-        cond = (wcond_note + excl_note + incl_note + ctype_note) or "未加成因/类型条件；"
+        # 2026-12-15：条件回显统一走 _condition_parts（原来这里自己拼，年份漏写、
+        # 单小时写成「7–7 点」）。只拼已解析出的条件，不在展示层重算任何数。
+        time_note = "".join("%s；" % x for x in _condition_parts(ctx))
+        _parts = [x for x in (time_note, wcond_note, excl_note,
+                              incl_note, ctype_note) if x]
+        cond = ("当前条件：" + "".join(_parts)) if _parts \
+            else "未加年份/时段/街道/成因条件；"
         ans = ("%s样本内符合筛选条件的事故记录 %d 条（样本总计 %d 条，有坐标 %d 条）。"
                "街道记录数前五：%s。这是**事故记录条数**，不是拥堵程度；"
                "成因字段是事故记录填报的相关因素，不是拥堵成因。"
@@ -1030,9 +1173,11 @@ def query(q, context=None, la_recurrence_fn=None):
                       ans, stats, {"effective_rows": stats["matched_rows"]})
 
     stats = _permit_stats(rows, ctx)
-    ans = ("样本内符合筛选条件的施工许可记录 %d 条（样本总计 %d 条，有坐标 %d 条）。"
+    # 2026-12-15：这里原来一句条件都不写，线上「2025 年有哪些施工许可」回
+    # 13338 条，正文没说这是哪一年、也没说没加别的条件。
+    ans = ("%s样本内符合筛选条件的施工许可记录 %d 条（样本总计 %d 条，有坐标 %d 条）。"
            "状态分布：%s。**许可不等于实际正在施工**；起始日小时全为 00:00，无日内粒度。"
-           % (stats["matched_rows"], stats["total_sample_rows"],
+           % (condition_note(ctx), stats["matched_rows"], stats["total_sample_rows"],
               stats["coord_rows"],
               "、".join("%s %d" % (k, v) for k, v in
                        stats["status_distribution"].items()) or "无"))

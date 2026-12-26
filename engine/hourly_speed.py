@@ -7,6 +7,22 @@ from pathlib import Path
 
 from engine.geo import load_network
 
+def _resolve_time_axis(meta, group):
+    """线上 ds.meta 可能缺 time_axis；按观测行数在 HDF5 里认时间轴。"""
+    declared = meta.get("time_axis")
+    if declared and declared in group:
+        return declared
+    try:
+        n_rows = group["block0_values"].shape[0]
+    except KeyError:
+        raise KeyError("time_axis missing and block0_values not found")
+    candidates = [k for k in group.keys()
+                  if getattr(group[k], "shape", None) and len(group[k].shape) == 1
+                  and group[k].shape[0] == n_rows]
+    if len(candidates) == 1:
+        return candidates[0]
+    raise KeyError("time_axis missing; cannot infer uniquely from %r" % candidates)
+
 _DATE = re.compile(r"(?<!\d)(20\d\d)[年/-](\d{1,2})[月/-](\d{1,2})(?:日|号)?(?!\d)")
 
 
@@ -15,9 +31,12 @@ def query_date(question):
     dates = _DATE.findall(question)
     if len(dates) != 1:
         return None
-    if not (re.search(r"哪(?:一?[个段]|些)?(?:时间段?|时段|小时)|几点|什么时候|何时", question)
-            and re.search(r"哪(?:一)?(?:条路|条道路|段路|个?路段|个传感器|个监测点)", question)
-            and re.search(r"最(?:慢|堵|拥堵)|速度最低|均速最低", question)):
+    joint = (re.search(r"哪(?:一?[个段]|些)?(?:时间段?|时段|小时)|几点|什么时候|何时", question)
+             and re.search(r"哪(?:一)?(?:条路|条道路|段路|个?路段|个传感器|个监测点)", question)
+             and re.search(r"最(?:慢|堵|拥堵)|速度最低|均速最低", question))
+    shorthand = re.search(
+        r"最(?:慢|堵|拥堵)的(?:路段?|传感器)(?:和|及|与|、)(?:小时|时段|时间段)", question)
+    if not (joint or shorthand):
         return None
     # Leave restricted comparisons to the ordinary planner.
     remaining = _DATE.sub("", question)
@@ -47,11 +66,24 @@ def _locations():
             for n in nodes}
 
 
-def slowest(ds, day):
+@lru_cache(maxsize=1)
+def road_groups():
+    """Group mapped sensor IDs by their measured nearest-road label."""
+    groups = {}
+    for sid, point in _locations().items():
+        name = (point.get("nearest_road") or {}).get("name")
+        if name:
+            groups.setdefault(name, set()).add(sid)
+    return groups
+
+
+def slowest(ds, day, road=None, requested_hour=None, sensor=None):
     import h5py
     import numpy as np
 
     result = {"date": day, "source": ds.source, "available": False}
+    if road is not None:
+        result["road"] = road
     try:
         date.fromisoformat(day)
     except ValueError:
@@ -61,23 +93,39 @@ def slowest(ds, day):
     result["coverage"] = [first, last]
     if not first <= day <= last:
         return dict(result, reason="out_of_range")
+    if requested_hour is not None:
+        if requested_hour not in range(24):
+            return dict(result,reason="invalid_hour")
+        result["requested_hour"] = requested_hour
     unit = meta["time_unit"]
     start = np.datetime64(day, unit).astype("int64")
     hour_ticks = int(np.timedelta64(1, "h") / np.timedelta64(1, unit))
     with h5py.File(meta["file"], "r") as f:
         group = f[meta["h5_group"]]
-        clock = group[meta["time_axis"]][:]
+        clock = group[_resolve_time_axis(meta, group)][:]
         lo, hi = np.searchsorted(clock, [start, start + 24 * hour_ticks])
         values = group["block0_values"][lo:hi]
         labels = group["block0_items"] if "block0_items" in group else group["axis0"]
         ids = [v.decode() if isinstance(v, bytes) else str(v) for v in labels[:]]
+    if road is not None or sensor is not None:
+        members = road_groups().get(road, set()) if road else set(ids)
+        if sensor is not None:
+            members = members.intersection({str(sensor)})
+            result["sensor_id"] = str(sensor)
+        columns = [i for i, sid in enumerate(ids) if sid in members]
+        if not columns:
+            return dict(result, reason="no_samples")
+        values = values[:, columns]
+        ids = [ids[i] for i in columns]
     hours = (clock[lo:hi] - start) // hour_ticks
+    eligible = 0
     best = float("inf")
     matches = []
-    for hour in range(24):
+    for hour in (range(24) if requested_hour is None else [requested_hour]):
         samples = values[hours == hour]
         valid = np.isfinite(samples) & (samples > 0)
         counts = valid.sum(axis=0)
+        eligible += int(np.count_nonzero(counts))
         means = np.full(len(ids), np.inf)
         np.divide(np.where(valid, samples, 0).sum(axis=0, dtype=np.float64), counts,
                   out=means, where=counts > 0)
@@ -95,7 +143,12 @@ def slowest(ds, day):
     matches.sort(key=lambda x: (x["hour"], x["sensor_id"]))
     for observation in matches:
         observation.update(_locations().get(observation["sensor_id"], {}))
-    return dict(result, available=True, mean_mph=best, matches=matches, sensors=len(ids),
+    first = matches[0]
+    series = values[hours == first["hour"], ids.index(first["sensor_id"])]
+    readings = [float(v) for v in series if np.isfinite(v) and v > 0]
+    evidence = {"sensor_id": first["sensor_id"], "hour": first["hour"],
+                "readings": readings, "eligible_groups": eligible, "source_file": Path(meta["file"]).name}
+    return dict(result, available=True, mean_mph=best, evidence=evidence, matches=matches, sensors=len(ids),
                 expected_per_hour=60 // meta["raw_step_minutes"])
 
 
@@ -104,12 +157,15 @@ def describe(result, lang):
     if not result["available"]:
         coverage = " – ".join(result.get("coverage", []))
         notes = {
+            "invalid_hour": ("请输入 0 至 23 点。","Choose hour 0–23.","Chọn giờ 0–23."),
             "invalid_date": ("日期无效。", "Invalid date.", "Ngày không hợp lệ."),
             "out_of_range": (f"已接入的日期范围为 {coverage}。", f"Available dates: {coverage}.",
                              f"Khoảng ngày có dữ liệu: {coverage}."),
             "no_samples": ("当天没有有效速度样本。", "No valid speeds on this day.",
                            "Không có mẫu tốc độ hợp lệ trong ngày này.")}
         return day + " · " + notes[result["reason"]][{"en": 1, "vi": 2}.get(lang, 0)]
+    if result.get("requested_hour") is not None:
+        day += " " + str(result["requested_hour"]).zfill(2) + ":00"
     point = result["matches"][0]
     hour = point["hour"]
     period = f"{hour:02}:00–{hour:02}:59"

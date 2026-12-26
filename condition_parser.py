@@ -383,9 +383,73 @@ def parse_cause_condition(question, llm=None):
         for c in _wc["conditions"]:
             _ledger(c["evidence"], c["field"], c["value"], "applied", "rule",
                     "事故时天气状况，不是事故成因")
-        return _pack("ok", "include", _wc["values"], _wc["conditions"],
-                     reason="识别为事故时天气状况字段(weather_condition)，非成因字段",
-                     extra={"weather_condition": _wc["values"]})
+        # 2026-12-15：这里原来直接 return，句子里同时说「下雨天」和「追尾」时，
+        # 碰撞类型被**静默丢掉**：实测「2025 年下雨天追尾的事故」回 314 条，
+        # 与不带「追尾」一字不差，正文也不提追尾——用户以为筛了，其实没筛。
+        # 天气状况与碰撞形态是两个不同字段，可以同时成立（AND），
+        # 与下面「追尾且跟车过近」的跨字段组合同一处理原则，不丢任一条件。
+        _ct_w = []
+        if "成因" not in q:
+            for _v, (_lab, _als) in CRASH_TYPE_ALIASES.items():
+                for _a in _als:
+                    if _a in q:
+                        _ct_w.append((_v, _a, _lab))
+                        break
+        _conds_w = list(_wc["conditions"])
+        # 2026-12-15：「排除追尾」被固定写成 include，等于把用户的排除当成包含执行
+        # （条数、正文全反向）。碰撞类型的包含/排除与成因同口径：排除词优先。
+        _ct_mode_w = "exclude" if _is_exclude(q) else "include"
+        for _v, _a, _lab in _ct_w:
+            _conds_w.append({"field": "first_crash_type", "value": _v,
+                             "mode": _ct_mode_w, "evidence": _a,
+                             "label": _lab, "source": "rule"})
+            _ledger(_a, "first_crash_type", _v, "applied", "rule",
+                    "碰撞形态，不是事故成因；与天气状况同时生效（"
+                    + _ct_mode_w + "）")
+        if _ct_w:
+            _audit("天气+碰撞类型组合", "rule", q[:40],
+                   [v for v, _, _ in _ct_w], "两个条件同时执行（AND）")
+        # 同理，「下雨天跟车太近」里的成因也被同一个提前 return 丢掉了：
+        # 实测只按雨筛，跟车太近完全没进筛选，数字与不提它时一致。
+        # 成因与天气可以同时成立（AND），按与下面相同的 include/exclude 口径处理。
+        _cause_w, _cause_mode_w = [], None
+        _hits_w = _find_enums(q, enums)
+        if _hits_w and "成因" in q:
+            _hits_w = []  # 与下面同口径：句中直接说"成因"时不当枚举
+        if _hits_w:
+            _ev_w = {e for _, e, _ in _hits_w if e}
+            if len(_ev_w) >= 2:
+                # 多个独立成因要求：不并集、不交集、不只留一个 —— 澄清。
+                _cands_w = [{"value": v, "label": _labels_for(v)[0],
+                             "note": "对应你说的「" + e + "」"}
+                            for v, e, _s in _hits_w]
+                _audit("天气+多成因组合→澄清", "rule", sorted(_ev_w),
+                       _cands_w, "不删条件，请点选")
+                return _pack("needs_clarify", candidates=_cands_w,
+                             reason="你同时提到了天气和多个成因（" +
+                                    "、".join(sorted(_ev_w)) +
+                                    "），当前分类不能精确表达；请点选要查哪一类",
+                             unresolved=["天气+多成因组合"])
+            _cause_mode_w = "exclude" if _is_exclude(q) else "include"
+            for _v, _e, _src in _hits_w:
+                _conds_w.append({"field": "prim/sec_contributory_cause",
+                                 "value": _v, "mode": _cause_mode_w,
+                                 "evidence": _e, "label": _labels_for(_v)[0],
+                                 "source": _src})
+                _ledger(_e, "prim/sec_contributory_cause", _v, "applied",
+                        "rule", "与天气状况同时生效（" + _cause_mode_w + "）")
+            _cause_w = [v for v, _, _ in _hits_w]
+            _audit("天气+成因组合", "rule", q[:40], _cause_w,
+                   "两个条件同时执行（AND），成因口径 " + _cause_mode_w)
+        return _pack("ok", "include", _wc["values"], _conds_w,
+                     reason="识别为事故时天气状况字段(weather_condition)，非成因字段"
+                            + ("；同时按碰撞类型过滤" if _ct_w else "")
+                            + ("；同时按成因过滤" if _cause_w else ""),
+                     extra={"weather_condition": _wc["values"],
+                            "crash_type_values": [v for v, _, _ in _ct_w],
+                            "crash_type_mode": _ct_mode_w if _ct_w else None,
+                            "cause_values": _cause_w,
+                            "cause_mode": _cause_mode_w})
 
     # 1) 碰撞类型（追尾等）——与成因字段严格分开
     ct_hits = []
@@ -412,11 +476,13 @@ def parse_cause_condition(question, llm=None):
            "通用句式，非写死短语表")
 
     # 跨字段组合（如「追尾且跟车过近」）：两个条件都保留执行，不丢任一个。
+    # 2026-12-15：碰撞类型的 mode 原来写死 include，「排除追尾」会被当成「追尾」执行。
+    _ct_mode = "exclude" if _is_exclude(q) else "include"
     if ct_hits and hits and "成因" not in q:
         conds = []
         for v, a, lab in ct_hits:
             conds.append({"field": "first_crash_type", "value": v,
-                          "mode": "include", "evidence": a,
+                          "mode": _ct_mode, "evidence": a,
                           "label": lab, "source": "rule"})
         for v, e, src in hits:
             conds.append({"field": "prim/sec_contributory_cause", "value": v,
@@ -430,14 +496,16 @@ def parse_cause_condition(question, llm=None):
                                       if c["field"] == "prim/sec_contributory_cause"],
                      conds, reason="跨字段组合：碰撞类型与成因同时过滤（且）",
                      extra={"crash_type_values": [c["value"] for c in conds
-                                                  if c["field"] == "first_crash_type"]})
+                                                  if c["field"] == "first_crash_type"],
+                            "crash_type_mode": _ct_mode})
 
     if ct_hits and "成因" not in q:
-        conds = [{"field": "first_crash_type", "value": v, "mode": "include",
+        conds = [{"field": "first_crash_type", "value": v, "mode": _ct_mode,
                   "evidence": a, "label": lab} for v, a, lab in ct_hits]
-        return _pack("crash_type", "include", [v for v, _, _ in ct_hits],
+        return _pack("crash_type", _ct_mode, [v for v, _, _ in ct_hits],
                      conds, reason="识别为碰撞类型(first_crash_type)，非事故成因字段",
-                     extra={"crash_type_values": [v for v, _, _ in ct_hits]})
+                     extra={"crash_type_values": [v for v, _, _ in ct_hits],
+                            "crash_type_mode": _ct_mode})
 
     # 双重否定：即使模型给出选择，也只作为候选，不当作事实（GPT 第四轮）。
     _double_neg = bool(re.search(

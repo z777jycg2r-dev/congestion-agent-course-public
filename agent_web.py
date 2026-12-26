@@ -34,9 +34,33 @@ import time as _time
 from engine.synthetic import generate
 from engine.adapters import from_csv, from_metr_la, validate_csv, from_mapped_json
 from engine.llm_client import SJTUClient
-from engine.agent import TrafficAgent, TOOL_CATALOG
+from engine.agent import TrafficAgent, TOOL_CATALOG, _language_trace, _resolve_answer_lang
 import engine.action_plan as _action_plan
-from engine import hourly_speed, replay, direct_queries
+from engine import hourly_speed, knowledge, road_search
+from engine.day_constraints import _CN_NUM as _A49_CN_NUM  # A49：复用现成中文数字映射（到三十），不另造
+# 2026-12-21 GPT 技术选型：中文数字用现成 cn2an，不造车。
+# 线上若未装则 fallback 到项目原字典（保留兼容），但已在 requirements.txt 列为硬依赖。
+try:
+    import cn2an as _cn2an
+except Exception:
+    _cn2an = None
+
+
+def _cn_to_int(tok):
+    """中文数字→int，优先 cn2an（现成库，支持百/千），fallback 项目字典。"""
+    if tok is None:
+        return None
+    tok = str(tok).strip()
+    if tok.isdigit():
+        return int(tok)
+    if _cn2an is not None:
+        try:
+            v = _cn2an.cn2an(tok, "smart")
+            if isinstance(v, (int, float)) and v >= 1:
+                return int(v)
+        except Exception:
+            pass
+    return _A49_CN_NUM.get(tok)
 
 
 TOOL_LABELS = {
@@ -114,7 +138,7 @@ def _latest_result_for_session(sid):
             "question": entry.get("question"), "entry": entry}
 
 
-def _trusted_context(raw):
+def _trusted_context(raw, session_id=None):
     """前端提交的上下文只认服务端 result store；客户端传来的 tool 一律不信。"""
     if not isinstance(raw, dict):
         return None
@@ -122,10 +146,56 @@ def _trusted_context(raw):
     if not rid:
         return None
     entry = _get_result(rid)
-    if not entry:
+    if not entry or entry.get("session_id") != session_id:
         return None
     return {"result_id": rid, "tool": entry.get("tool"),
             "question": entry.get("question"), "entry": entry}
+
+
+def _resolve_session_context(q, session_id, raw_context):
+    """统一上下文解析（2026-12-19 结构性修复）。
+
+    优先级：
+      1) 前端带 result_id 且校验通过 → 用它（原行为不变，最可信）。
+      2) 同 sid 有最近真实结果，且问句含指代/操作词 → 自动绑定最近结果。
+         "这天/现在/那个/标出来/它"这类追问不该依赖前端记得传 result_id。
+      3) 否则 None。
+    只从服务端 _RESULT_STORE 取，绝不信任客户端传来的 tool/数字。
+    """
+    # A deictic map request must follow the newest turn, even when the
+    # browser still holds an older card ID. Explicit exports remain available.
+    if session_id and any(w in q for w in _action_plan._MAP_WORDS):
+        current = _latest_result_for_session(session_id)
+        if current and current["entry"].get("date_unresolved"):
+            return None
+        if current and re.search("这天|当天|那天", q):
+            return current
+    explicit = _trusted_context(raw_context, session_id)
+    if explicit is not None:
+        return explicit
+    if not session_id:
+        return None
+    # 指代或操作追问才自动绑定；纯新查询（含新日期）不绑，避免拿旧结果顶包。
+    _q = re.sub(r"\s+", "", (q or "").lower())
+    # 2026-12-20 值守补：与 engine/action_plan._MAP_WORDS 对齐。此前"定位一下/画出来/
+    # 再标/显示"等纯操作词不在本表，导致不带指代的纯操作追问无法绑定上一轮 scope，
+    # 掉进 capability/unmatched，并把下一轮"再标一下"也带歪（实测 G 组）。
+    _ref = any(w in _q for w in (
+        "这天", "那天", "当天", "现在", "那个", "这个", "它", "刚才",
+        "上一轮", "标出来", "标注出来", "标一下", "在地图上", "解释", "为什么",
+        "定位", "画出来", "画一下", "画出", "再标", "标出", "标注", "高亮",
+        "在图上", "显示出来", "显示", "画一遍",
+        # 2026-12-21 B58 值守：与 action_plan._CONTEXT_WORDS 对齐。
+        # 此前"导出这份结果/该结果导出/把前述结果导出"等显式指代不在本表，
+        # _resolve_session_context 不绑定上下文 → 落 missing_context 谎报
+        # "上一份结果不存在或已过期"，而同义的"下载刚才那个"（含"刚才"）却成功导出，
+        # 自相矛盾。补这 6 个 _CONTEXT_WORDS 里缺失的显式指代短语，使导出/操作类
+        # 追问能正确绑定同 sid 最近结果；新查询/前端会话导出仍由各自门控拦截，不误伤。
+        "这份结果", "前述", "该结果", "刚查的", "刚说的", "前一轮"))
+    _fresh_query = bool(re.search(r"20\d{2}[-/年]?\d{1,2}[-/月]?\d{1,2}", _q))
+    if _ref and not _fresh_query:
+        return _latest_result_for_session(session_id)
+    return None
 
 
 def _action_clarification(error, question, context):
@@ -159,6 +229,13 @@ def _explain_from_stored(question, stored, result):
     absolute_top 直接读出的问句；其余返回 ""，交给原文复述路径。
     绝不重新查询、绝不调用模型、绝不补数（NA 不写成 0）。
     """
+    evidence = stored.get("evidence") if isinstance(stored, dict) else None
+    if evidence and stored.get("matches"):
+        values = evidence["readings"]
+        return (f'{stored["date"]}，比较 {stored["sensors"]} 个传感器的 {evidence["eligible_groups"]} 个有效小时均值。'
+                f'最低组为 {evidence["sensor_id"]}，{evidence["hour"]:02d} 时。'
+                f'有效速度之和 {sum(values):.6f} ÷ {len(values)} = {stored["mean_mph"]:.2f} mph（四舍五入）。'
+                '只计有限且大于零的读数。[查看计算口径](/knowledge#speed)')
     rank = stored.get("ranking_top") if isinstance(stored, dict) else None
     abs_top = stored.get("absolute_top") if isinstance(stored, dict) else None
     if not rank and isinstance(result, dict):
@@ -231,6 +308,154 @@ def _explain_from_stored(question, stored, result):
     return ""
 
 
+# 2026-12-21 A47 值守：用户问「把第二名/第3个标出来」时，dashboard 的 open_map
+# 此前无条件取 stored.sensor_id（第一名），静默顶包成第一名。这里从问题里解析
+# 明确的「第X名/个/位」序数，取 top10[X-1] 的真实 sensor_id；只认精确序数，
+# 多序数/区域模糊词（前三/前5）/无「第」写法一律返回 None 保持既有行为。
+# 2026-12-21 A49 值守：A47 自建字典只到「二十」，「第二十一名/第三十名」解析不到
+# → 静默回退标第一名（与第十一/二十名诚实拒绝不一致，违反诚实红线）。改为复用
+# day_constraints 现成 _CN_NUM（到三十），不另造一套；量词补「条」（第2条路），
+# 但「第X条」只在整句含地图操作词时才当初次名，护住「第2条道路的数据」这类查询句。
+_A47_CN_NUM = _A49_CN_NUM
+_A47_RANK_RE = re.compile(r"第([一二两三四五六七八九十百千万零〇]{1,6}|\d{1,4})(名|个|位|条)")
+_A47_MAP_OPS = ("标出来", "标一下", "标出", "标到", "标在", "标", "画出来",
+                "画一下", "画", "显示", "定位", "打开", "地图上")
+# 2026-12-21 A51 值守：历轮只覆盖正序数，倒数/末位（最后一名/倒数第二/末位）此前
+# 解析不到 → 静默回退标第一名；更糟的是「倒数第二名」会被 _A47_RANK_RE 的「第二名」
+# 子串吃掉错标成第2名，违反诚实红线。这里新增倒数/末位识别，按榜单长度换算名次。
+_A51_REV_RE = re.compile(r"倒数第?([一二两三四五六七八九十百千万零〇]{1,6}|\d{1,4})(名|个|位|条)")
+_A51_LAST_RE = re.compile(r"最后一名|最后一个|最后那个|最后一位|最末一名|最末位|末位")
+
+
+def _result_anchor(res):
+    """P0-1：从已存结果里统一提取"用户已选定的定位字段"（date/sensor_id/road_id）。
+
+    背景：历史上 date 语义散落在 date / date_from+date_to / scope_from+scope_to /
+    ranked_days[0].date 等多处，各工具写入不一致。地图/曲线等下游各自判断，
+    day_rank 结果（选中日存在 scope_* 与 ranked_days，计算区间在 date_from/to）
+    被 open_map 误判为"没有可用日期"。
+
+    统一规则（优先级从高到低，只认服务端已存结果，不重算、不猜）：
+      1. selection.date —— 若将来结果带显式选中字段，最高优先；
+      2. date —— 单日查询类结果的直接日期；
+      3. scope_from == scope_to —— day_rank/区间结果的"唯一选中日"；
+      4. date_from == date_to —— 计算区间恰好为单日；
+      5. ranked_days 只有 1 项 —— 排名只选出 1 天时取它的 date。
+    ranked_days 多于 1 项（如"最堵三天"）不给出单一日期，交给上层如实澄清，
+    避免静默挑一天顶包（A53 既定边界）。date_from != date_to 绝不覆盖选中日。
+
+    返回 {"date": str|None, "sensor_id": str|None, "road_id": str|None}。
+    """
+    out = {"date": None, "sensor_id": None, "road_id": None}
+    if not isinstance(res, dict):
+        return out
+    DATE_RE = r"\d{4}-\d{2}-\d{2}"
+    # 0) 统一结果模型（engine.result_model.ResultLocation）——单一权威来源，
+    #    synthesize 已 attach，selection.date 是唯一选中日锚点。优先读它。
+    sel = res.get("selection")
+    if isinstance(sel, dict):
+        d = sel.get("date")
+        if d and re.fullmatch(DATE_RE, str(d)):
+            out["date"] = str(d)
+        if sel.get("sensor_id"):
+            out["sensor_id"] = str(sel["sensor_id"])
+        if sel.get("road_id"):
+            out["road_id"] = str(sel["road_id"])
+    if out["date"] and out["sensor_id"]:
+        return out  # 统一字段已给全，不必再走散落字段回退
+    # 1) 直接 date
+    if not out["date"]:
+        d = res.get("date")
+        if d and re.fullmatch(DATE_RE, str(d)):
+            out["date"] = str(d)
+    # 2) scope_from == scope_to（day_rank 单日选中）
+    if not out["date"]:
+        sf, st = res.get("scope_from"), res.get("scope_to")
+        if sf and sf == st and re.fullmatch(DATE_RE, str(sf)):
+            out["date"] = str(sf)
+    # 3) 计算区间恰好单日
+    if not out["date"]:
+        df, dt = res.get("date_from"), res.get("date_to")
+        if df and df == dt and re.fullmatch(DATE_RE, str(df)):
+            out["date"] = str(df)
+    # 4) 排名只有 1 项时取其 date（多天不选，交上层澄清）
+    if not out["date"]:
+        ranked = res.get("ranked_days")
+        if isinstance(ranked, list) and len(ranked) == 1:
+            d = (ranked[0] or {}).get("date")
+            if d and re.fullmatch(DATE_RE, str(d)):
+                out["date"] = str(d)
+    # 传感器/道路编号（单选优先，避免多结果顶包）
+    sid = res.get("sensor_id")
+    if sid is None:
+        ranked = res.get("ranked_days")
+        if isinstance(ranked, list) and len(ranked) == 1:
+            sid = (ranked[0] or {}).get("sensor_id")
+    if sid is not None:
+        out["sensor_id"] = str(sid)
+    rid = res.get("road_id")
+    if rid is None:
+        sel = res.get("selection")
+        if isinstance(sel, dict):
+            rid = sel.get("road_id")
+    if rid is not None:
+        out["road_id"] = str(rid)
+    return out
+
+
+def _has_unparsed_rank(question):
+    """P0-4/U9：句中有明确的"第X名/位/个/条"名次结构，但序数超出已支持范围
+    （如"第一百名"——现有中文数字字典只到三十，正则不认"百"）时返回 True。
+    用于阻止"解析失败→静默标第一名"的数据真实性 bug：解析不了就如实澄清，
+    绝不拿第一名顶包。不引入 cn2an 等新依赖（PA 磁盘/兼容未验证），按最小边界处理。
+    """
+    q = re.sub(r"\s+", "", (question or "").strip())
+    # 明确的序数结构（含中文"百/千"等大数或超长数字）
+    if re.search(r"第[一二两三四五六七八九十百千万零〇0-9]{1,8}(名|个|位|条)", q):
+        return True
+    return False
+
+
+def _parse_rank_ordinal(question, n_total=None):
+    """从「第X名/个/位/条」或「倒数第X名/末位」解析 1-based 名次；多序数/无精确序数返回 None。
+    n_total 为榜单条目数，倒数/末位须有它才能换成真实名次；缺失时倒数表达返回 None。
+    """
+    q = re.sub(r"\s+", "", (question or "").strip())
+    # A51：倒数/末位是明确名次，先识别。倒数须有地图操作词且非数据查询句，
+    # 并剥离倒数表达后再查是否混入其它正序精确名次（多序数交既有逻辑）。
+    _rev = _A51_REV_RE.findall(q)
+    _last = bool(_A51_LAST_RE.search(q))
+    if _rev or _last:
+        if not n_total or not any(op in q for op in _A47_MAP_OPS):
+            return None
+        stripped = _A51_REV_RE.sub("", q)
+        stripped = _A51_LAST_RE.sub("", stripped)
+        if _A47_RANK_RE.findall(stripped):
+            return None  # 倒数 + 其它精确名次 = 多序数
+        if _rev:
+            vals = [_cn_to_int(t) for t, _u in _rev]
+            if any(v is None for v in vals) or len(set(vals)) != 1:
+                return None
+            n = vals[0]
+            if n < 1:
+                return None
+            return n_total - n + 1  # 倒数第1 → 最后一名；超范围交给调用方如实澄清
+        return n_total  # 末位 → 最后一名
+    ms = _A47_RANK_RE.findall(q)
+    if not ms:
+        return None
+    # 「条」量词守卫：仅当整句确有地图操作词才把「第X条」当名次，
+    # 避免「第2条道路的数据」等查询句被误当成要标第2名。
+    if any(m[1] == "条" for m in ms) and not any(op in q for op in _A47_MAP_OPS):
+        return None
+    toks = [m[0] for m in ms]
+    uniq = set(_cn_to_int(t) for t in toks)
+    if len(uniq) != 1:
+        return None  # 多序数（第一名和第二名都标）交 infer_conflict / 默认逻辑
+    tok = toks[0]
+    return _cn_to_int(tok)
+
+
 def _action_response(question, context):
     """结构化动作计划 → 校验 → 最多一次错误回灌；不重算、不改数字。"""
     if _action_plan.infer_conflict(question):
@@ -260,10 +485,28 @@ def _action_response(question, context):
         stored = entry.get("res") or {}
         ans = _explain_from_stored(question, stored, entry.get("result") or {})
         if not ans:
-            ans = str(stored.get("answer") or
+            ans = str(entry.get("answer") or stored.get("answer") or
                       (entry.get("result") or {}).get("answer") or "")
             if ans:
                 ans = "上一份结果的原文如下，没有重新查询：\n" + ans
+        if not ans:
+            # 2026-12-19：结构化结果没有 answer 正文时，从已存字段生成一句可复述的，
+            # 不重新查询、不编数字。仅复述结果里真实存在的字段。
+            _sr = (context.get("entry") or {}).get("res") or {}
+            _bits = []
+            if _sr.get("date"):
+                _bits.append("日期 " + str(_sr["date"]))
+            if _sr.get("day_mean") is not None:
+                _bits.append("全天均值 %.3f" % float(_sr["day_mean"]))
+            if isinstance(_sr.get("peak"), dict):
+                _pk = _sr["peak"]
+                _bits.append("峰值时段 %s:00" % _pk.get("hour", "?"))
+            if _sr.get("mean_mph") is not None:
+                _bits.append("最低均速 %.2f mph" % float(_sr["mean_mph"]))
+            if _bits:
+                ans = ("上一份结果（同一 result_id，没有重新查询）里确实有这些数：" +
+                       "；".join(_bits) +
+                       "。完整数值请看结果卡；我不在这里凭空补别的数字。")
         if not ans:
             return _action_clarification(
                 {"code": "empty_context", "message": "上一份结果没有可复述的正文"},
@@ -272,7 +515,7 @@ def _action_response(question, context):
         ui_actions = []
     else:
         texts = {
-            "open_map": "收到。我会用同一份结果编号打开地图并高亮；数字不重算。",
+            "open_map": "已按同一份结果打开地图：数据与上一轮完全一致，没有重新计算。",
             "export_result": "收到。我会导出这份结果，导出内容与回答卡使用同一编号。",
             "switch_view": ("收到。正在切到数据视图；问题和结果都保留。" if
                             args.get("target") == "data" else
@@ -295,15 +538,69 @@ def _action_response(question, context):
             if not any(p.get("lat") is not None for p in observation.get("matches", [])):
                 return _action_clarification({"message": "该日期没有可定位的观测结果"}, question, context)
             ui_actions[0]["date"] = observation["date"]
+            ui_actions[0]["road"] = observation.get("road")
         if action == "open_map" and context.get("tool") == "dashboard_stats":
             _stored = (context.get("entry") or {}).get("res") or {}
-            _sid = _stored.get("sensor_id") or (
-                ((_stored.get("top10") or [{}])[0] or {}).get("sensor_id"))
-            if _sid:
-                ui_actions[0]["sensor_id"] = str(_sid)
-            _dt = _stored.get("date_from")
-            if _dt and _dt == _stored.get("date_to"):
-                ui_actions[0]["date"] = _dt
+            _top10 = _stored.get("top10") or []
+            _rank = _parse_rank_ordinal(question, len(_top10))
+            if _rank is not None:
+                # A47：用户明确指定第 N 名 → 取 top10[N-1] 的真实 sensor_id，
+                # 不再静默顶包成第一名。超范围如实澄清，不编造、不回退第一名。
+                if 1 <= _rank <= len(_top10):
+                    _sid = (_top10[_rank - 1] or {}).get("sensor_id")
+                    if _sid:
+                        ui_actions[0]["sensor_id"] = str(_sid)
+                else:
+                    return _action_clarification(
+                        {"code": "rank_out_of_range",
+                         "message": "这份排名只有 %d 名，没有第 %d 名，无法在地图上定位。"
+                                    % (len(_top10), _rank)},
+                        question, context)
+            elif _has_unparsed_rank(question):
+                # P0-4/U9：句中确有"第X名"但序数解析不出（如"第一百名"），
+                # 不得静默回退第一名。如实澄清，并给出真实可用的排名范围。
+                return _action_clarification(
+                    {"code": "rank_parse_failed",
+                     "message": "没法确认你说的名次（中文数字名次目前只支持到三十，"
+                                "也可用阿拉伯数字如第5名）。这份结果只有 %d 名。"
+                                % len(_top10)},
+                    question, context)
+            else:
+                _sid = _stored.get("sensor_id") or (
+                    ((_top10 or [{}])[0] or {}).get("sensor_id"))
+                if _sid:
+                    ui_actions[0]["sensor_id"] = str(_sid)
+            # P0-1：统一结果定位。day_rank 选中日在 scope_* / ranked_days，
+            # 计算区间在 date_from/date_to；原来只认 date_from==date_to 导致
+            # "挑一天最不堵的"后无法上图。_result_anchor 按"选中日优先于计算区间"
+            # 归一化，绝不拿计算区间覆盖选中日，也不在多日排名里静默挑一天。
+            _anchor = _result_anchor(_stored)
+            if _anchor["date"]:
+                ui_actions[0]["date"] = _anchor["date"]
+            if not ui_actions[0].get("sensor_id") and _anchor["sensor_id"]:
+                ui_actions[0]["sensor_id"] = _anchor["sensor_id"]
+        # 通用兜底：任何带"用户已选定单日"的结果都能上图。
+        # 地图数据(day_layer)按日期通用生成；把 tool 归一化为前端已认的 daily_slowest_sensor，
+        # 避免为每种工具改前端。date 一律取服务端已存结果，绝不编造。
+        if (action == "open_map" and not ui_actions[0].get("date")):
+            _stored = (context.get("entry") or {}).get("res") or {}
+            _anchor = _result_anchor(_stored)
+            _day = _anchor["date"]
+            if _day and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(_day)):
+                ui_actions[0]["date"] = _day
+                # 前端按 tool 分流入地图页；统一成它认的形态
+                if context.get("tool") != "dashboard_stats":
+                    ui_actions[0]["tool"] = "daily_slowest_sensor"
+                answer = "已按上一份结果的日期（%s）打开当日的传感器速度地图，数据不重算。" % _day
+        # 2026-12-19 空承诺守卫：open_map 若没有任何可定位参数(date/sensor_id/nodes)，
+        # 前端跳不了地图。如实说明，不返回会被前端静默丢弃的动作卡。
+        if action == "open_map":
+            _a = ui_actions[0]
+            if not (_a.get("date") or _a.get("sensor_id") or _a.get("nodes")):
+                return _action_clarification(
+                    {"code": "no_map_anchor",
+                     "message": "上一份结果里没有可用的日期或传感器编号，无法在地图上定位。请给出具体日期或传感器"},
+                    question, context)
     result = {"kind": "action_plan", "question": question,
               "result_id": rid, "action": action,
               "arguments": args, "query_executed": False}
@@ -353,11 +650,11 @@ def _normalize_conditions(question, res):
 
 
 EXAMPLES = [
-    ("研判", "哪条路这周恶化最严重？"),
+    ("研判", "W1 比 W0 哪条路恶化最严重？"),
     ("研判", "哪条路绝对最堵？"),
     ("时段", "早高峰一般是几点最堵？"),
-    ("异常", "有没有异常或事故尖峰？"),
-    ("预测", "对恶化最重的路做短时预测"),
+    ("异常", "METR-717462 有没有异常尖峰？"),   # 2026-12-13 R4：带对象，示例句自身可执行
+    ("预测", "预测 METR-717462 未来15分钟"),   # 30/60min 样本不足，文案对齐为 15min
     ("措施", "高峰低速反复出现有什么疏导建议？"),
     ("查询", "查询 METR-717462 的数据"),
     ("单日", "有没有特定年份特定日期一天的变化情况"),
@@ -427,6 +724,9 @@ def build_dataset(args):
     raise SystemExit(f"未知 --data：{args.data}")
 
 
+from functools import lru_cache
+
+@lru_cache(maxsize=1)
 def _code_build():
     """部署版本指纹：对多个核心源码取组合短哈希，便于外部现抓判断托管端
     跑的是哪版代码。只报哈希，不含路径、密钥或源码内容。
@@ -440,19 +740,37 @@ def _code_build():
         # 2026-11-22 22:2x：静态页/统计产物改动（如 Dashboard 三语）也要让
         # 指纹变化，否则只改 .html/.json 时外部无法判断托管端是否换包。
         for rel in ("agent_web.py", "engine/agent.py",
-                    "engine/intent_planner.py", "engine/action_plan.py", "engine/replay.py", "static/forecast-replay.js",
+                    "engine/intent_planner.py", "engine/unified_graph.py", "engine/query_scope.py", "engine/action_plan.py",
                     "engine/dashboard_data.py", "engine/day_constraints.py",
+                    # 2026-12-15：map_query.py 决定芝加哥旁路的数字与正文口径
+                    # （日期/时段解析、当前条件、条数），原来不在指纹里，只改它
+                    # 时 code_build 不变，外部无法判断是否换包。
+                    "map_query.py", "condition_parser.py",
                     "wsgi_app.py",
                     "static/index.html", "static/dashboard.html", "static/site.css",
                     "static/site-header.html", "static/data.html", "static/la_real_map.js",
                     "static/la_demo.html", "data/dashboard_stats.json",
                     "data/la_observed_speed_w1.json", "data/catalog.json",
-                    "data/dashboard_daily.json"):
-            filename = os.path.join(base, rel)
-            if rel.startswith("data/") and not os.path.exists(filename):
-                continue
-            with open(filename, "rb") as source:
-                h.update(source.read())
+                    "data/dashboard_daily.json",
+                    # 2026-12-15 GPT 评审：threads.js（左栏历史）与本次架构整改
+                    # 新增的会话持久化/工具契约模块也要计入指纹，否则改了这些
+                    # 文件 code_build 不变，外部无法判断托管端是否换包。
+                    "static/threads.js", "engine/tools.py",
+                    "engine/session_store.py", "engine/tool_contract.py",
+                    "engine/llm_client.py","engine/knowledge.py","engine/measures.py",
+                    "engine/road_search.py","engine/hourly_speed.py","engine/evidence.py",
+                    "static/vendor/maplibre-gl.js","static/vendor/maplibre-gl.css",
+                    "static/vendor/chart.umd.js","engine/observations.py",
+                    "engine/direct_queries.py","engine/i18n_answer.py","engine/road_flow.py","engine/speed_metrics.py", "engine/result_tools.py", "engine/dialogue.py", "engine/task_graph.py", "engine/reply_state.py", "engine/conversation.py",
+                    "engine/grounded.py","engine/retrieval.py","engine/traffic_notes.py","data/topic_vectors.npz","requirements.txt",
+                    "i18n_vi.json","data/evidence.sqlite","data/metr_la_tsl/nearest_roads.json"):
+            p = os.path.join(base, rel)
+            if os.path.isfile(p):
+                with open(p, "rb") as stream:
+                    for chunk in iter(lambda: stream.read(131072), b""):
+                        h.update(chunk)
+            # 缺可选文件不再整批失败返回 unknown（GPT 指出的旧问题）：
+            # 核心文件仍计入指纹，缺的可选文件跳过。
         return h.hexdigest()[:12]
     except Exception:
         return "unknown"
@@ -464,6 +782,16 @@ def build_info(agent, llm):
     ws = (m.get("window_scan") or {}).get("chosen") or {}
     ip = m.get("index_proxy") or {}
     ss = m.get("sensor_selection") or {}
+    # 看板全量口径：从真实产物读范围，不写死、不编数。
+    _dash_cov = (None, None, 0, 0)
+    try:
+        from engine import dashboard_data as _dd
+        _d = _dd.daily() or {}
+        _days = _d.get("days") or []
+        if _days:
+            _dash_cov = (_days[0], _days[-1], len(_days), int(_d.get("n_sensors") or 0))
+    except Exception:
+        pass
     return {
         "desc": agent.describe_data(),
         "meta": {
@@ -480,11 +808,31 @@ def build_info(agent, llm):
             "tz_note": m.get("timezone_note", ""),
             "missing_note": (m.get("missing") or {}).get("note", ""),
         },
+        # 2026-12-13 R3：三层口径显式结构化，避免首页/元问题/单路/看板各自显示
+        # 不同范围造成自相矛盾。只展示真实字段，不新造数字。
+        "coverage": {
+            "default_window": {
+                "from": str(ws.get("W0_start", ""))[:10] or None,
+                "to": str(ws.get("W1_end", ""))[:10] or None,
+                "note": "默认分析窗口（12 路抽样，W0/W1 各 7 天）",
+            },
+            "raw_observations": {
+                "from": agent._date_range[0], "to": agent._date_range[1],
+                "note": "单路可查原始序列（12 路抽样）",
+            },
+            "dashboard_full": {
+                "from": _dash_cov[0], "to": _dash_cov[1], "days": _dash_cov[2],
+                "sensors": _dash_cov[3],
+                "note": "看板全量统计（与抽样口径不同，不可混算）",
+            },
+        },
         "tools": [{"id": k, "label": TOOL_LABELS[k][0], "desc": TOOL_LABELS[k][1]}
                   for k in agent.tool_catalog],
         "tools_desc": agent.tool_catalog,
         "status": {"llm": llm is not None,
                    "code_build": _code_build(),
+                   "session_persistence": agent._session_store.enabled,
+                   "model_required": os.getenv("REQUIRE_MODEL") == "1",
                    "model": (llm.model if llm else "确定性兜底"),
                    "chat_mode": ("generative" if llm is not None else "rule"),
                    "generative": llm is not None,
@@ -495,10 +843,7 @@ def build_info(agent, llm):
                    "provider": (getattr(llm, "provider", None) or
                                 (SJTUClient.active_provider() if llm else "none")),
                    "data_version": ds.version},
-        "examples": [{"group": g, "q": q} for g, q in EXAMPLES] + ([
-            {"group":"预测","q":"回放 717608 在 2012-06-11 08:00 的车速预测"},
-            {"group":"预测","q":"2005-09-01 的逐小时车流量预测准不准？"}
-        ] if agent.ds.source=="METR-LA" else []),
+        "examples": [{"group": g, "q": q} for g, q in EXAMPLES],
     }
 
 
@@ -845,13 +1190,8 @@ _DATA_PAGE = os.path.join(_HERE, "static", "data.html")
 def _read_static_binary(path):
     try:
         with open(path, "rb") as f:
-            body = f.read()
-        if path == _LA_DEMO:
-            with open(os.path.join(_HERE, "data", "la_map_snapshot.json"), encoding="utf-8") as source:
-                snapshot = json.dumps(json.load(source), ensure_ascii=True, allow_nan=False)
-            return body.replace(b"/*__LA_SNAPSHOT__*/null", snapshot.replace("<", r"\u003c").encode())
-        return body
-    except (OSError, ValueError):
+            return f.read()
+    except OSError:
         return None
 
 
@@ -932,23 +1272,22 @@ class Handler(BaseHTTPRequestHandler):
                     else _read_static_binary(_DATA_PAGE))
             self._send(200, page, "text/html; charset=utf-8")
             return
-        if self.agent.ds.source != "METR-LA" and u.path == "/api/dashboard":
-            from engine.analytics import daily_profile
-            profile = daily_profile(self.agent.ds)
-            self._send(200, {key: profile.get(key) for key in ("date", "hourly")})
-            return
         if (self.agent.ds.source != "METR-LA" and
-                u.path in ("/api/dashboard_daily", "/api/la_observed_speed")):
+                u.path in ("/api/dashboard", "/api/dashboard_daily", "/api/la_observed_speed")):
             self._send(404, {"error": "当前数据源未提供该统计"})
             return
-        if u.path == "/forecast-replay.js":
-            self._send(200, _read_static_binary(os.path.join(_HERE, "static", "forecast-replay.js")), "application/javascript; charset=utf-8")
-        elif u.path == "/api/forecast_replay":
-            if self.agent.ds.source != "METR-LA":
-                self._send(404, {"error":"Forecast archives are unavailable for this dataset."})
-                return
-            result = replay.query({k:v[0] for k,v in parse_qs(u.query).items()})
-            self._send(200, result)
+        if u.path == "/knowledge":
+            _kq = parse_qs(u.query)
+            self._send(200, knowledge.page((_kq.get("q") or [""])[0],
+                                           (_kq.get("lang") or ["zh"])[0]), "text/html; charset=utf-8")
+        elif u.path == "/knowledge/source":
+            excerpt = knowledge.source((parse_qs(u.query).get("id") or [""])[0])
+            self._send(200 if excerpt else 404, excerpt or "未知资料", "text/plain; charset=utf-8")
+        elif u.path in ("/vendor/maplibre-gl.css", "/vendor/maplibre-gl.js", "/vendor/chart.umd.js"):
+            mime = "text/css" if u.path.endswith(".css") else "text/javascript"
+            self._send(200, _read_static_binary(os.path.join(_HERE,"static",u.path[1:])),mime)
+        elif u.path == "/threads.js":
+            self._send(200, _read_static_binary(os.path.join(_HERE, "static", "threads.js")), "text/javascript; charset=utf-8")
         elif u.path == "/site.css":
             self._send(200, _read_static_binary(os.path.join(_HERE, "static", "site.css")), "text/css; charset=utf-8")
         elif u.path in ("/dashboard", "/dashboard.html"):
@@ -1014,6 +1353,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(200, ep, "text/html; charset=utf-8")
         elif u.path in ("/chicago", "/chicago.html"):
+            if "chicago_query" not in self.agent.tool_catalog:
+                self._send(404, {"error":"unavailable"})
+                return
             cd = _render_chicago_demo()
             if cd is None:
                 self._send(503, {"error": "chicago demo unavailable"})
@@ -1028,30 +1370,52 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(200, mp, "text/html; charset=utf-8")
         elif u.path in ("/la-real-map", "/la-real-map.html"):
-            params = parse_qs(u.query, keep_blank_values=True)
             page = _read_static_binary(_LA_DEMO)
             if page is None:
                 self._send(503, {"error": "real street map unavailable"})
-            elif "observation" in params:
-                day = params["observation"][0]
+            elif "observation" in parse_qs(u.query):
+                _obs_params = parse_qs(u.query)
+                day = _obs_params["observation"][0]
                 if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
                     self._send(400, {"error": "invalid observation date"})
                     return
-                entry = _get_result(params.get("result_id", [""])[0])
+                entry = _get_result(_obs_params.get("result_id", [""])[0])
                 result = entry.get("res") if entry and entry["tool"] == "daily_slowest_sensor" else None
-                if not result or result.get("date") != day:
-                    result = hourly_speed.slowest(self.agent.ds, day)
+                road = _obs_params.get("road", [(result or {}).get("road")])[0]
+                if road is not None and road not in hourly_speed.road_groups():
+                    self._send(400, {"error": "unknown nearest-road label"})
+                    return
+                raw_hour = _obs_params.get("hour", [""])[0]
+                if raw_hour and not re.fullmatch(r"(?:[01]?[0-9]|2[0-3])",raw_hour):
+                    self._send(400, {"error":"invalid hour"})
+                    return
+                hour = int(raw_hour) if raw_hour else (result or {}).get("requested_hour")
+                if result and (result.get("date"),result.get("road"),result.get("requested_hour")) != (day,road,hour):
+                    self._send(409, {"error":"result scope mismatch"})
+                    return
+                sensor = _obs_params.get("sensor", [None])[0]
+                if sensor and (result or road or not re.fullmatch(r"[0-9]{6}", sensor)):
+                    self._send(400, {"error": "invalid sensor scope"})
+                    return
+                if not result:
+                    result = hourly_speed.slowest(self.agent.ds, day, road=road,
+                                                  requested_hour=hour, sensor=sensor)
                 if not result["available"]:
                     self._send(404, {"error": result["reason"]})
                     return
                 if not any(p.get("lat") is not None for p in result["matches"]):
                     self._send(404, {"error": "sensor coordinates unavailable"})
                     return
+                from engine.evidence import day_layer
+                layer = day_layer(day)
+                if not layer:
+                    self._send(503, {"error":"missing daily evidence"})
+                    return
+                result = dict(result, layer=layer)
                 data = json.dumps(result, ensure_ascii=True).replace("<", "\\u003c").encode()
                 page = page.replace(b"const DAY_RESULT = null;", b"const DAY_RESULT = " + data + b";")
                 self._send(200, page, "text/html; charset=utf-8")
             else:
-                page = page.replace(b"</body>", b'<script src="/la-real-map.js"></script></body>')
                 self._send(200, page, "text/html; charset=utf-8")
         elif u.path in ("/vendor/maplibre-gl.js", "/vendor/maplibre-gl.css"):
             name = os.path.basename(u.path)
@@ -1169,7 +1533,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             ans, trimmed, via = Handler.agent.synthesize(
-                e["question"], e["tool"], e["res"], lang=e.get("lang", "zh"))
+                e["question"], e["tool"], e["res"])
         except Exception as ex:
             self._send(503, {"error": "explain failed: %s: %s" %
                              (type(ex).__name__, ex)})
@@ -1251,7 +1615,7 @@ class Handler(BaseHTTPRequestHandler):
             lang = payload.get("lang")
             if lang not in ("zh", "en", "vi"):
                 lang = "zh"
-            lang = direct_queries.language(q, lang)
+            lang_mode = "manual" if payload.get("lang_mode") == "manual" else "auto"
             fast = payload.get("fast") is True
             # 会话 ID 由前端按标签页生成并持久化；不传则 agent 用 default，
             # 老客户端与回归脚本行为不变。
@@ -1267,19 +1631,13 @@ class Handler(BaseHTTPRequestHandler):
                 except upload_service.UploadError as exc:
                     self._send(exc.status, exc.payload)
                     return
-                answer = agent.answer(q, lang=lang, fast=fast, session_id=session_id)
+                answer = agent.answer(q, lang=lang, fast=fast, session_id=session_id, lang_mode=lang_mode)
                 answer.update(dataset_id=agent.ds.version, data_version=agent.ds.version)
                 self._send(200, answer)
                 return
-            trusted_context = _trusted_context(payload.get("context"))
-            # 前端可能只带 session_id 而漏传 context.result_id；同一会话里
-            # 服务端确实存过结果时回退到最近一次，避免追问被误判成"没有结果"。
-            # 只在问句明确指向上一份结果（"刚才/上一轮/这份"）时兜底；
-            # 跨会话绝不共享，普通查询不受影响。
-            if (trusted_context is None and session_id and
-                    _action_plan.has_explicit_context(q) and
-                    _action_plan.has_operation_intent(q)):
-                trusted_context = _latest_result_for_session(session_id)
+            # 2026-12-19：统一上下文解析——指代/操作追问自动绑定同 sid 最近结果，
+            # 不再依赖前端传 result_id 或"刚才"字样。跨会话绝不共享。
+            trusted_context = _resolve_session_context(q, session_id, payload.get("context"))
         except Exception:
             self._send(400, {"error": "bad request"})
             return
@@ -1289,47 +1647,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         # 结构化动作链：只处理“对上一份真实结果做操作/复述”的追问。
         # 没有可信结果时不猜、不拿当前查询冒充上一份结果。
-        # Explicit multilingual references to a stored map result. Never infer a
-        # new date or hour from a request to open the previous result.
-        if direct_queries.is_map_followup(q):
-            ctx = trusted_context or _latest_result_for_session(session_id)
-            entry = (ctx or {}).get("entry") or {}
-            stored = entry.get("res") or {}
-            action = None
-            tool = entry.get("tool")
-            if ctx and entry.get("session_id") == session_id:
-                if tool == "daily_slowest_sensor" and stored.get("available") and any(
-                        point.get("lat") is not None for point in stored.get("matches", [])):
-                    action = {"type":"open_map", "tool":tool, "result_id":ctx["result_id"],
-                              "date":stored["date"]}
-                elif tool == "dashboard_stats" and stored.get("sensor_id") and stored.get("date_from") == stored.get("date_to"):
-                    action = {"type":"open_map", "tool":tool, "result_id":ctx["result_id"],
-                              "sensor_id":str(stored["sensor_id"]), "date":stored["date_from"]}
-            messages = {"en": ("Opening the same stored result on the map.", "Ask for a sensor on a specific historical date first, so I can open the correct map result."),
-                        "vi": ("Đang mở đúng kết quả đã lưu trên bản đồ.", "Hãy truy vấn cảm biến vào một ngày cụ thể trước để mở đúng kết quả trên bản đồ."),
-                        "zh": ("正在打开同一份地图结果。", "请先查询具体日期的传感器结果。")}
-            self._send(200, {"tool":"general", "via":"action-plan", "synth_via":"deterministic",
-                "answer":messages[lang][0 if action else 1], "actions":[action] if action else [],
-                "result_id":ctx["result_id"] if action else None,
-                "result":{"kind":"action_plan" if action else "action_clarify", "needs_user":not bool(action)},
-                "trace":{"tool":"action_plan", "query_executed":False}})
+        # 2026-12-13：并入 7ff353f 的知识库/道路别名新查询门控，
+        # 这类新查询优先于旧 action_plan 结构化动作链。
+        # 2026-12-13：「导出对话历史/本次会话」是前端自动导出能力，
+        # 不能落到 action_plan 当成「导出当前结果卡」。这里确定性回答。
+        _unified = (self.agent._llm_enabled() and
+                    os.environ.get("UNIFIED_GRAPH", "1").strip() != "0")
+        _meta_export = knowledge.is_chat_export(q)
+        if _meta_export and not _unified:
+            ans, res = self.agent._meta_export_answer(q)
+            _tr = res["_trace"]
+            effective, source = _resolve_answer_lang(q, lang, lang_mode)
+            _tr.update(_language_trace(ans, lang, lang_mode, effective, source))
+            self._send(200, {"tool": "general", "answer": ans, "result": res, "trace": _tr,
+                             "via": "meta-export", "synth_via": "deterministic",
+                             "planner_status": "fallback", "tool_status": "not_run",
+                             "synthesis_status": "deterministic",
+                             "route": {"tool": "general", "params": {}, "via": "meta-export"}})
             return
-        new_query = self.agent.sensor_hour_date(q)
-        if trusted_context and trusted_context.get("tool")==replay.TOOL and not replay.matches(q):
-            target = "map" if re.search(r"地图|map|bản đồ",q,re.I) else "dashboard" if re.search(r"看板|仪表盘|dashboard",q,re.I) else None
-            stored = (trusted_context.get("entry") or {}).get("res") or {}
-            if (target and stored.get("available") and not re.search(r"[0-9]|哪|为什么|导出|下载|解释",q)
-                    and re.search(r"打开|看|标|显示|去|切|查看|show|open|mở",q,re.I)):
-                self._send(200, {"tool":"general","via":"action-plan","synth_via":"deterministic",
-                    "answer":{"zh":"已打开这份预测回放。","en":"Opening the historical forecast.","vi":"Mở dự báo lịch sử."}[lang],
-                    "actions":[{"type":"open_forecast","target":target,"params":stored["params"]}],
-                    "result_id":trusted_context["result_id"],"result":{"kind":"action_plan"}})
-                return
-        new_query = new_query or (self.agent.ds.source == "METR-LA" and replay.matches(q))
-        if not new_query and _action_plan.should_handle(q, trusted_context):
+        new_query = _action_plan.explicit_day_order(q) or (road_search._DATE_IN_QUERY.search(q) and re.search(r"地图|map|bản đồ",q,re.I)) or knowledge.lookup_terms(q) is not None or self.agent.sensor_hour_date(q) or (
+            self.agent.ds.source == "METR-LA" and (road_search.query_choices(q) or road_search.date_reply(q)))
+        if not _unified and not new_query and _action_plan.should_handle(q, trusted_context):
             self._send(200, _action_response(q, trusted_context))
             return
-        if (not new_query and _action_plan.has_operation_intent(q) and
+        if (not _unified and not new_query and _action_plan.has_operation_intent(q) and
                 _action_plan.has_explicit_context(q) and trusted_context is None):
             self._send(200, _action_clarification(
                 {"code": "missing_context", "message": "上一份结果不存在或已过期"},
@@ -1345,19 +1686,41 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             out = Handler.agent.answer(q, lang=lang, fast=fast, on_exec=_on_exec,
-                                       session_id=session_id)
+                                       session_id=session_id,
+                                       road_context=payload.get("road_search", None if session_id else {}),
+                                       action_context=trusted_context,
+                                       action_executor=_action_response, lang_mode=lang_mode)
         except Exception as e:
-            self._send(500, {"error": "internal error"})
+            self._send(500, {"error": str(e)})
             return
-        # 三语正文直接渲染后端本轮输出（synthesize(lang) 已按界面语言生成）。
-        # 生成失败时保留中文原文并如实标注 synthesis_status=not_generated，
-        # 不伪装成"已生成译文"。
+        # New conversational replies already carry the user's language and formatting.
+        # Legacy cards may still have a localized, structured fallback.
         _synth_status = out.get("synthesis_status")
-        if lang in ("en", "vi") and out.get("synth_via", "").startswith("fallback"):
+        _i18n = {"zh": None, "en": None, "vi": None}
+        _res_for_i18n = out.get("result") if isinstance(out.get("result"), dict) else {}
+        trace = out.get("trace") or {}
+        effective = trace.get("lang") or lang
+        if (out.get("via") != "conversation" and not trace.get("conversation")
+                and out.get("tool") in ("general", "capability")
+                and (out.get("synth_via") == "structured-i18n" or _synth_status != "ok")):
+            try:
+                from engine.i18n_answer import render as _render_i18n
+                for _lg in ("zh", "en", "vi"):
+                    _i18n[_lg] = _render_i18n(_res_for_i18n.get("kind"), _res_for_i18n, _lg, q)
+            except Exception:
+                pass
+        if _i18n.get(effective) and trace.get("lang_match") is not True:
+            out["answer"] = _i18n[effective]
+            _synth_status = "ok"
+            language = _language_trace(out["answer"], lang, lang_mode, effective, trace.get("lang_source"))
+            trace.update(language)
+            if isinstance(_res_for_i18n.get("_trace"), dict):
+                _res_for_i18n["_trace"].update(language)
+        elif effective in ("en", "vi") and out.get("synth_via", "").startswith("fallback"):
             _synth_status = "not_generated"
-            out["synthesis_status"] = "not_generated"
         payload = {
             "answer": out["answer"], "tool": out["tool"],
+            "answer_i18n": _i18n,
             "via": out["via"], "synth_via": out.get("synth_via"),
             "data_version": Handler.agent.ds.version,
             "result": out.get("result"),
@@ -1367,24 +1730,48 @@ class Handler(BaseHTTPRequestHandler):
             "tool_status": out.get("tool_status"),
             "synthesis_status": _synth_status,
         }
-        if out["tool"] == replay.TOOL and out["result"].get("available"):
-            places = re.findall(r"地图|看板|dashboard|map\b|bản đồ", q, re.I)
-            if len(places)==1 and re.search(r"打开|标出|标注|定位|展示|显示|查看|画|show|open|hiển thị",q,re.I):
-                target = "dashboard" if places[0].lower() in ("看板","dashboard") else "map"
-                payload["actions"] = [{"type":"open_forecast","target":target,"params":out["result"]["params"]}]
+        # Stored-result actions are produced inside the unified graph but remain
+        # frontend commands. Preserve their payload instead of dropping it here.
+        for _extra_key in ("actions", "result_id", "filters"):
+            if out.get(_extra_key) is not None:
+                payload[_extra_key] = out[_extra_key]
         # 2026-11-24：前端不再发 fast=true（生产每轮必经模型）。
         # result_id 必须始终写入，否则「把刚才第一名标出来」等追问
         # 拿不到可信上下文；与 fast 与否无关。
-        if "res" in captured:
+        # 2026-12-21 B52 值守修：capability 拒绝类结果（unmatched/out_of_range）
+        # 不带任何可定位参数，却因 _fire_exec 触发 on_exec 被存进 result store，
+        # 成为会话"最近结果"，污染下一轮指代自动绑定——meta 读 agent._last 报得出
+        # 旧 scope，标图读 result store 却绑定到这条空结果退化成 action_clarify，
+        # 两处状态自相矛盾。这类拒绝结果与 knowledge/chat 一样不该产生可引用 result_id。
+        _b52_res = out.get("result") if isinstance(out.get("result"), dict) else {}
+        _b52_skip = (captured.get("tool") == "capability" and
+                     _b52_res.get("kind") in ("unmatched", "out_of_range"))
+        if "res" in captured and not _b52_skip:
             rid = _store_result({
                 "question": q, "tool": captured["tool"], "res": captured["res"],
-                "lang": lang,
+                "answer": out.get("answer"),
                 "result": out.get("result"), "trace": out.get("trace"),
                 "filters": _normalize_conditions(q, captured["res"]),
                 "session_id": session_id,
             })
             payload["result_id"] = rid
             payload["filters"] = _normalize_conditions(q, captured["res"])
+            # 2026-12-14 P0-2：把 result_id 回填给 agent 的 _last，下一轮追问
+            # 才能按编号引用「同一份结果」，而不是重新选工具/重算。
+            # 2026-12-15 GPT 评审修正：answer() 的 finally 已恢复 sid，
+            # 必须显式传 session_id 才能写进真实会话桶（原来是 None→default，丢失）。
+            try:
+                Handler.agent.remember_result_id(rid, q, session_id=session_id)
+            except Exception:
+                pass
+        if session_id and road_search._DATE_IN_QUERY.search(q) and (
+                not payload.get("result_id") or _b52_res.get("available") is False):
+            # Keep historical cards for export but never silently reuse a map
+            # after an unresolved dated query.
+            with _RESULT_STORE_LOCK:
+                for entry in _RESULT_STORE.values():
+                    if entry.get("session_id") == session_id:
+                        entry["date_unresolved"] = True
         self._send(200, payload)
 
     def _handle_save_file(self):
@@ -1405,7 +1792,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(400, {"ok": False, "error": "write failed or not allowed"})
         except Exception as e:
-            self._send(500, {"ok": False, "error": "write failed"})
+            self._send(500, {"ok": False, "error": str(e)})
 
     def log_message(self, *a):
         pass

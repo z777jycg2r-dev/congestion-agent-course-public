@@ -1,0 +1,332 @@
+{
+  "generated_at": "2026-11-18T21:41:45",
+  "note": "Numbers computed from files on disk. UNVERIFIED items are explicit.",
+  "datasets": {
+    "metr_la": {
+      "city": "美国洛杉矶（METR-LA）",
+      "source": "METR-LA",
+      "version": "v1",
+      "date_range": {
+        "from": "2012-03-01",
+        "to": "2012-06-27"
+      },
+      "map_window": {
+        "label": "W1",
+        "start": "2012-05-07T00:00:00+08:00",
+        "end": "2012-05-13T23:59:59+08:00",
+        "days": 7
+      },
+      "window_note": "W0/W1 是热力图/地图窗口；跨日问答覆盖完整台账范围；主站固定抽样 12 路（seed=42，来自 207 传感器）",
+      "time_field": "HDF5 时间戳（15min 槽）",
+      "timezone_status": "原始为 2012 年洛杉矶本地钟点、无时区信息；绝对钟点不可作上海或 LA 当地时钟解读",
+      "speed_unit": "mph（v_free=69.25 / v_jam=25.444）；拥堵指数为速度代理，非官方等级",
+      "raw_rows": 31086,
+      "effective_rows": 31086,
+      "is_slice": true,
+      "slice_note": "固定抽样 12 路；结论仅代表该抽样",
+      "supports": [
+        "传感器速度",
+        "时段画像（日内持续段）",
+        "跨日重复低速（B 档）",
+        "单路观测序列"
+      ],
+      "missing": [
+        "无同期事故/施工/天气证据，不能判成因",
+        "日内持续段 ≠ 跨日重复天数"
+      ],
+      "files": {
+        "h5": "data/METR-LA.h5",
+        "geo": "data/geo_network.json",
+        "ledger": "recurrence_ledger.json"
+      },
+      "geo_meta": {
+        "title": "METR-LA 真实传感器路况路网（自绘经纬度投影）",
+        "source": "METR-LA 公开数据集 + metr_la_tsl（sensor_locations_la.csv / distances_la.csv）",
+        "window": {
+          "label": "W1",
+          "start": "2012-05-07T00:00:00+08:00",
+          "end": "2012-05-13T23:59:59+08:00",
+          "days": 7
+        },
+        "caliber": "W1 内按「传感器 × 小时」跨 7 天取均值，聚合非插值；拥堵指数=linear 速度代理，沿用 12 路数据集标定 v_free=69.25 / v_jam=25.444 mph，保证与热力图/报告同源可比。",
+        "index_bands": "<2 畅通 / 2-4 基本畅通 / 4-6 轻度 / 6-8 中度 / >8 严重（项目工作阈值，非官方等级）",
+        "edges_note": "连线=路网距离最近的 3 个邻居且 cost≤3000m、直线≤3500m，**非真实道路几何**（公开包无道路折线）；颜色取两端传感器该小时均值。",
+        "compliance": "不调用任何在线地图服务/瓦片，不含任何地图 API key；仅用公开数据集自带经纬度自行投影绘制。",
+        "timezone_note": "本图地理数据仅来自 METR-LA：原始为 2012 年洛杉矶本地钟点、无时区；绝对钟点不可作上海/LA 当地时钟解读。",
+        "bounds": {
+          "lat_min": 34.04301,
+          "lat_max": 34.22164,
+          "lon_min": -118.5368,
+          "lon_max": -118.1829
+        },
+        "n_nodes": 207,
+        "n_edges": 496,
+        "n_sampled": 12,
+        "value_min": 1.0,
+        "value_max": 10.0,
+        "n_missing_cells": 0,
+        "params": {
+          "index_mode": "linear",
+          "v_free": 69.25,
+          "v_jam": 25.444,
+          "slot_minutes": 15,
+          "days": 7,
+          "top_k": 3,
+          "max_cost_m": 3000.0,
+          "max_geo_m": 3500.0,
+          "formula": "clip(1+9*(v_free-v)/(v_free-v_jam),1,10)",
+          "speed_unit": "mph"
+        }
+      },
+      "ledger_time": {
+        "first_ts_utc": "2012-03-01T00:00:00+00:00",
+        "last_ts_utc": "2012-06-27T23:55:00+00:00",
+        "n_days": 119,
+        "first_day": "2012-03-01",
+        "last_day": "2012-06-27",
+        "slot_seconds": 300,
+        "slots_per_day": 288,
+        "hours_per_day": 24,
+        "slots_per_hour": 12,
+        "day_definition": "按原始时间戳（UTC 解析）的日历日分组；与固定 288 槽切天在本数据上对齐",
+        "tz_semantics": "原始时间戳无时区；引擎按 UTC+8 挂载仅作内部统一。绝对钟点不可作上海/洛杉矶当地时钟解读；真实时区语义无法判定"
+      },
+      "trusted_date_range": {
+        "from": "2012-03-01",
+        "to": "2012-06-27"
+      }
+    },
+    "chicago_crashes": {
+      "city": "美国芝加哥",
+      "source": "Chicago Traffic Crashes - Crashes (85ca-t3if)",
+      "version": "用户本机浏览器导出切片",
+      "date_range": {
+        "from": "2015-04-16",
+        "to": "2026-10-08"
+      },
+      "time_field": "crash_date + crash_hour（小时 0-23）",
+      "timezone_status": "UNVERIFIED（无时区声明）",
+      "speed_unit": "不适用（事故记录，不是速度）",
+      "raw_rows": 50000,
+      "effective_rows": 50000,
+      "coord_rows": 47952,
+      "is_slice": true,
+      "slice_note": "$limit=50000 导出；不是全量事故库，年份分布不均",
+      "hour_distribution": {
+        "0": 1105,
+        "1": 942,
+        "2": 837,
+        "3": 632,
+        "4": 620,
+        "5": 757,
+        "6": 1089,
+        "7": 2129,
+        "8": 2617,
+        "9": 2330,
+        "10": 2166,
+        "11": 2525,
+        "12": 2955,
+        "13": 2984,
+        "14": 3335,
+        "15": 3889,
+        "16": 3816,
+        "17": 3742,
+        "18": 3088,
+        "19": 2329,
+        "20": 1821,
+        "21": 1589,
+        "22": 1443,
+        "23": 1260
+      },
+      "year_distribution": {
+        "2015": 455,
+        "2016": 2029,
+        "2017": 3946,
+        "2018": 5373,
+        "2019": 5279,
+        "2020": 4465,
+        "2021": 5948,
+        "2022": 5618,
+        "2023": 4955,
+        "2024": 5085,
+        "2025": 5172,
+        "2026": 1675
+      },
+      "top_streets": [
+        [
+          "WESTERN AVE",
+          1291
+        ],
+        [
+          "PULASKI RD",
+          1158
+        ],
+        [
+          "CICERO AVE",
+          1088
+        ],
+        [
+          "ASHLAND AVE",
+          1049
+        ],
+        [
+          "HALSTED ST",
+          968
+        ],
+        [
+          "KEDZIE AVE",
+          887
+        ],
+        [
+          "MICHIGAN AVE",
+          629
+        ],
+        [
+          "STATE ST",
+          557
+        ]
+      ],
+      "supports": [
+        "按日期/时段/街道统计事故记录数",
+        "点选详情",
+        "街道排名"
+      ],
+      "missing": [
+        "事故多 ≠ 堵车严重",
+        "无速度序列，不能判拥堵"
+      ],
+      "file": "芝加哥拥堵成因_试点/data/crashes.csv",
+      "file_md5": "985af41142c62951c3843c0436d95cdd",
+      "trusted_date_range": {
+        "from": "2015-04-16",
+        "to": "2026-10-08"
+      }
+    },
+    "chicago_permits": {
+      "city": "美国芝加哥",
+      "source": "Transportation Department Permits (pubx-yq2d)",
+      "version": "用户本机浏览器导出切片",
+      "date_range": {
+        "from": "1717-12-01",
+        "to": "2026-10-05"
+      },
+      "time_field": "applicationstartdate（起始日；小时多为 00:00，无日内粒度）",
+      "timezone_status": "UNVERIFIED",
+      "speed_unit": "不适用",
+      "raw_rows": 50000,
+      "effective_rows": 49624,
+      "coord_rows": 30893,
+      "is_slice": true,
+      "slice_note": "$limit=50000；含脏日期 1717/2115、哨兵 0001-01-01、正常未来到期日三类，不可混算",
+      "status_distribution": {
+        "Closed": 26764,
+        "Open": 23228,
+        "Issued": 7,
+        "Deleted": 1
+      },
+      "worktype_top": [
+        [
+          "未填写",
+          12548
+        ],
+        [
+          "Opening in the Public Way",
+          11657
+        ],
+        [
+          "Moving Van Parking",
+          6761
+        ],
+        [
+          "Work Vehicles, Temporary Driveways, Barricades, Operating Equipment",
+          3886
+        ],
+        [
+          "Overweight/Oversized Vehicle",
+          3648
+        ],
+        [
+          "Driveway Constr or Removal",
+          3103
+        ],
+        [
+          "Manhole Access",
+          1752
+        ],
+        [
+          "Signs",
+          1527
+        ]
+      ],
+      "supports": [
+        "按状态/类型/起始日统计许可记录",
+        "点选详情"
+      ],
+      "missing": [
+        "许可 ≠ 实际正在施工",
+        "无日内时段粒度"
+      ],
+      "file": "芝加哥拥堵成因_试点/data/permits.csv",
+      "file_md5": "101353aa46efa0ee2a401597141ea96b",
+      "trusted_date_range": {
+        "from": "1990-01-29",
+        "to": "2026-10-05"
+      },
+      "raw_date_note": "date_range 含 1717 / 2115 等脏日期；校验一律用 trusted_date_range"
+    },
+    "chicago_speed": {
+      "city": "美国芝加哥",
+      "source": "Chicago Traffic Tracker (sxs8-h27x)",
+      "version": "浏览器直连带 $where 过滤导出的单日代表性切片（非 2018–2023 全量；全量 2.75 亿行导出超上限）",
+      "date_range": {
+        "from": "2023-06-13",
+        "to": "2023-06-13"
+      },
+      "time_field": "time（ISO 毫秒，如 2023-06-13T00:10:15.000）",
+      "timezone_status": "UNVERIFIED",
+      "speed_unit": "UNVERIFIED（mph / km/h 未核实）",
+      "raw_rows": 135063,
+      "effective_rows": 77932,
+      "negative_speed_rows": 56969,
+      "zero_speed_rows": 162,
+      "distinct_timestamps": 6218,
+      "is_slice": true,
+      "slice_note": "代表性单日切片 2023-06-13 → 2023-06-13（跨 23.67 小时，6218 个不同时间戳）；速度 -1 为缺测哨兵占 42.2%，不得当 0；单位/时区未核实",
+      "supports": [
+        "逐路段逐小时车速着色与全网逐时曲线（已在 /chicago 速度视图接入）",
+        "样本窗口内速度分布描述；不作拥堵成因判定"
+      ],
+      "missing": [
+        "不足以分析长期重复拥堵",
+        "单位/时区/官方字段定义未核实"
+      ],
+      "enabled_for_query": false,
+      "file": "芝加哥拥堵成因_试点/data/congestion_2018_2023.csv",
+      "file_md5": "a49ab5edd65b9b182907e5d5c59ad756",
+      "trusted_date_range": {
+        "from": "2023-06-13",
+        "to": "2023-06-13"
+      }
+    }
+  },
+  "map_snapshots": {
+    "la_map_snapshot": {
+      "path": "la_demo.html",
+      "md5": "d888fffb555138dafc11dc8da8c50f83",
+      "bytes": 944973,
+      "note": "2026-11-24 更新：详情新增『看板所选日期』行（三语，仅作定位标注，不改变 W1 窗口数据口径）；支持 URL sensor/date 定位。此前改动见 11-23 记录。"
+    },
+    "chicago_map_snapshot": {
+      "path": "chicago_demo.html",
+      "md5": "5775da1e9fb13473aa82fc4ba5cbc15f",
+      "bytes": 7492553
+    }
+  },
+  "consistency_warning": "地图当前仍是内联静态快照，问答后端读真实 CSV。两者不是同一份运行时数据；catalog 记录了快照 md5 以便核对是否同步。统一为单一后端数据源属于下一阶段。",
+  "snapshot_stale_notes": [
+    "chicago_demo.html 已取得代表性单日速度切片（135063 行 / 2023-06-13）并接入速度视图，旧的「缺失 congestion_2018_2023.csv / UNAVAILABLE」文案已修正。该切片仍是单日观测，不足以判断长期重复拥堵；拥堵成因仍不作因果判定。问答后端 chicago_speed 保持 enabled_for_query=false：速度着色数据只在地图片内，/api/map_query 不会据此回答车速问题。"
+  ],
+  "carried_from_engine_card": [
+    "metr_la.raw_rows / effective_rows = 31086 来自主站引擎数据集卡，未在本脚本重算；其余 Chicago 与 LA 范围数字均由磁盘文件实算。"
+  ]
+}

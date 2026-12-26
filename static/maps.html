@@ -110,7 +110,6 @@ body.focus-mode .side-grip{background:#fff;box-shadow:-3px 0 12px rgba(16,24,40,
   .mapbranch .mb-tag{display:none}
   .mapbranch button.mb{font-size:11px;line-height:1;padding:5px 9px;border-radius:6px}
 }
-#btnCH { display: none !important; }
 </style>
 </head>
 <body>
@@ -954,7 +953,7 @@ window.addEventListener('unhandledrejection',function(e){window.__errs.push('rej
   },400);
   setTimeout(function(){clearInterval(qTimer);},12000);
   var hasPQ=PQ.cause||PQ.year||PQ.hour!==null||PQ.street||PQ.excl||PQ.resultId;
-  show('la');
+  show(qv==='chicago'?'ch':(qv==='recurrence'||qv==='rc'?'rc':'la'));
   if(hasPQ&&view!=='ch')show('ch');  // 带筛选参数强制进 Chicago 视图
   /* 默认地图优先：首页带 result_id 跳转时，直接展示同源结果演示；
      用户点「退出专注」或侧栏把手，即可恢复完整问答、筛选与技术说明。 */

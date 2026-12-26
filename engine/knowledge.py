@@ -1,0 +1,347 @@
+"""Searchable method notes with stable anchors and inspectable primary sources.
+
+i18n（2026-12-13）：译文由 LLM 生成初稿后固化在此，不运行时调用模型。
+每条注释按语言给出 title/body/label；缺译文时回退英文（en），再缺回退中文。
+语言真源：URL ?lang=zh|en|vi；localStorage.congLang 仅作默认记忆。
+"""
+import inspect
+import json
+import re
+from html import escape
+from urllib.parse import quote
+
+from engine import analytics, hourly_speed, measures
+
+
+UPSTREAM = "https://github.com/liyaguang/DCRNN/blob/602afd9d767d3aa1c9b3eac51710d6aeee12c227/README.md"
+UPSTREAM_SUMO = ("https://github.com/eclipse-sumo/sumo/blob/fb4177d724b42c51162ffbaa7ed64dca6a045f48/"
+                 "docs/web/docs/Simulation/Traffic_Lights.md#type-actuated")
+
+# 每条：i18n = {lang: (title, body, label)}；terms 为跨语言检索词；href 语言无关。
+NOTES = {
+    "forecast_metrics": {
+        "terms":"预测模型 预测误差 回测 MAE RMSE MAPE horizons forecasting dự báo",
+        "href":UPSTREAM+"#metric-for-different-horizons-and-datasets",
+        "i18n":{
+            "zh":("如何核对预测误差","DCRNN 按数据集和预测时长分别报告 MAE、MAPE、RMSE。本站小时地图展示历史观测，论文中的模型误差不能当作本站预测精度。","DCRNN · 实验结果"),
+            "en":("Forecast evaluation","DCRNN reports MAE, MAPE and RMSE by dataset and horizon. Those results cannot establish forecast accuracy for this site's observed speed maps.","DCRNN · Metrics"),
+            "vi":("Đánh giá dự báo","DCRNN báo cáo MAE, MAPE và RMSE theo dữ liệu và thời hạn. Các chỉ số đó không đánh giá bản đồ quan sát ở đây.","DCRNN · Chỉ số")
+        }
+    },
+    "detectors": {
+        "terms":"感应控制 车辆间隔 线圈检测器 gap induction loop signal control vòng cảm ứng",
+        "href":UPSTREAM_SUMO.split("#")[0]+"#using-actuated-traffic-lights",
+        "i18n":{
+            "zh":("感应控制还缺哪些数据","SUMO 可用感应线圈测得的车间间隔驱动信号。本站提供分时速度，无法从均速还原车辆间隔或直接决定绿灯延长秒数。","SUMO · 感应控制"),
+            "en":("Detector gaps","SUMO can actuate signals using gaps measured by induction loops. Mean speeds cannot recover those gaps or set green extensions.","SUMO · Actuation"),
+            "vi":("Khoảng cách thời gian","SUMO có thể dùng khoảng thời gian giữa các xe đo bằng vòng cảm ứng. Tốc độ trung bình không xác định được thời gian kéo dài đèn xanh.","SUMO · Điều khiển")
+        }
+    },
+    "coverage": {
+        "terms":"覆盖范围 日期 时间 数据量 全量 抽样 coverage dates sample phạm vi",
+        "href":UPSTREAM+"#data-preparation",
+        "i18n":{
+            "zh":("日期和样本范围","单日地图覆盖 2012-03-01 至 2012-06-27 的 207 个点。默认周比较抽取 12 个点，不能用来代表全网。","数据出处 · DCRNN"),
+            "en":("Coverage","Daily maps span 2012-03-01 to 2012-06-27 across 207 sensors. Weekly comparisons use a subset of 12.","Data source · DCRNN"),
+            "vi":("Phạm vi","Bản đồ ngày gồm 207 cảm biến từ 2012-03-01 đến 2012-06-27. So sánh tuần dùng 12 cảm biến.","Nguồn · DCRNN")
+        }
+    },
+    "daymap": {
+        "terms":"单日地图 红圈 读图 小时滑块 灰点 灰色 daily map slider gray red marker bản đồ",
+        "href":"/knowledge/source?id=speed",
+        "i18n":{
+            "zh":("如何读单日地图","红圈表示查询范围内的最低小时均速点，仅在命中时段出现。灰点表示该小时没有有效读数。右侧排名覆盖全网，选路查询只比较同名观测点。","算法 · 小时均速"),
+            "en":("Reading the daily map","Rings mark the query minimum at its hour. Gray indicates missing data. Rankings include all sensors even when the query selects one road.","Hourly mean method"),
+            "vi":("Đọc bản đồ ngày","Vòng đỏ đánh dấu tốc độ thấp nhất trong truy vấn vào giờ đó. Màu xám là thiếu dữ liệu. Xếp hạng gồm toàn mạng.","Trung bình giờ")
+        }
+    },
+    "dataset": {
+        "terms": "数据来源 数据集 洛杉矶 METR-LA DCRNN 采样 HDF5 传感器 data dataset source Los Angeles sampling sensor",
+        "href": UPSTREAM + "#data-preparation",
+        "i18n": {
+            "zh": ("METR-LA 数据出处与结构",
+                   "DCRNN 的 Data Preparation 给出 METR-LA 的数据入口。HDF5 表以时间为行、传感器为列，文档示例相邻两行相隔五分钟。",
+                   "DCRNN · Data Preparation"),
+            "en": ("METR-LA data origin and structure",
+                   "DCRNN's Data Preparation describes the METR-LA data source. The HDF5 table has time as rows and sensors as columns; the documentation example shows two adjacent rows five minutes apart.",
+                   "DCRNN · Data Preparation"),
+            "vi": ("Nguồn và cấu trúc dữ liệu METR-LA",
+                   "Phần Data Preparation của DCRNN mô tả nguồn dữ liệu METR-LA. Bảng HDF5 có thời gian theo hàng và cảm biến theo cột; ví dụ trong tài liệu cho thấy hai hàng kề nhau cách nhau năm phút.",
+                   "DCRNN · Data Preparation"),
+        },
+    },
+    "speed": {
+        "terms": "速度 均速 最慢 低速 小时 缺测 零值 样本 平均 mph speed average slowest hourly missing zero sample mean",
+        "href": "/knowledge/source?id=speed",
+        "i18n": {
+            "zh": ("小时均速与缺测处理",
+                   "项目按原始钟面日期、传感器和小时分组。仅保留有限且大于零的速度读数，用有效读数之和除以有效数，再比较各组均值。速度单位按项目口径取 mph，原文件时区和单位待核实。",
+                   "项目方法 · engine/hourly_speed.py · slowest"),
+            "en": ("Hourly mean speed and missing-data handling",
+                   "Records are grouped by raw clock date, sensor and hour. Only finite, positive speed readings are kept; the mean is the sum of valid readings divided by their count, then group means are compared. Speed is treated as mph by project convention; the source file's time zone and unit are unverified.",
+                   "Method · engine/hourly_speed.py · slowest"),
+            "vi": ("Tốc độ trung bình theo giờ và xử lý dữ liệu thiếu",
+                   "Bản ghi được nhóm theo ngày đồng hồ gốc, cảm biến và giờ. Chỉ giữ các chỉ số tốc độ hữu hạn và lớn hơn 0; giá trị trung bình là tổng các chỉ số hợp lệ chia cho số lượng, sau đó so sánh các nhóm. Đơn vị theo quy ước dự án là mph; múi giờ và đơn vị của tệp gốc chưa được xác minh.",
+                   "Phương pháp · engine/hourly_speed.py · slowest"),
+        },
+    },
+    "roads": {
+        "terms": "附近 101 US-101 别名 道路 坐标 地图 Hollywood Ventura nearby alias road coordinate map freeway",
+        "href": "/knowledge/source?id=roads",
+        "i18n": {
+            "zh": ("道路别名与观测点范围",
+                   "同一条高速可能有多个名称。项目以观测点的最近道路标签生成候选，选定后只比较该标签下的观测点。标签来自最近道路匹配，不能据此判断主线/匝道或行驶方向。",
+                   "项目方法 · engine/hourly_speed.py · road_groups"),
+            "en": ("Road aliases and sensor coverage",
+                   "One freeway may have several names. The project builds candidates from each sensor's nearest-road label and, once selected, compares only sensors carrying that label. Labels come from nearest-road matching and cannot identify mainline, ramps or travel direction.",
+                   "Method · engine/hourly_speed.py · road_groups"),
+            "vi": ("Tên đường và phạm vi cảm biến",
+                   "Một đường cao tốc có thể có nhiều tên. Dự án tạo danh sách từ nhãn đường gần nhất của mỗi cảm biến và sau khi chọn chỉ so sánh các cảm biến mang nhãn đó. Nhãn đến từ đối chiếu đường gần nhất và không xác định được tuyến chính, lối rẽ hay hướng đi.",
+                   "Phương pháp · engine/hourly_speed.py · road_groups"),
+        },
+    },
+    "weeks": {
+        "terms": "周度 比较 恶化 排名 配对 时槽 ΔC W0 W1 weekly comparison deterioration ranking paired time slot",
+        "href": "/knowledge/source?id=weeks",
+        "i18n": {
+            "zh": ("周度恶化与绝对拥堵",
+                   "两周按星期和时间槽配对，在共同有观测的槽上计算本周与上周拥堵指数的差再取平均。绝对拥堵单独使用本周的观测均值，两种排名衡量不同的问题。",
+                   "项目方法 · engine/analytics.py · weekly_deterioration"),
+            "en": ("Weekly deterioration and absolute congestion",
+                   "Two weeks are paired by weekday and time slot; on slots with observations in both, the difference in congestion index between this week and last is averaged. Absolute congestion uses this week's observed mean alone; the two rankings answer different questions.",
+                   "Method · engine/analytics.py · weekly_deterioration"),
+            "vi": ("Suy giảm theo tuần và ùn tắc tuyệt đối",
+                   "Hai tuần được ghép theo ngày trong tuần và khung giờ; trên các khung có quan sát ở cả hai, hiệu số chỉ số ùn tắc giữa tuần này và tuần trước được lấy trung bình. Ùn tắc tuyệt đối dùng riêng giá trị quan sát trung bình của tuần này; hai bảng xếp hạng trả lời câu hỏi khác nhau.",
+                   "Phương pháp · engine/analytics.py · weekly_deterioration"),
+        },
+    },
+    "signals": {
+        "terms": "配时 信号 感应 检测器 绿灯 SUMO 相位 仿真 signal actuated detector green phase simulation timing",
+        "href": UPSTREAM_SUMO,
+        "i18n": {
+            "zh": ("感应信号的相位延长",
+                   "SUMO 的感应控制使用检测器测得的车辆时间间隙决定是否延长当前相位。minDur、maxDur 限定相位持续时间。若用于仿真，需另行提供检测器位置与相位配置。",
+                   "SUMO 官方手册 · Traffic Lights · Type actuated"),
+            "en": ("Actuated signal phase extension",
+                   "SUMO's actuated control uses detector-measured vehicle time gaps to decide whether to extend the current phase. minDur and maxDur bound phase duration. Simulation additionally requires detector positions and phase configuration.",
+                   "SUMO manual · Traffic Lights · Type actuated"),
+            "vi": ("Gia hạn pha tín hiệu cảm ứng",
+                   "Điều khiển cảm ứng của SUMO dùng khoảng cách thời gian xe do cảm biến đo để quyết định gia hạn pha hiện tại. minDur và maxDur giới hạn thời gian pha. Mô phỏng cần thêm vị trí cảm biến và cấu hình pha.",
+                   "Sổ tay SUMO · Traffic Lights · Type actuated"),
+        },
+    },
+    "measures": {
+        "terms": "措施 疏导 天气 事故 施工 配时 绕行 建议 measure mitigation weather incident work zone signal detour advice",
+        "href": "/knowledge/source?id=measures",
+        "i18n": {
+            "zh": ("疏导措施及所需证据",
+                   "措施模板列出适用条件、所缺数据、风险与评价指标。例如调整高峰配时还需转向流量、相位方案和行人需求。仅凭低速观测不足以验证成因或计算调整秒数。",
+                   "项目措施库 · M01–M05"),
+            "en": ("Mitigation measures and required evidence",
+                   "Measure templates list applicability, missing data, risks and evaluation metrics. Adjusting peak timing, for example, also needs turning flows, signal plans and pedestrian demand. Low-speed observations alone cannot verify causes or compute adjustment seconds.",
+                   "Measure library · M01–M05"),
+            "vi": ("Biện pháp giảm ùn tắc và bằng chứng cần có",
+                   "Mẫu biện pháp nêu điều kiện áp dụng, dữ liệu còn thiếu, rủi ro và chỉ số đánh giá. Ví dụ điều chỉnh pha giờ cao điểm cần thêm lưu lượng rẽ, phương án pha và nhu cầu người đi bộ. Chỉ quan sát tốc độ thấp không đủ để xác nhận nguyên nhân hay tính số giây điều chỉnh.",
+                   "Thư viện biện pháp · M01–M05"),
+        },
+    },
+}
+
+_UI = {
+    "title": {"zh": "研判知识库", "en": "Analysis knowledge base", "vi": "Cơ sở tri thức phân tích"},
+    "back": {"zh": "返回智能体问答", "en": "Back to agent", "vi": "Về trợ lý"},
+    "search_label": {"zh": "搜索资料", "en": "Search notes", "vi": "Tìm kiếm"},
+    "search_ph": {"zh": "缺测、数据出处、配时", "en": "missing data, data source, signal timing",
+                  "vi": "dữ liệu thiếu, nguồn dữ liệu, pha tín hiệu"},
+    "search_btn": {"zh": "搜索", "en": "Search", "vi": "Tìm"},
+    "none": {"zh": "没有匹配条目。", "en": "No matching entries.", "vi": "Không có mục phù hợp."},
+    "all": {"zh": "全部资料", "en": "All notes", "vi": "Tất cả"},
+}
+
+
+from engine.traffic_notes import NOTES as TRAFFIC_NOTES
+NOTES.update(TRAFFIC_NOTES)
+
+def norm_lang(lang):
+    """只接受 zh/en/vi，其余回退 en（缺译文回退英文的铁律）。"""
+    return lang if lang in ("zh", "en", "vi") else "en"
+
+
+def _text(section, lang):
+    """取某语言文本，缺则回退英文，再缺回退中文第一项。"""
+    data = section["i18n"]
+    lang = norm_lang(lang)
+    if lang in data:
+        return data[lang]
+    if "en" in data:
+        return data["en"]
+    return next(iter(data.values()))
+
+
+def ui(key, lang):
+    row = _UI.get(key, {})
+    lang = norm_lang(lang)
+    if lang in row:
+        return row[lang]
+    return row.get("en") or row.get("zh") or key
+
+
+def source(key):
+    if key == "pooled":
+        from engine.speed_metrics import _summary
+        return inspect.getsource(_summary)
+    if key == "measures":
+        return json.dumps(measures.MEASURES, ensure_ascii=False, indent=2)
+    fn = {"speed": hourly_speed.slowest, "roads": hourly_speed.road_groups,
+          "weeks": analytics.weekly_deterioration}.get(key)
+    return inspect.getsource(fn) if fn else None
+
+
+def search(q):
+    from engine.retrieval import rank
+    return [x["key"] for x in rank(q,NOTES) if x["score"]>=.36] if q.strip() else list(NOTES)
+
+
+def export_help(text):
+    q = text.casefold()
+    return bool(re.search(r"导出|下载|export|download|xuất",q) and
+                re.search(r"如何|怎么|为什么|不要|别导出|取消|how|why|don't|do not|cách",q))
+
+
+def explicit_chat_export(text):
+    """A conversation download must never be inferred from a file format alone."""
+    q = re.sub(r"\s+", "", text.casefold())
+    if re.search(r"不要|别导出|取消|如何|怎么|为什么|what|why|how|don.t|donot|结果|这张|该卡|result|kếtquả", q):
+        return False
+    target = re.search(r"对话|聊天|会话|历史消息|诊断包|chat|conversation|hộithoại|tròchuyện", q)
+    command = re.search(r"导出|下载|发我|保存|export|download|xuất|tảixuống", q)
+    return bool(target and command)
+
+
+def is_chat_export(text):
+    if export_help(text):
+        return False
+    q = re.sub(r"\s+", "", text.casefold())
+    if re.search(r"结果|这张|该卡|result|kếtquả",q):
+        return False
+    session = re.search(r"本次|这次|对话|聊天|历史|会话|记录|chat|conversation|hộithoại",q)
+    action = re.search(r"导出|下载|发我|保存|export|download|xuất",q)
+    return bool((session and action) or ("json" in q and (session or action)
+                and not re.search(r"是什么|格式|解释|为什么|what|why",q)))
+
+
+_REQUEST = re.compile(r"^(?:请|帮我)?(?:查一下|搜索|查|搜)?知识库[：:，,\s]*(.*)", re.I)
+_REQUEST_EN = re.compile(r"^(?:knowledge\s*base|kb)\s*[：:]\s*(.*)", re.I)
+
+
+_ASK = re.compile(r"为什么|为啥|怎么|什么|如何|吗[？?。]?$|一定是|就是|代表|能当|说明|区别|解释|是否|是不是|来自|算堵|诱因|成因|原因|依据|哪来的|\b(?:what|why|how|difference)\b|vì sao|là gì|tại sao",re.I)
+_FOLLOW_REASON = re.compile(r"(?:那|这里|刚才)?(?:为什么呢|什么原因|怎么会这样|为什么)[？?。]?")
+def _domain_match(q):
+    from engine.retrieval import tokens,fields
+    words=set(tokens(q)) - {"天气","建议","比较","来源","时间","小时","日期","样本","小时","附近","范围","平均","处理","原因","看到","如何","感应","this","time","data","sample","source","hours","date","mean","control","forecasting"}
+    return any(words.intersection(tokens(fields(note))) for note in NOTES.values())
+
+def lookup_terms(question):
+    q = question.strip()
+    for pattern in (_REQUEST, _REQUEST_EN):
+        match = pattern.match(q)
+        if match:
+            return match[1]
+    if re.search(r"车祸|撞车|追尾|出(?:了)?事故|发生(?:交通)?事故|crash|accident|tai nạn",q,re.I) and re.search(r"吗|是否|是不是|确认|有没有|did|was|were|có",q,re.I):
+        return q
+    if re.search(r"\d{4}[-/年]|\d{1,2}月\d|\d{6}|实时|明天|今天|昨天|热力图|几点最慢|哪个小时最慢|哪里.*慢|哪段.*堵|哪些路|速度曲线是什么样|平均速度是多少|\b20\d\d\b",q):
+        return None
+    if re.search(r"多少个传感器|how many sensors|多少天的数据",q,re.I):
+        return "日期 覆盖范围 全量 抽样"
+    if re.search(r"画出|画一下|给我画|帮我查|查一下|预测一下|做个图|算一下|给我看",q):
+        return None
+    if re.search(r"可以查|能查|可以画|能画|查一查|有哪些功能|你会|你能做|哪条.*慢|多少辆|多少公里|多少英里|实时|排名|哪些天|哪一天|哪几天|哪天|预测.*(?:明|下)|查.*路况",q):
+        return None
+    # 2026-12-21 架构诊断 A1：本函数被 agent_web 路由门控当"是否知识查询"的
+    # 布尔信号用，误判会把数据请求挡在模型理解之前（9轮诊断 T3/T4）。
+    # 两类"看似知识、实为数据请求/系统行为"的句子必须排除，返回 None 让
+    # 路由走模型规划，而不是知识检索：
+    #   1) 系统行为问句："你回答...会给依据吗/会给出来源吗/你给的依据"——
+    #      主语是"你/系统"、问的是系统行为，不是问知识定义（T3）。
+    #      注意"什么是交通拥堵/拥堵延误怎么算"这类真知识问句不含此类主语，仍会命中。
+    #   2) 明确数据请求对象："最X一天/最堵/最不堵/地图/标出来/显示出来"——
+    #      用户要的是数据结果或地图，不是知识卡（T4）。
+    _system_behavior = re.search(
+        r"(?:你|您|你们|系统|助手)[^，。？?]{0,20}(?:回答|给出|提供|会说)[^，。？?]{0,12}"
+        r"(?:依据|来源|出处|根据)|(?:依据|来源|出处)[^，。？?]{0,6}(?:吗|么|呢)[？?。]?$", q)
+    if _system_behavior:
+        return None
+    if re.search(r"最[不]?堵|最畅通|一天.*地[图]|地[图].*一天|标出来|显示出来|在地图上|给我.*地[图]", q):
+        return None
+    if _ASK.search(q) and _domain_match(q):
+        return q
+    if _FOLLOW_REASON.fullmatch(q):
+        return q
+    return None
+
+
+def answer(question, lang="zh", last=None, llm=None):
+    from engine.retrieval import rank
+    from engine.grounded import compose
+    terms = lookup_terms(question)
+    if terms is None:
+        return None
+    lang=norm_lang(lang)
+    explicit=bool(_REQUEST.match(question.strip()) or _REQUEST_EN.match(question.strip()))
+    last=last or {}
+    if not explicit and _FOLLOW_REASON.fullmatch(terms):
+        if last.get("tool") not in ("daily_slowest_sensor","observed_speed"):
+            return None
+        terms="拥堵成因 车速骤降"
+    ranked=rank(terms, NOTES) if terms else []
+    if not explicit and (not ranked or ranked[0]["score"]<.40):
+        return None
+    compare = re.search(r"区别|difference|compare",terms,re.I)
+    hits=[row for row in ranked[:3] if row["score"]>=max(.35,ranked[0]["score"]*(.35 if compare else .62))]
+    texts={item["key"]:_text(NOTES[item["key"]],lang)[:2] for item in hits}
+    body,keys,mode=compose(terms,texts,lang,last if not explicit else {},llm)
+    if not body:
+        body=ui("none",lang)+" ["+ui("all",lang)+"](/knowledge?lang="+lang+")"
+    return {"answer":body,"tool":"general",
+            "result":{"kind":"knowledge","sources":keys,"citations":[{"id":k,"href":NOTES[k]["href"]} for k in keys]},
+            "via":"knowledge-search","synth_via":mode,
+            "trace":{"tool":"knowledge-search","matched":keys,"retrieval":"fts5-bm25+lsa+rerank","ranking":hits,
+                     "query_executed":False,"lang":lang,"composition":mode}}
+
+
+def _lang_switcher(lang, q):
+    """三语切换：保留当前搜索词，切换即改 URL ?lang=。"""
+    parts = []
+    for code, label in (("zh", "中"), ("en", "EN"), ("vi", "VI")):
+        on = " on" if code == lang else ""
+        query = "?lang=" + code + ("&q=" + quote(q) if q else "")
+        parts.append(f'<button type="button" class="langsw-btn{on}" '
+                     f'onclick="location.href=\'/knowledge{query}\'">{label}</button>')
+    return '<div class="langsw">' + "".join(parts) + "</div>"
+
+
+def page(q, lang="zh"):
+    lang = norm_lang(lang)
+    cards = []
+    for key in search(q):
+        title, body, label = _text(NOTES[key], lang)
+        href = NOTES[key]["href"]
+        if href.startswith("/knowledge"):
+            sep = "&" if "?" in href else "?"
+            href = href + sep + "lang=" + lang
+        cards.append(f'<article id="{key}"><h2>{escape(title)}</h2><p>{escape(body)}</p>'
+                     f'<a href="{escape(href)}">{escape(label)} ↗</a></article>')
+    html_lang = {"zh": "zh-CN", "en": "en", "vi": "vi"}[lang]
+    sw = _lang_switcher(lang, q)
+    return f"""<!doctype html><html lang="{html_lang}"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>{escape(ui('title', lang))}</title><link rel="stylesheet" href="/site.css"><style>
+body{{margin:0;color:#202c36;font:16px/1.65 system-ui,sans-serif;background:#f8fafb}}
+main{{max-width:740px;margin:32px auto;padding:0 20px}}article{{padding:20px;background:white;border:1px solid #dae1e5;border-radius:12px;margin:14px 0}}
+article:target{{border-color:#af2337}}h2{{font-size:19px;margin:0}}a{{color:#922537}}input,button{{font:inherit;border:1px solid #ccd5db;border-radius:7px;padding:6px 10px}}input{{max-width:70%}}
+.langsw{{display:flex;gap:6px;margin-bottom:16px}}.langsw-btn{{cursor:pointer;background:#fff}}.langsw-btn.on{{background:#89243b;color:#fff;border-color:#89243b}}
+</style>
+<main>{sw}<a href="/?lang={lang}">{escape(ui('back', lang))}</a><h1>{escape(ui('title', lang))}</h1>
+<form method="get" action="/knowledge"><input type="hidden" name="lang" value="{lang}">
+<label for="q">{escape(ui('search_label', lang))}</label>
+<input id="q" name="q" value="{escape(q, quote=True)}" placeholder="{escape(ui('search_ph', lang), quote=True)}"><button>{escape(ui('search_btn', lang))}</button></form>
+{''.join(cards) or '<p>'+escape(ui('none', lang))+'</p>'}<a href="/knowledge?lang={lang}">{escape(ui('all', lang))}</a></main></html>"""

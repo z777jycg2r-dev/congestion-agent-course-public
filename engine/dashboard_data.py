@@ -8,6 +8,7 @@
 - 全量 207 路与问答周对比的 12 路抽样是两套口径，绝不混算。
 - 按日 × 传感器 的 sum/cnt 支持「某天低速 Top10」；缺测用 cnt=0，NA 不是 0。
 """
+from datetime import date as calendar_date
 import hashlib
 import json
 import os
@@ -28,7 +29,8 @@ def _load(path, key):
             hit = _CACHE.get(key)
             if hit and hit[0] == (st.st_mtime_ns, st.st_size):
                 return hit[1]
-            raw = open(path, "rb").read()
+            with open(path, "rb") as stream:
+                raw = stream.read()
             d = json.loads(raw.decode("utf-8"))
             _CACHE[key] = ((st.st_mtime_ns, st.st_size), d)
             return d
@@ -54,7 +56,8 @@ def raw_bytes(path, key):
             hit = _CACHE.get(key + "_raw")
             if hit and hit[0] == (st.st_mtime_ns, st.st_size):
                 return hit[1]
-            raw = open(path, "rb").read()
+            with open(path, "rb") as stream:
+                raw = stream.read()
             _CACHE[key + "_raw"] = ((st.st_mtime_ns, st.st_size), raw)
             return raw
         except OSError:
@@ -141,7 +144,7 @@ def _rank(dy, i0, i1):
 
 def query(question="", *, metric="overview", date=None, date_from=None,
           date_to=None, sensor_id=None, top_n=10, pick=None, window_days=None,
-          select_n=None):
+          select_n=None, order=None, weekdays=()):
     """智能体唯一入口。pick="lowest" 时在 119 天里按观测速度找最低的连续 N 天窗口。
 
     metric 取值：
@@ -195,10 +198,12 @@ def query(question="", *, metric="overview", date=None, date_from=None,
         # 「连续最堵 N 天」：按窗口内有效观测算术均值找最低的一段。
         # 速度是原始数据实测，不是拥堵指数；口径见返回里的 caliber_note。
         n = int(window_days) if window_days else (i1 - i0 + 1)
-        n = min(max(n, 1), len(days))
+        if n > i1-i0+1:
+            return {"error":"指定范围不足所需天数"}
+        n = max(n, 1)
         if 1 <= n <= len(days):
             best, best_i = None, None
-            for s in range(0, len(days) - n + 1):
+            for s in range(i0, i1 - n + 2):
                 seg = dy["daily"][s:s + n]
                 tot = sum(sum(d["c"]) for d in seg)
                 if not tot:
@@ -254,20 +259,38 @@ def query(question="", *, metric="overview", date=None, date_from=None,
         k = min(max(int(select_n or 3), 1), len(days))
         cand = []
         for i in range(i0, i1 + 1):
+            if weekdays and calendar_date.fromisoformat(days[i]).weekday() not in weekdays:
+                continue
             x = st["daily"][i]
             exp = x.get("n_expected") or 0
             cand.append({"date": days[i], "mean": x.get("mean"),
                          "n_valid": x.get("n_valid"),
                          "n_expected": exp,
                          "coverage": round(x["n_valid"] / exp, 4) if exp else None})
-        cand.sort(key=lambda z: (z["mean"] if z["mean"] is not None else 1e9,
-                                 z["date"]))
+        # 2026-12-13：order=asc(默认,最堵/均速最低) / desc(最不堵/均速最高)。
+        # 修复"最堵"与"最不堵"返回同一批日期的语义错误。
+        _order = str(order or "asc").lower()
+        if _order not in ("asc", "desc"):
+            _order = "asc"
+        if _order == "asc":
+            cand.sort(key=lambda z: (z["mean"] if z["mean"] is not None else 1e9,
+                                     z["date"]))
+        else:
+            cand.sort(key=lambda z: (-(z["mean"] if z["mean"] is not None else -1e9),
+                                     z["date"]))
+        if not cand:
+            return {"error": "所选日期范围内没有匹配的日期"}
+        out["ranking_days"] = len(cand)
+        if weekdays:
+            out["weekdays"] = list(weekdays)
         out["ranked_days"] = cand[:k]
         out["select_n"] = k
+        out["order"] = _order
         out["coverage_threshold"] = None
         out["coverage_note"] = ("未按覆盖率剔除任何日期；覆盖率 = 当日有效观测数 / 当日预期槽数，"
                                "低覆盖日期可能受缺测影响，已在结果与趋势图中露出。")
-        out["ranked_by"] = "按每日有效观测均速升序（速度代理量，不等于拥堵结论）"
+        out["ranked_by"] = ("按每日有效观测均速%s（速度代理量，不等于拥堵结论）"
+                            % ("升序：越低越接近拥堵" if _order == "asc" else "降序：越高越接近畅通"))
         out["scope_label"] = "独立日期排名（%d 个日期，可不相邻）" % k
         out["caliber_note"] = ("看板只有原始观测速度，没有拥堵指数；"
                               "『最堵』按每日有效观测均速最低来理解，是速度代理量，"
@@ -290,8 +313,13 @@ def query(question="", *, metric="overview", date=None, date_from=None,
             x for x in st["daily"] if days[i0] <= x["label"] <= days[i1]]
         out["n_buckets"] = len(out["daily"])
     elif metric == "hourly":
-        out["hourly"] = st["hourly"]
-        out["n_buckets"] = len(out["hourly"])
+        from engine.evidence import profile
+        rows = profile(days[i0], days[i1], sensor_id)
+        if not rows:
+            return {"error":"未找到该传感器","sensor_id":sensor_id,"_trace":{"tool":"dashboard_stats"}}
+        out.update(hourly=rows, n_buckets=len(rows), sensor_id=sensor_id,
+                   hourly_scope="all_period" if is_all and sensor_id is None else "filtered",
+                   hourly_caliber="原始钟面小时，所选范围内有限正速度之和除以有效观测数，mph。空桶为 null。")
     elif metric == "top_lowest":
         r = _rank(dy, i0, i1) if not is_all else {
             # 全期产物用键 sensor，_rank 用 sensor_id → 统一为 sensor_id
@@ -324,8 +352,14 @@ def query(question="", *, metric="overview", date=None, date_from=None,
     out["_trace"] = {
         "tool": "dashboard_stats",
         "metric": metric,
+        # 2026-12-13：记录实际执行参数（含意图层补全后的值），不是原始默认值。
         "params": {"date": date, "date_from": date_from, "date_to": date_to,
-                   "sensor_id": sensor_id, "top_n": top_n},
+                   "sensor_id": sensor_id, "top_n": top_n,
+                   "metric": metric, "select_n": select_n, "order": order,
+                   "pick": pick, "window_days": window_days},
+        "effective_params": {"metric": metric, "select_n": select_n,
+                             "order": order, "date_from": days[i0],
+                             "date_to": days[i1], "n_days": n_days},
         "data_version": (st.get("source_md5") or "")[:12],
         "source_md5": st.get("source_md5"),
         "date_from": days[i0], "date_to": days[i1], "n_days": n_days,
