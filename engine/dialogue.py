@@ -147,7 +147,7 @@ def rank_edit(scope, q, old, act):
     )
 
 
-def resolve(state):
+def resolve(state, *, observation=None):
     """Bind omissions once. An invalid or ambiguous edit may only ask for input."""
     scope, q, last = state["scope"], state["question"], state["last"]
     act = state["plan"].get("act")
@@ -174,7 +174,7 @@ def resolve(state):
         # The legacy sensor validator retains the pending day separately.
         # It supersedes the most recent successful measurement on correction.
         draft = {"date": last["pending_day"], "missing_subject": True}
-    prior = old if old.get("kind") == "observed_speed" else {}
+    prior = old if old.get("kind") == "observed_speed" else (observation or {})
     network, clear = NETWORK.search(q), ALL_DAY.search(q)
     same_window = re.search(r"同一?时段|同一?时间|这个时段|这个小时|那个小时|same (?:time|hour)", q, re.I)
     focus = last.get("hour_focus") if same_window else None

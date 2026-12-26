@@ -759,7 +759,7 @@ def _code_build():
                     "engine/road_search.py","engine/hourly_speed.py","engine/evidence.py",
                     "static/vendor/maplibre-gl.js","static/vendor/maplibre-gl.css",
                     "static/vendor/chart.umd.js","engine/observations.py",
-                    "engine/direct_queries.py","engine/i18n_answer.py","engine/road_flow.py","engine/speed_metrics.py", "engine/result_tools.py", "engine/dialogue.py", "engine/task_graph.py", "engine/turn_plan.py", "engine/turn_state.py", "engine/turns.py", "engine/verified_query.py", "engine/turn_view.py", "engine/reply_state.py", "engine/conversation.py",
+                    "engine/direct_queries.py","engine/i18n_answer.py","engine/road_flow.py","engine/speed_metrics.py", "engine/result_tools.py", "engine/dialogue.py", "engine/task_graph.py", "resources/cities.txt", "engine/weekly_diagnosis.py", "engine/road_decision.py", "engine/knowledge_graph.py", "engine/diagnostic_advice.py", "engine/turn_plan.py", "engine/turn_state.py", "engine/turns.py", "engine/verified_query.py", "engine/turn_view.py", "engine/reply_state.py", "engine/conversation.py",
                     "engine/grounded.py","engine/retrieval.py","engine/traffic_notes.py","data/topic_vectors.npz","requirements.txt",
                     "i18n_vi.json","data/evidence.sqlite","data/metr_la_tsl/nearest_roads.json"):
             p = os.path.join(base, rel)
@@ -1649,8 +1649,19 @@ class Handler(BaseHTTPRequestHandler):
         last = getattr(self.agent, "_last", {}).get(session_id) or {}
         rid = last.get("result_id")
         requested = raw.get("result_id") if isinstance(raw, dict) else None
-        if (session_id and rid and last.get("recorded_at") and
-                (last.get("tool")=="verified_query" or last.get("tool") in _action_plan.MAP_CAPABLE_TOOLS)):
+        if last.get("tool") in ("verified_query", "weekly_diagnosis") and requested and requested != rid:
+            # A read-only projection can have a different first parent from
+            # the latest query. Allow exactly the handle returned to this
+            # session, without handing it the active card's UI capabilities.
+            displayed = (
+                last.get("tool") == "verified_query"
+                and requested == last.get("displayed_result_id")
+                and any(s.get("id") == requested for s in last.get("snapshots", ()))
+                and _time.time() - last.get("recorded_at", 0) <= _RESULT_TTL_SEC
+            )
+            trusted_context = None if displayed else {"invalid_reference": True}
+        elif (session_id and rid and last.get("recorded_at") and
+                (last.get("tool") in ("verified_query","weekly_diagnosis") or last.get("tool") in _action_plan.MAP_CAPABLE_TOOLS)):
             if (requested and requested != rid) or last.get("pending_scope"):
                 trusted_context = None
             elif trusted_context and trusted_context.get("result_id")==rid:
@@ -1661,7 +1672,9 @@ class Handler(BaseHTTPRequestHandler):
                              tool=last["tool"], question=last.get("question"), answer=last.get("answer_head"))
                 trusted_context = dict(result_id=rid, tool=entry["tool"], question=entry["question"], entry=entry)
             else:
-                trusted_context = None
+                # Absence permits session-local resolution. An expired reference
+                # explicitly denies it, even if the planner selects another route.
+                trusted_context = {"invalid_reference": True}
         if not q.strip():
             # 空问题必须明确报错：静默当成「没匹配到工具」会让人误以为模型听不懂话
             self._send(400, {"error": "empty question: POST JSON {'q': '...'}"})
@@ -1692,7 +1705,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, _action_response(q, trusted_context))
             return
         if (not _unified and not new_query and _action_plan.has_operation_intent(q) and
-                _action_plan.has_explicit_context(q) and trusted_context is None):
+                _action_plan.has_explicit_context(q) and not (trusted_context or {}).get("result_id")):
             self._send(200, _action_clarification(
                 {"code": "missing_context", "message": "上一份结果不存在或已过期"},
                 q, None))
@@ -1769,7 +1782,7 @@ class Handler(BaseHTTPRequestHandler):
                      _b52_res.get("kind") in ("unmatched", "out_of_range"))
         if "res" in captured and not _b52_skip:
             rid = _store_result({
-                "result_id": out.get("result_id") if out.get("via") in ("structured-turn","day-map","forecast") else None,
+                "result_id": out.get("result_id") if out.get("via") in ("structured-turn","day-map","forecast","road-decision") else None,
                 "question": q, "tool": captured["tool"], "res": captured["res"],
                 "answer": out.get("answer"),
                 "result": out.get("result"), "trace": out.get("trace"),

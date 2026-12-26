@@ -1755,6 +1755,17 @@ function csvOf(d,q){
 }
 function evidenceText(d){
   const r=d.result||{},e=r.evidence;
+  if(r.kind==='road_week'){
+    const coverage=threadLabel('有效测点小时配对','Paired sensor-hours','Cặp cảm biến–giờ');
+    const scope=threadLabel('按最近道路分组，原始钟面，小时均速等权。','Nearest-road labels, source clock, equal weights per sensor-hour.','Nhãn đường gần nhất, giờ gốc, trọng số từng cặp bằng nhau.');
+    const clock=h=>String(h).padStart(2,'0')+':00';
+    return [r.source+' · '+r.mapping+' · '+scope,
+      clock(r.start_hour)+'–'+clock(r.end_hour),
+      ...r.items.filter(x=>x.peak?.drop>0).map(x=>x.name+' · '+clock(x.peak.hour)+'–'+clock(x.peak.hour+1)+' · '+coverage+' '+x.peak.pairs+'/'+x.peak.expected_pairs),
+      r.previous_start+' – '+r.previous_end+' → '+r.current_start+' – '+r.current_end,
+      ...r.items.map(x=>x.name+' · '+coverage+' '+x.pairs+'/'+x.expected_pairs+' · '+x.previous.toFixed(4)+' − '+x.current.toFixed(4)+' ≈ '+x.drop.toFixed(4)+' mph'),
+      ...(d.trace?.graph_paths||[]).map(path=>path.join(' → '))];
+  }
   if(d.tool==='observed_speed'){
     const sum=r.hourly.reduce((total,row)=>total+row.total,0);
     return [r.date+' · '+r.scope_label+' · METR-LA.h5',
@@ -1788,6 +1799,11 @@ const methodNotes={
   compare_periods:[['weeks','周度恶化与绝对拥堵']],retrieve_measures:[['measures','措施模板与适用条件']]
 };
 function notesFor(d){
+  if(d.result?.kind==='road_week'){
+    return [['speed',threadLabel('小时均速','Hourly speed','Tốc độ theo giờ')],
+      ['roads',threadLabel('最近道路','Nearest road','Đường gần nhất')],
+      ...(d.result.citations||[]).filter(c=>c.id!=="road_week").map(c=>[c.id,c.title])];
+  }
   const notes=(methodNotes[d.tool]||[]).filter(([id])=>id!=='roads'||d.result?.road);
   if(d.tool==='retrieve_measures' && d.result?.matches?.some(m=>m.id==='M01'))
     notes.push(['signals','SUMO 感应信号手册']);

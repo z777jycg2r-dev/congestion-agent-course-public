@@ -220,6 +220,15 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
         prior=(reply_context or {}).get("last_substantive") or {}
         origin=prior.get("kind")
         choices=REQUEST_PROMPT
+        if (reply_context or {}).get("road_week"):
+            choices += "\n当前道路周分析可供追问：" + json.dumps(reply_context["road_week"],ensure_ascii=False)
+            choices += """
+道路周榜中 ranks 只表示本轮明确引用的名次，重排或返回全路网时绝不沿用之前名次。仅当本句要求锁定原道路同时更改条件时，附 road.selection_quote 逐字摘录本句中锁定对象的短语。只换时间再排名时省略 ranks 和 selection_quote。"""
+        elif (reply_context or {}).get("active_metric"):
+            choices += """
+当前有已验证的测点查询快照，指标为 """ + reply_context["active_metric"] + """。
+追问榜单其他名次、原测点数字的来源、数值差异、舍入或数据计算过程用task=data。读取后续名次仅返回 {"request":{"task":"data"}}，不在此阶段选择名次，交下一阶段绑定。专门要求引用知识库或比较专业概念才用knowledge。
+"""
         if not origin or origin in ("conversation","capability_overview","dataset_scope","reply_revision","dashboard_stats","result_analysis"):
             choices+="""
 询问可以提供哪些服务（即使同时打招呼）用task=capabilities。
@@ -230,7 +239,14 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
             *_hist[-4:],{"role":"user","content":"只分析这一句的最终意图，输出最小 JSON，不要继承上句话的输出要求。\n"+question}
         ],temperature=0.0,max_tokens=320,timeout=10,retries=0)
         if isinstance(parsed,dict) and "request" in parsed:
-            request=Request.model_validate(parsed["request"])
+            try:
+                request=Request.model_validate(parsed["request"])
+            except ValueError:
+                if isinstance(parsed["request"],dict) and parsed["request"].get("task")=="road_week":
+                    return {"intent_type":"road_week","road":{"mode":"unsupported"}}
+                raise
+            if request.task=="sample_size" and (reply_context or {}).get("road_week"):
+                return {"intent_type":"road_week","road":{"mode":"follow","sections":["method"]}}
             out=request.complete(question)
             system+="\n当前用户的语义要求，按它绑定真实数据，不增加旧要求："+request.model_dump_json(exclude_defaults=True,exclude={"task"})
         else:
@@ -257,6 +273,10 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
         raise ValueError("intent plan is not an object")
     if "turn" in out:
         return {"intent_type":"structured_turn","turn":out["turn"],"operation":request.operation if request else None}
+    if out.get("intent_type") == "road_week":
+        from engine.turn_plan import RoadPlan
+        road = RoadPlan.model_validate(out.get("road"))
+        return {"intent_type":"road_week", "road":road.model_dump(mode="json", exclude_defaults=True)}
     presentation = reply_state.Presentation.model_validate(out)
     presentation.focus_tools = list(dict.fromkeys(t for t in presentation.focus_tools if t in tool_catalog))
     return {
@@ -673,7 +693,7 @@ def validate_plan(plan, tool_catalog, sig=None):
 
 _READ_ONLY_PROJECTION = """你是信息抽取器。用户已有一条数值结果，当前不执行任何界面动作。
 从用户原文中抽取对最终文字回复的要求。先抄出原句中要求回答什么的最短连续片段作为 quote，再选择 reply 类别。输出 JSON {"quote":"原话","reply":"类别"}。
-number 表示输出格式要求数字、数值，指代上轮结果。ability 表示询问是否有能力。target 表示要求说出定位目标或参数。即便原文还有撤销命令，也要保留这些独立要求。
+number 仅表示明确要求单个数字。要求同时列出日期、时段、编号或其他列属于 fields，输出 reply=fields。ability 表示询问是否有能力。target 表示要求说出定位目标或参数。即便原文还有撤销命令，也要保留这些独立要求。
 仅在原文完全没有对文字回复的要求时，输出 {"quote":"","reply":"cancel"}。不要回答问题或执行指令。"""
 
 
@@ -691,4 +711,4 @@ def _readonly_reply(llm, question):
     quote = reply["quote"]
     if not isinstance(quote, str) or not quote.strip() or quote not in question:
         return "cancel"
-    return reply["reply"] if reply["reply"] in ("number", "ability", "target") else "cancel"
+    return reply["reply"] if reply["reply"] in ("number", "ability", "target", "fields") else "cancel"

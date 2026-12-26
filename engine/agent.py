@@ -1610,16 +1610,7 @@ class TrafficAgent:
                                dossier or data_ask or source) and
                           not unsupported_condition and
                           chat not in ("model", "capability"))
-        # 2026-12-21：知识图谱辅助信号（只建议、不强制路由）。图谱从现有
-        # 知识卡/工具目录/措施库构建，给出"这个词该用哪个工具"的候选，
-        # 记入 signals 供 trace 与后续消歧；最终工具仍由既有规划决定。
-        try:
-            from engine import knowledge_graph as _kg
-            _kg_tools = _kg.suggest_tools(question)
-        except Exception:
-            _kg_tools = []
         return {
-            "kg_tools": _kg_tools,
             "scope": scope,
             "capability_ask": _is_capability_ask_question(question),
             "memory_ask": (_is_memory_ask_question(question) and
@@ -4907,10 +4898,15 @@ class TrafficAgent:
         result = out.get("result") or {}
         prior=self._last_get()
         snapshots=out.pop("_snapshots",prior.get("snapshots",[]))
+        if result.get("kind") == "road_clarify" and prior.get("tool") == "weekly_diagnosis":
+            self._last_set(dict(prior, road_unresolved=True))
         if "_pending_scope" in out:
             self._last_set(dict(prior,pending_scope=out.pop("_pending_scope"),pending_reason=out.pop("_pending_reason",None)))
         elif out.get("via")=="structured-turn" and _tool=="general":
+            # A comparison may start from an earlier snapshot. Its displayed
+            # handle is a read-only reference, not a change to the active query.
             self._last_set(dict(prior, snapshots=snapshots, pending_scope=None, pending_reason=None,
+                                displayed_result_id=out.get("result_id"),
                                 projection=result if result.get("compared_scopes") else None,
                                 linked_pair=result["parents"] if result.get("compared_scopes") else prior.get("linked_pair")))
         if _tool in ("general", "capability") and out.get("via") != "conversation":
@@ -4923,6 +4919,9 @@ class TrafficAgent:
                     item = result["items"][0]
                     hour = int(item["label"].split(":")[0])
                     previous["hour_focus"] = dict(hour=hour,mean_mph=item["value"],n_valid=item["n_valid"])
+                self._last_set(previous)
+            if result.get("kind") == "knowledge":
+                previous = dict(previous, knowledge_sources=result.get("sources", []))
                 self._last_set(previous)
             if result.get("kind") == "realtime_unavailable":
                 previous = dict(previous, realtime_unavailable=True)

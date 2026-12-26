@@ -106,6 +106,14 @@ def load_context(state: UnifiedState) -> Dict[str, Any]:
     history = reply_state.history_messages(saved)
     from engine.turns import bind_checkpoint, context
     last = bind_checkpoint(dict(agent._last_get() or {}), getattr(agent, "ds", None))
+    ctx = getattr(getattr(agent, "_local", None), "action_context", None)
+    # An explicitly rejected reference cannot silently bind to another active
+    # snapshot through the structured planner, a legacy tool or an explanation.
+    # Hide this turn's data context without deleting the session's valid card.
+    if last.get("tool") == "verified_query" and ctx and (
+        ctx.get("invalid_reference") or ctx.get("result_id") != last.get("result_id")
+    ):
+        last, history, previous = {}, [], {}
     next_state = {"history": history, "last": last, "attempts": 0}
     merged = dict(state)
     merged.update(next_state)
@@ -120,7 +128,6 @@ def load_context(state: UnifiedState) -> Dict[str, Any]:
     profile = "本轮解析约束（优先于历史，空值表示未知）：" + scope.model_dump_json(exclude_none=True) + "\n" + profile
     # Only the current session's verified checkpoint can back a read. Never
     # mix a stale browser card ID with another query's numbers.
-    ctx = getattr(getattr(agent, "_local", None), "action_context", None)
     views = {}
     if (scope.can_replay() and not any(last.get(k) for k in ("pending_day","pending_map","road_search"))
             and (not ctx or ctx.get("result_id") == last.get("result_id"))):
@@ -253,6 +260,26 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
     # Do not allow an edit to replay an old answer under a new query scope.
     candidate = state["plan"]
     snapshots = state["last"].get("snapshots")
+    if candidate.get("intent_type") == "result_action" and (
+        getattr(getattr(state["agent"], "_local", None), "action_context", None) or {}
+    ).get("invalid_reference"):
+        return {"error": {"code": "needs_user", "message": "指定结果已失效，请选择有效结果。"}}
+    if state["last"].get("tool") == "weekly_diagnosis" and candidate.get("intent_type") == "result_action":
+        ctx = getattr(state["agent"]._local, "action_context", None) or {}
+        if (ctx.get("invalid_reference") or state["last"].get("road_unresolved")
+                or ctx.get("result_id") != state["last"].get("result_id")):
+            return {"error":{"code":"needs_user","message":"无法绑定当前道路周分析结果。"}}
+    if candidate.get("intent_type") == "road_week":
+        return {"validated": candidate, "error": None}
+    if candidate.get("intent_type") == "knowledge":
+        if (state["last"].get("tool") == "weekly_diagnosis"
+                and knowledge.references_weekly_method(state["question"])):
+            # Use the actual analytical method behind this result. A similar
+            # weekly-index definition would cite the wrong measure and cohort.
+            return {"validated":{"intent_type":"road_week","road":{"mode":"follow","sections":["method"]}},
+                    "error":None}
+        # Definitions and source requests have no sensor/date slots to fill.
+        return _validate(state)
     if getattr(getattr(state["agent"], "ds", None), "source", None) == "METR-LA":
         from engine import auxiliary, road_search
         last = state["last"]
@@ -269,6 +296,14 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
                 return {"output":auxiliary.forecast(state,candidate.get("params",{})),"error":None}
             except ValueError as exc:
                 return {"error":{"code":"needs_user","message":str(exc)}}
+    if snapshots and candidate.get("intent_type") == "query_tool":
+        from engine.turn_state import observation_turn
+        bound = observation_turn(state)
+        if bound:
+            if (candidate.get("params") or {}).get("output") in ("map", "dashboard"):
+                return {"error": {"code": "unbound_view" if state["attempts"] < 2 else "needs_user",
+                        "message": "请用结构化 turn 绑定当前查询快照，区分读取数据和实际执行界面操作。"}}
+            return validate(dict(state, plan={"intent_type": "structured_turn", "turn": bound}))
     # Bind a planned comparison to the session-owned ranked view before
     # attempting to interpret it as a new query. The view is provided only
     # for an unchanged scope and matching card ID.
@@ -542,11 +577,11 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
         if active in state["views"] or len(state["views"]) == 1:
             proposed = dict(proposed, intent_type="query_tool", tool="analyze_result",
                             params=dict(view=active if active in state["views"] else next(iter(state["views"])),op="basis"))
-    if (proposed.get("intent_type") == "knowledge" and state["views"]
+    if (proposed.get("intent_type") == "knowledge" and (state["views"] or last.get("snapshots"))
             and knowledge.lookup_terms(question) is None and state["attempts"] == 1):
         return {"validated": None, "error": {
             "code": "no_retrieval_target",
-            "message": "知识库没有匹配的检索对象。若在比较已列数据，用 analyze_result。"
+            "message": "知识库没有匹配的检索对象。有快照时解释读数、差值由来用 turn.op=explain 和 subject 指定测点。其他旧结果才用 analyze_result。"
                        "两个周榜是否同一测点用 leaders。不可从数据推出原因，无法回答就澄清。"}}
     if proposed.get("tool") == "analyze_result":
         return validate_read(state, proposed, signals)
@@ -687,6 +722,8 @@ def route_after_validate(state: UnifiedState) -> str:
         return "repair_plan"
     if not error and state.get("output"):
         return "present"
+    if not error and (state.get("validated") or {}).get("intent_type") == "road_week":
+        return "road_decision"
     if not error and state.get("turn"):
         return "structured_turn"
     if not error and state.get("jobs"):
@@ -821,7 +858,10 @@ def structured_turn(state):
 
 
 def _compile():
+    from engine.road_decision import decide
     graph = StateGraph(UnifiedState)
+    graph.add_node("road_decision", measured("road_decision", decide))
+    graph.add_edge("road_decision", END)
     graph.add_node("structured_turn", measured("structured_turn", structured_turn))
     graph.add_edge("structured_turn", END)
     graph.add_node("load_context", measured("load_context", load_context))
@@ -842,7 +882,7 @@ def _compile():
     graph.add_edge("load_context", "model_plan")
     graph.add_edge("model_plan", "validate")
     graph.add_conditional_edges("validate", route_after_validate,
-                                ["repair_plan", "execute", "read_result", "execute_task", "conversation", "present","structured_turn"])
+                                ["repair_plan", "execute", "read_result", "execute_task", "conversation", "present","structured_turn","road_decision"])
     graph.add_edge("conversation", "present")
     graph.add_edge("repair_plan", "validate")
     graph.add_conditional_edges("execute", lambda s: "read_result" if s.get("messages") else "present",
