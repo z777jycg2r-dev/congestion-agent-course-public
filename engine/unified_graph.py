@@ -14,7 +14,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 from pydantic import ValidationError
 
-from engine import action_plan, dialogue, day_constraints, intent_planner, knowledge, query_scope, result_tools, task_graph, reply_state
+from engine import action_plan, dialogue, grounded, day_constraints, intent_planner, knowledge, query_scope, result_tools, task_graph, reply_state
 
 
 class UnifiedState(TypedDict, total=False):
@@ -106,6 +106,8 @@ def load_context(state: UnifiedState) -> Dict[str, Any]:
     history = reply_state.history_messages(saved)
     from engine.turns import bind_checkpoint, context
     last = bind_checkpoint(dict(agent._last_get() or {}), getattr(agent, "ds", None))
+    if last.get("tool")=="weekly_diagnosis" and last.get("active_result_id"):
+        last=dict(last,result_id=last["active_result_id"])
     ctx = getattr(getattr(agent, "_local", None), "action_context", None)
     # An explicitly rejected reference cannot silently bind to another active
     # snapshot through the structured planner, a legacy tool or an explanation.
@@ -259,6 +261,38 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
         return {}
     # Do not allow an edit to replay an old answer under a new query scope.
     candidate = state["plan"]
+    if candidate.get("intent_type") == "navigate":
+        target = candidate.get("target")
+        if (not isinstance(target, str) or target not in action_plan.VIEW_ACTIONS
+                or candidate.keys() - {"intent_type", "target", "confidence", "params"}
+                or candidate.get("params") not in (None, {})):
+            return {"error": {"code": "needs_user", "message": "Invalid page."}}
+        action = action_plan.VIEW_ACTIONS[target]
+        needs_binding = action_plan.requires_view_binding(state["question"], state["scope"], state["signals"])
+        if needs_binding and target == "map":
+            # A model-selected view may have an explicit selection. Lower an
+            # unambiguous calendar slice to the same typed query used by the
+            # data planner. No permission carries over from the page plan.
+            ctx = getattr(getattr(state["agent"], "_local", None), "action_context", None) or {}
+            raw = query_scope.extract(state["question"], bind_clock=True)
+            extra = raw.model_dump(exclude_defaults=True, exclude={"start", "end", "hours"})
+            if (not ctx.get("invalid_reference") and not extra and raw.start
+                    and raw.start == raw.end and raw.hours and raw.hours[1] == raw.hours[0]+1
+                    and not any(state["signals"].get(k) for k in dialogue.BLOCK)
+                    and not result_tools.positions_in(state["question"])):
+                day = raw.start.isoformat()
+                turn = dict(op="query", change=dict(metric="speed", day=day, group="network",
+                                                    hours=list(raw.hours)),
+                            ui=dict(mode="execute", target=target, day=day))
+                return validate(dict(state, plan=dict(intent_type="structured_turn", turn=turn)))
+        if needs_binding or not action_plan.authorized(
+            state["agent"].llm, state["question"], action, page_only=True
+        ):
+            out = action_plan.declined_view(state["lang"], candidate, needs_binding=needs_binding)
+            return {"output": out, "error": None}
+        out = action_plan.open_view(target, state["lang"])
+        out["trace"]["intent_plan"] = candidate
+        return {"output": out, "validated": candidate, "confirmed_action": action, "error": None}
     snapshots = state["last"].get("snapshots")
     if candidate.get("intent_type") == "result_action" and (
         getattr(getattr(state["agent"], "_local", None), "action_context", None) or {}
@@ -578,6 +612,10 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
             proposed = dict(proposed, intent_type="query_tool", tool="analyze_result",
                             params=dict(view=active if active in state["views"] else next(iter(state["views"])),op="basis"))
     if (proposed.get("intent_type") == "knowledge" and (state["views"] or last.get("snapshots"))
+            # The scope of a verified observation is also a grounding source.
+            # Absence of lexical card matches must not overwrite a semantic
+            # request about what can be inferred from that observation.
+            and grounded.observation_scope(last) is None
             and knowledge.lookup_terms(question) is None and state["attempts"] == 1):
         return {"validated": None, "error": {
             "code": "no_retrieval_target",
@@ -692,6 +730,20 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
                  "message": "model plan failed validation after one repair",
                  "validation_error": error}
         validated = None
+    # Bind intervention retrieval to the analytical product that owns the
+    # active evidence. Never pass model-authored "known_evidence" as observed
+    # data, or let the legacy index sample replace a paired speed cohort.
+    if (not error and validated and last.get("tool") == "weekly_diagnosis"
+            and (last.get("result") or {}).get("kind") == "road_week"):
+        sections = None
+        if validated.get("intent_type") == "query_tool" and validated.get("tool") == "retrieve_measures":
+            sections = ["advice", "explain"]
+        elif validated.get("intent_type") == "knowledge":
+            sections = knowledge.weekly_binding(state["agent"].llm, question, last["result"].get("road_context") or {})
+        if sections:
+            validated = dict(intent_type="road_week",
+                             proposed_tool=validated.get("tool") or validated["intent_type"],
+                             road=dict(mode="follow", operation="inspect", sections=sections))
     if validated and proposed != state.get("plan"):
         validated["scope_adjusted"] = True
         validated["proposed_tool"] = (state.get("plan") or {}).get("tool")
@@ -814,6 +866,9 @@ def present(state):
         text = None if out.get("answer") else result_tools.summary(out, state["lang"], detail, state["question"])
         if text and not out.get("answer"):
             out = dict(out, answer=text, synth_via="verified-facts")
+    if (out.get("result") or {}).get("kind")=="road_week" and out.get("via")=="road-decision":
+        from engine.road_answer import compose
+        out = compose(state,out)
     if (out.get("trace") or {}).get("analysis_status") == "unavailable":
         out["answer"] += "\n\n" + analysis_note(state["lang"])
     if state.get("views") and (out.get("result") or {}).get("kind") == "intent_clarify":
@@ -861,9 +916,9 @@ def _compile():
     from engine.road_decision import decide
     graph = StateGraph(UnifiedState)
     graph.add_node("road_decision", measured("road_decision", decide))
-    graph.add_edge("road_decision", END)
+    graph.add_edge("road_decision", "present")
     graph.add_node("structured_turn", measured("structured_turn", structured_turn))
-    graph.add_edge("structured_turn", END)
+    graph.add_edge("structured_turn", "present")
     graph.add_node("load_context", measured("load_context", load_context))
     graph.add_node("model_plan", measured("model_plan", model_plan))
     graph.add_node("validate", measured("validate", validate))
@@ -926,6 +981,7 @@ def run_unified(agent, question, lang="zh", road_context=None):
     if actions:
         approved = len(actions)==1 and (actions[0]["type"]==state.get("confirmed_action") or action_plan.authorized(
             agent.llm, question, actions[0]["type"], condition=trace.get("condition"),
+            context=state.get("last"), command=actions[0],
             geographic=actions[0]["type"]=="open_map" and bool(actions[0].get("date"))))
         trace["action_authorized"] = approved
         if not approved:
@@ -935,7 +991,12 @@ def run_unified(agent, question, lang="zh", road_context=None):
     act = (state.get("plan") or {}).get("act")
     if act in dialogue.ACTS:
         trace["dialogue_act"] = act
-    trace["query_scope"] = state["scope"].model_dump(mode="json", exclude_none=True)
+    if result.get("kind")=="road_week":
+        context=result["road_context"]
+        trace["observed_scope"]=state["scope"].model_dump(mode="json",exclude_defaults=True)
+        trace["query_scope"]={key:context.get(key) for key in ("hours","weekdays","include_dates","exclude_dates")}
+    else:
+        trace["query_scope"] = state["scope"].model_dump(mode="json", exclude_none=True)
     trace.update({
         "orchestrator": "langgraph",
         "steps": state["events"],

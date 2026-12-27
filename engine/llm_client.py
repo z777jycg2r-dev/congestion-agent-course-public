@@ -11,6 +11,7 @@
 """
 
 import json
+from contextvars import ContextVar
 import os
 import urllib.error
 import urllib.request
@@ -109,6 +110,14 @@ def _extract_json(text: str):
 
 
 class SJTUClient:
+    @property
+    def last_finish_reason(self):
+        return self._finish_reason.get()
+
+    @last_finish_reason.setter
+    def last_finish_reason(self, reason):
+        self._finish_reason.set(reason)
+
     def __init__(self, api_key=None, base_url=None, model=None):
         provider, cfg_key, cfg_base, cfg_model = provider_config()
         self.provider = provider
@@ -119,7 +128,9 @@ class SJTUClient:
             raise RuntimeError(
                 "缺少 API 密钥（LLM_PROVIDER=%s，检查环境变量或托管端配置）" % provider)
         self.client_impl = "openai-sdk" if OpenAI is not None else "urllib-fallback"
-        self.last_finish_reason = None
+        # One provider instance serves concurrent sessions. A different user's
+        # completion must not decide whether this answer was truncated.
+        self._finish_reason = ContextVar("finish_reason", default=None)
         self._sdk = (OpenAI(api_key=self.api_key, base_url=self.base_url,
                             timeout=60, max_retries=0) if OpenAI is not None else None)
 

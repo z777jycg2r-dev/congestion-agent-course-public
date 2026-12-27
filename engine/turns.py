@@ -4,7 +4,8 @@ import json
 from math import isfinite
 from uuid import uuid4
 
-from engine import turn_state, turn_view, verified_query
+from engine import query_scope, turn_state, turn_view, verified_query
+from engine.action_plan import VIEW_ACTIONS
 from engine.turn_plan import Query, Turn
 from engine.turn_view import local
 
@@ -173,7 +174,9 @@ def fail(state, reason, pending=None):
         "result": {"kind": "constraint_error", "needs_user": True},
         "trace": {
             "constraint_error": reason,
-            "query_executed": bool(message and not blocked and reason != "outside coverage"),
+            "query_executed": bool(
+                message and not blocked and reason != "outside coverage"
+            ),
             **({"blocked_by": "pending scope"} if blocked else {}),
         },
         "_pending_reason": reason if message else state["last"].get("pending_reason"),
@@ -227,8 +230,16 @@ def view_query(state, plan, raw):
     if plan.op != "ui" or ui.mode != "execute" or ui.target != "dashboard":
         return None
     if (
-        raw.relative or raw.hours or raw.sensor or raw.sensors or raw.roads
-        or ui.sensor or ui.position or plan.subject or plan.positions or plan.subjects
+        raw.relative
+        or raw.hours
+        or raw.sensor
+        or raw.sensors
+        or raw.roads
+        or ui.sensor
+        or ui.position
+        or plan.subject
+        or plan.positions
+        or plan.subjects
     ):
         raise ValueError("dashboard requires an unfiltered day")
     day = raw.start
@@ -243,6 +254,10 @@ def view_query(state, plan, raw):
 
 
 def target(ui, snap, chosen):
+    """Resolve only result-bound views. Page navigation bypasses snapshots."""
+    action = VIEW_ACTIONS.get(ui.target)
+    if not action:
+        raise ValueError("unsupported view")
     scope = snap["scope"]
     if scope["metric"] != "speed":
         raise ValueError("no daily layer")
@@ -251,18 +266,25 @@ def target(ui, snap, chosen):
         if ui.sensor or ui.position or (ui.day and ui.day.isoformat() != day):
             raise ValueError("dashboard is network daily")
         if ui.mode == "execute" and (
-            scope["group"] != "network" or scope["hours"] or scope["sensor"]
+            scope["group"] != "network"
+            or scope["hours"]
+            or scope["sensor"]
+            or scope.get("sensors")
         ):
             raise ValueError("dashboard result must cover the network day")
-        return {"type": "open_dashboard", "date": day}
+        return {"type": action, "date": day}
     if ui.day and ui.day.isoformat() != day:
         raise ValueError("map date mismatch")
+    hours = scope["hours"]
+    if hours and (not 0 <= hours[0] < 24 or hours[1] != hours[0] + 1):
+        raise ValueError("map needs one hour")
     if scope["group"] == "network" and not scope["sensor"]:
-        if ui.sensor or ui.position or scope["hours"]:
-            raise ValueError("network map needs a whole day")
-        return dict(
-            type="open_map", tool="observed_speed", date=day, projection="daily"
-        )
+        if ui.sensor or ui.position or scope.get("sensors"):
+            raise ValueError("network map has no selected sensor")
+        if hours:
+            return dict(type=action, tool="observed_speed", date=day,
+                        hour=hours[0], projection="hour")
+        return dict(type=action, tool="observed_speed", date=day, projection="daily")
     position = ui.position or chosen[0]
     if position > len(snap["rows"]):
         raise ValueError("missing position")
@@ -271,11 +293,8 @@ def target(ui, snap, chosen):
         row = next((r for r in snap["rows"] if r["sensor"] == ui.sensor), None)
     if not row or not row["sensor"] or ui.sensor and ui.sensor != row["sensor"]:
         raise ValueError("missing sensor")
-    hours = scope["hours"]
-    if hours and hours[1] - hours[0] != 1:
-        raise ValueError("map needs one hour")
     return {
-        "type": "open_map",
+        "type": action,
         "tool": "observed_speed",
         "date": day,
         "sensor_id": row["sensor"],
@@ -288,6 +307,89 @@ def select(snap, positions):
     if any(i < 1 or i > len(snap["rows"]) for i in positions):
         raise ValueError("rank out of bounds")
     return [snap["rows"][i - 1] for i in positions]
+
+
+def _information(plan, field, answer, **evidence):
+    """A read-only reply never becomes a new result card or active snapshot."""
+    return dict(
+        tool="general",
+        via="fact-projection",
+        synth_via="verified-facts",
+        answer=answer,
+        actions=[],
+        result=dict(kind="information", field=field),
+        trace=dict(
+            query_executed=False,
+            intent_plan=plan.model_dump(mode="json", exclude_unset=True),
+            **evidence,
+        ),
+    )
+
+
+def _weekly_map_info(state, plan):
+    """Explain the stored ranking without converting a road rank to a sensor."""
+    from engine import geo, result_tools
+
+    last, agent = state["last"], state["agent"]
+    parent = last.get("result") or {}
+    rid = last.get("result_id")
+    ctx = getattr(getattr(agent, "_local", None), "action_context", None) or {}
+    if (
+        not rid
+        or plan.source not in ("active", rid)
+        or parent.get("kind") != "road_week"
+        or not parent.get("road_context")
+        or agent.ds.source != "METR-LA"
+        or parent.get("version") != agent.ds.version
+        or ctx.get("invalid_reference")
+        or ctx.get("result_id", rid) != rid
+        or last.get("pending_scope")
+        or last.get("road_unresolved")
+    ):
+        raise ValueError("unbound weekly result")
+
+    # Only resolve ordinals after the planner has selected a read-only map question.
+    ranks = [plan.ui.position] if plan.ui.position else plan.positions
+    if not ranks:
+        ranks = result_tools.positions_in(state["question"])
+    ranking = {row["rank"]: row for row in parent.get("ranking", [])}
+    if any(rank not in ranking for rank in ranks):
+        raise ValueError("unknown road rank")
+    rows = [ranking[i] for i in ranks] if ranks else parent.get("items", [])
+    if not rows:
+        raise ValueError("empty road selection")
+    lang = state["lang"]
+    names = ", ".join(
+        f"{r['name']} ({r['sites']} "
+        + local(lang, "个测点", "sensors", "cảm biến")
+        + ")"
+        for r in rows
+    )
+    window = geo.load_network()["meta"]["window"]
+    period = f"{window['label']} ({window['start'][:10]} – {window['end'][:10]})"
+    weeks = (
+        f"{parent['previous_start']} – {parent['previous_end']} → "
+        f"{parent['current_start']} – {parent['current_end']}"
+    )
+    answer = local(
+        lang,
+        f"{names} 的周排名按邻近测点两周配对均速的降幅计算（{weeks}），不能把整条道路或周降幅直接标在地图上。"
+        f"默认地图按 {period} 汇总各测点同一小时的拥堵指数。要核对实测速度，需指定日期和测点，可再选一个小时。路名仅表示就近匹配。",
+        f"The weekly ranking for {names} compares paired mean speeds across nearby sensors ({weeks}). "
+        f"The map cannot plot the whole road or its weekly drop. It shows each sensor’s hourly congestion index averaged over {period}. "
+        "For observed speeds, choose a date and sensor, then an hour if needed. Road names indicate proximity only.",
+        f"Thứ hạng tuần của {names} dựa trên mức giảm tốc độ trung bình ghép cặp ở các cảm biến gần đường ({weeks}). "
+        f"Bản đồ không thể tô cả tuyến hay mức giảm theo tuần. Bản đồ mặc định hiển thị chỉ số ùn tắc theo giờ của từng cảm biến trong {period}. "
+        "Để xem tốc độ quan sát, hãy chọn ngày và cảm biến, rồi chọn giờ nếu cần. Tên đường chỉ thể hiện vị trí gần nhất.",
+    )
+    return _information(
+        plan,
+        "weekly_map_scope",
+        answer,
+        source_result_id=rid,
+        road_ranks=[r["rank"] for r in rows],
+        ui_mode="ask",
+    )
 
 
 def process(state, plan: Turn):
@@ -318,23 +420,32 @@ def process(state, plan: Turn):
     excluded = None
     condition = None
     try:
+        if plan.op == "ui" and plan.ui.mode in ("ask", "forbid"):
+            if plan.ui.detail == "cancel":
+                return _information(
+                    plan, "cancel", local(lang, "已取消。", "Cancelled.", "Đã hủy.")
+                )
+            if plan.ui.target == "dashboard" and plan.ui.detail in ("scope", "target"):
+                return _information(
+                    plan, "dashboard_scope", turn_state.dashboard_scope(lang)
+                )
+            if (
+                plan.ui.target == "map"
+                and plan.ui.mode == "ask"
+                and last.get("tool") == "weekly_diagnosis"
+            ):
+                return _weekly_map_info(state, plan)
         raw = turn_state.evidence_scope(state, plan)
+        if (plan.ui.target == "map" and plan.ui.mode in ("execute", "ask")
+                and not raw.hours and not raw.issue and not plan.excluded_quotes):
+            # Single clocks can omit the metric in UI requests, as in dialogue.resolve.
+            timed = query_scope.extract(state["question"], bind_clock=True)
+            if timed.hours or timed.issue == "time":
+                raw = raw.model_copy(update={"hours": timed.hours, "issue": timed.issue})
         required = view_query(state, plan, raw)
         fresh = required is not None or plan.op in ("query", "edit")
         if plan.op == "info":
-            answer = turn_state.information(state, plan)
-            return dict(
-                tool="general",
-                via="fact-projection",
-                synth_via="verified-facts",
-                answer=answer,
-                actions=[],
-                result=dict(kind="information", field=plan.info),
-                trace=dict(
-                    query_executed=False,
-                    intent_plan=plan.model_dump(mode="json", exclude_unset=True),
-                ),
-            )
+            return _information(plan, plan.info, turn_state.information(state, plan))
         if fresh:
             prior = None
             if (
@@ -372,7 +483,9 @@ def process(state, plan: Turn):
                 raise ValueError("implicit filter loss")
             # Validate every other dimension before looking up evidence
             # that a named member was removed by the completeness filter.
-            membership = raw.sensor if query.complete_pairs and not query.sensor else None
+            membership = (
+                raw.sensor if query.complete_pairs and not query.sensor else None
+            )
             check_bindings(dict(state, scope=raw), query, membership)
             snap = verified_query.execute(agent.ds, query)
             if membership and membership not in query.sensors:
@@ -514,9 +627,11 @@ def process(state, plan: Turn):
         elif plan.op == "ui":
             answer = ""
         elif plan.op == "explain" and excluded:
-            answer = (turn_view.explain(excluded, lang, plan.focus)
-                      if plan.focus == "missing_slots"
-                      else turn_view.project(rows, metric, plan.layout, lang))
+            answer = (
+                turn_view.explain(excluded, lang, plan.focus)
+                if plan.focus == "missing_slots"
+                else turn_view.project(rows, metric, plan.layout, lang)
+            )
         elif plan.op == "explain":
             answer = turn_view.explain(rows[0], lang, plan.focus)
             ledger = [
@@ -663,6 +778,39 @@ def process(state, plan: Turn):
             and (plan.layout.style != "sentence" or plan.layout.with_gap or fresh)
         ):
             answer += "\n" + turn_view.comparison(rows, metric, plan.layout, lang)
+        if (
+            fresh
+            and plan.op == "edit"
+            and (plan.layout.summary or plan.layout.with_gap)
+            and len(rows) == 1
+            and prior
+            and metric == "speed"
+        ):
+            # An edit can also request a comparison with the value it replaces.
+            # The active observation remains the new query after comparison.
+            previous = select(prior, prior["selected"])
+            if (
+                len(previous) != 1
+                or prior["scope"]["metric"] != metric
+                or rows[0].get("sensor") != previous[0].get("sensor")
+            ):
+                raise ValueError("ambiguous comparison parent")
+            if scope == prior["scope"]:
+                raise ValueError("unchanged scope")
+            parents.append(prior["id"])
+            scopes.append(prior["scope"])
+            rows = [rows[0], previous[0]]
+            delta = rows[0][metric] - rows[1][metric]
+            direction = (
+                local(lang, "比上次快", "Faster by", "Nhanh hơn")
+                if delta > 0
+                else local(lang, "比上次慢", "Slower by", "Chậm hơn")
+            )
+            answer += "\n" + (
+                f"{direction} {abs(delta):.{plan.layout.digits if plan.layout.digits is not None else 2}f} mph"
+                if delta
+                else local(lang, "与上次相同。", "Unchanged.", "Không đổi.")
+            )
         if plan.layout.check_tie:
             if len(rows) != 2:
                 raise ValueError("need two ranks")
@@ -722,10 +870,6 @@ def process(state, plan: Turn):
                         "Không cần mở bản đồ.",
                     )
                 )
-            elif plan.ui.detail == "cancel":
-                msg = local(
-                    lang, "已取消。", "Cancelled.", "Đã hủy."
-                )
             elif plan.ui.mode == "execute" and action:
                 action.update(result_id=snap["id"], action_id=uuid4().hex)
                 actions.append(action)
@@ -753,6 +897,13 @@ def process(state, plan: Turn):
                         "Location only. The map shows hourly speeds.",
                         "Chỉ định vị. Bản đồ hiển thị tốc độ từng giờ.",
                     )
+                if action.get("projection") == "hour" and not action.get("sensor_id"):
+                    msg = f'{action["date"]} {action["hour"]:02}:00 · ' + local(
+                        lang,
+                        "打开全网单日地图，突出显示该小时均速最低的测点。",
+                        "Opening the network map with the slowest sensors for this hour highlighted.",
+                        "Mở bản đồ toàn mạng, đánh dấu cảm biến có tốc độ trung bình thấp nhất trong giờ này.",
+                    )
             else:
                 msg = (
                     local(lang, "能", "Yes", "Có")
@@ -769,16 +920,6 @@ def process(state, plan: Turn):
                             action.get("sensor_id"),
                         ]
                         if x
-                    )
-                if (
-                    plan.ui.detail in ("scope", "target")
-                    and plan.ui.target == "dashboard"
-                ):
-                    msg = local(
-                        lang,
-                        "看板展示全网全天数据。",
-                        "The dashboard covers the whole network for the day.",
-                        "Bảng điều khiển hiển thị toàn mạng trong cả ngày.",
                     )
             answer = (answer + "\n\n" + msg).strip()
         if plan.layout.max_chars and len(answer) > plan.layout.max_chars:

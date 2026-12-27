@@ -34,7 +34,7 @@ import time as _time
 from engine.synthetic import generate
 from engine.adapters import from_csv, from_metr_la, validate_csv, from_mapped_json
 from engine.llm_client import SJTUClient
-from engine.agent import TrafficAgent, TOOL_CATALOG, _language_trace, _resolve_answer_lang
+from engine.agent import TrafficAgent, _language_trace, _resolve_answer_lang
 import engine.action_plan as _action_plan
 from engine import hourly_speed, knowledge, road_search
 from engine.day_constraints import _CN_NUM as _A49_CN_NUM  # A49：复用现成中文数字映射（到三十），不另造
@@ -466,7 +466,11 @@ def _action_response(question, context, command=None):
         return _action_clarification(error, question, context)
     action = validated["action"]
     args = validated.get("arguments") or {}
-    rid = context["result_id"]
+    if action == _action_plan.VIEW_ACTIONS["dashboard"]:
+        local = getattr(Handler.agent, "_local", None)
+        return _action_plan.open_view("dashboard", getattr(local, "answer_lang", "zh"))
+    context = context or {}
+    rid = context.get("result_id")
     if action == "clarify":
         return _action_clarification(
             {"code": "needs_user", "message": args.get("reason") or "需要你确认"},
@@ -759,7 +763,7 @@ def _code_build():
                     "engine/road_search.py","engine/hourly_speed.py","engine/evidence.py",
                     "static/vendor/maplibre-gl.js","static/vendor/maplibre-gl.css",
                     "static/vendor/chart.umd.js","engine/observations.py",
-                    "engine/direct_queries.py","engine/i18n_answer.py","engine/road_flow.py","engine/speed_metrics.py", "engine/result_tools.py", "engine/dialogue.py", "engine/task_graph.py", "resources/cities.txt", "engine/weekly_diagnosis.py", "engine/road_decision.py", "engine/knowledge_graph.py", "engine/diagnostic_advice.py", "engine/turn_plan.py", "engine/turn_state.py", "engine/turns.py", "engine/verified_query.py", "engine/turn_view.py", "engine/reply_state.py", "engine/conversation.py",
+                    "engine/direct_queries.py","engine/i18n_answer.py","engine/road_flow.py","engine/speed_metrics.py", "engine/result_tools.py", "engine/dialogue.py", "engine/task_graph.py", "resources/cities.txt", "engine/weekly_diagnosis.py", "engine/road_decision.py", "engine/road_state.py", "engine/road_answer.py", "engine/knowledge_graph.py", "engine/diagnostic_advice.py", "engine/turn_plan.py", "engine/turn_state.py", "engine/turns.py", "engine/verified_query.py", "engine/turn_view.py", "engine/reply_state.py", "engine/conversation.py",
                     "engine/grounded.py","engine/retrieval.py","engine/traffic_notes.py","data/topic_vectors.npz","requirements.txt",
                     "i18n_vi.json","data/evidence.sqlite","data/metr_la_tsl/nearest_roads.json"):
             p = os.path.join(base, rel)
@@ -1654,9 +1658,12 @@ class Handler(BaseHTTPRequestHandler):
             # the latest query. Allow exactly the handle returned to this
             # session, without handing it the active card's UI capabilities.
             displayed = (
-                last.get("tool") == "verified_query"
-                and requested == last.get("displayed_result_id")
-                and any(s.get("id") == requested for s in last.get("snapshots", ()))
+                requested == last.get("displayed_result_id")
+                and (
+                    (last.get("tool") == "verified_query" and
+                     any(s.get("id") == requested for s in last.get("snapshots", ())))
+                    or (last.get("tool") == "weekly_diagnosis" and last.get("active_result_id")==rid)
+                )
                 and _time.time() - last.get("recorded_at", 0) <= _RESULT_TTL_SEC
             )
             trusted_context = None if displayed else {"invalid_reference": True}
