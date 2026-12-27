@@ -8,7 +8,7 @@ from datetime import date, timedelta
 import re
 
 from engine import dashboard_data, day_constraints, observations, result_tools
-from engine.query_scope import Scope, clarification, extract
+from engine.query_scope import Scope, clarification, extract, has_clock
 
 ACTS = ("new", "edit_speed", "edit_rank", "compare_means")
 BLOCK = (
@@ -188,8 +188,8 @@ def resolve(state, *, observation=None):
     delta = offset(q)
     short_day = re.search(r"(?<![\d月])([0-9]{1,2})[日号]", q) if not day else None
     # A bare clock was not necessarily a speed request during extraction.
-    if not hours and (prior or draft) and re.search(r"\d点|[一二三四五六七八九十]点|\d:\d\d", q):
-        timed = extract(q + " 平均速度")
+    if not hours and (prior or draft) and has_clock(q):
+        timed = extract(q, bind_clock=True)
         hours = timed.hours
         if timed.issue == "time":
             scope = scope.model_copy(update={"issue": "time"})

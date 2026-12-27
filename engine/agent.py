@@ -20,7 +20,6 @@ from contextlib import contextmanager
 from functools import lru_cache
 from datetime import datetime, timezone, timedelta
 
-from engine.llm_client import SJTUClient
 from engine.plan import split_subquestions
 from engine import hourly_speed, knowledge, road_search, action_plan
 from engine.speed_metrics import Metric, SpeedPlan
@@ -1079,7 +1078,6 @@ class TrafficAgent:
         这样既不是固定回答，也不会编数据。
         """
         start, end, n_days = self._date_range
-        rt = self.runtime or {}
         last = self._last_get()
         lines = [
             self.describe_data(),
@@ -4934,12 +4932,22 @@ class TrafficAgent:
             pending_map = result.get("pending_map") or (previous.get("pending_map") if result.get("kind")=="knowledge" else False)
             if pending_map or previous.get("pending_map") or draft or pending_day or previous.get("road_search") or previous.get("pending_day"):
                 self._last_set(dict(previous, road_search=draft, pending_day=pending_day, pending_map=bool(pending_map)))
-        if _tool not in ("general", "capability") and not result.get("needs_user"):
+        if (_tool == "weekly_diagnosis" and result.get("preview")
+                and prior.get("tool") == "weekly_diagnosis" and not result.get("needs_user")):
+            # The UI displays the temporary card. Keep the active card and its
+            # filters, answer, and source handle together across repeated previews.
+            active = prior.get("active_result_id") or prior.get("result_id")
+            self._last_set(dict(
+                prior, result_id=active, active_result_id=active,
+                displayed_result_id=out.get("result_id"),
+                displayed_effective_params=self._effective_params(out),
+            ))
+        elif _tool not in ("general", "capability") and not result.get("needs_user"):
             ans = " ".join((out.get("answer") or "").split())
             _res_scope = out.get("result") or {}
             _rec = {"tool": _tool, "answer_head": ans[:160], "snapshots":snapshots,
                     "linked_pair": prior.get("linked_pair") if snapshots else None,
-                    "result": out.get("result"),
+                    "result": _res_scope,
                     "effective_params": self._effective_params(out)}
             # 2026-12-19：把 scope 提到顶层，供"你有没有上下文"元问题实算报出。
             # 只从本轮真实结果取，缺的留空，绝不编。
@@ -4961,6 +4969,8 @@ class TrafficAgent:
             _rid = out.get("result_id")
             if _rid:
                 _rec["result_id"] = _rid
+                if _tool == "weekly_diagnosis":
+                    _rec["active_result_id"] = _rid
             self._last_set(_rec)
         if self._llm_enabled() and not result.get("needs_user"):
             from engine.reply_state import MAX_TEXT, descriptor
@@ -5186,7 +5196,7 @@ class TrafficAgent:
             from engine.conversation import respond
             return respond(state, validated)
         if intent == "knowledge":
-            note = knowledge.answer(question, lang=lang, last=self._last_get(), llm=self.llm)
+            note = knowledge.answer(question, lang=lang, last=self._last_get(), llm=self.llm, contextual=True)
             if not note and "incident" in knowledge.search(question):
                 record = knowledge.NOTES["incident"]
                 note = dict(tool="general", via="knowledge-search", synth_via="verified-facts",
@@ -5399,9 +5409,15 @@ class TrafficAgent:
                 # 外壳回填可能发生在 _remember_turn 之后但本轮无数据结果，
                 # 此时仍要留一个最小记录，避免 result_id 凭空丢失。
                 cur = {"tool": None, "answer_head": ""}
-            cur["result_id"] = str(rid)
+            is_preview = (cur.get("tool")=="weekly_diagnosis" and cur.get("active_result_id")
+                          and cur.get("displayed_result_id"))
+            if is_preview:
+                cur["displayed_result_id"] = str(rid)
+                cur["result_id"] = cur["active_result_id"]
+            else:
+                cur["result_id"] = str(rid)
             cur["recorded_at"] = datetime.now(timezone.utc).timestamp()
-            if question:
+            if question and not is_preview:
                 cur["question"] = question
             self._last[sid] = cur
             # 会话持久化：与内存同步落盘（无 DB 时是 no-op）

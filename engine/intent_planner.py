@@ -212,45 +212,75 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
     request = None
     out = None
     if not error and "compare_periods" in tool_catalog and "dashboard_stats" in tool_catalog:
-        from engine.turn_plan import Request, REQUEST_PROMPT
+        from engine.turn_plan import Request, domain_prompt
         # A model may emit a terminal plan, or an intermediate semantic
         # request that requires a second, context-rich binding pass.
         # Only expose revisions supported by the previous answer. A list of
         # tools and a date ranking have no sensor snapshot to reformat.
         prior=(reply_context or {}).get("last_substantive") or {}
         origin=prior.get("kind")
-        choices=REQUEST_PROMPT
-        if (reply_context or {}).get("road_week"):
-            choices += "\n当前道路周分析可供追问：" + json.dumps(reply_context["road_week"],ensure_ascii=False)
-            choices += """
-道路周榜中 ranks 只表示本轮明确引用的名次，重排或返回全路网时绝不沿用之前名次。仅当本句要求锁定原道路同时更改条件时，附 road.selection_quote 逐字摘录本句中锁定对象的短语。只换时间再排名时省略 ranks 和 selection_quote。"""
+        weekly=(reply_context or {}).get("road_week")
+        choices=domain_prompt(weekly,(reply_context or {}).get("active_metric"))
+        if weekly:
+            choices += "\n已核实的主榜，名次按names顺序从1开始。selected是目前关注的道路，不能改变主榜名次。"+json.dumps(weekly,ensure_ascii=False)
         elif (reply_context or {}).get("active_metric"):
             choices += """
 当前有已验证的测点查询快照，指标为 """ + reply_context["active_metric"] + """。
 追问榜单其他名次、原测点数字的来源、数值差异、舍入或数据计算过程用task=data。读取后续名次仅返回 {"request":{"task":"data"}}，不在此阶段选择名次，交下一阶段绑定。专门要求引用知识库或比较专业概念才用knowledge。
 """
-        if not origin or origin in ("conversation","capability_overview","dataset_scope","reply_revision","dashboard_stats","result_analysis"):
+        if not weekly and (not origin or origin in ("conversation","capability_overview","dataset_scope","reply_revision","dashboard_stats","result_analysis")):
             choices+="""
 询问可以提供哪些服务（即使同时打招呼）用task=capabilities。
 若当前是对已有功能清单、日期排名或非测点答复进行精简、分行、重排或纠正排版，用task=revise。format=numbered按序号、bullets无序列表、table表格、paragraph段落，其余auto继承。数据变更/取某名次/计算仍用data。仅抱怨语言和情绪用other。
 上份内容类型和格式 """+json.dumps(prior,ensure_ascii=False)
-        parsed = llm.chat_json([
+        turns = [
             {"role":"system","content":choices},
-            *_hist[-4:],{"role":"user","content":"只分析这一句的最终意图，输出最小 JSON，不要继承上句话的输出要求。\n"+question}
-        ],temperature=0.0,max_tokens=320,timeout=10,retries=0)
+            *(_hist[-2:] if weekly else _hist[-6:]),{"role":"user","content":"依据上下文理解最后一句的最终意图，输出最小 JSON。\n"+question}
+        ]
+        parsed = llm.chat_json(turns,temperature=0.0,max_tokens=480,timeout=15,retries=0)
         if isinstance(parsed,dict) and "request" in parsed:
-            try:
-                request=Request.model_validate(parsed["request"])
-            except ValueError:
-                if isinstance(parsed["request"],dict) and parsed["request"].get("task")=="road_week":
-                    return {"intent_type":"road_week","road":{"mode":"unsupported"}}
-                raise
+            raw=parsed["request"]
+            if isinstance(raw,dict) and raw.get("task")=="road_week":
+                # Preserve the domain across repair. A malformed filter is never
+                # permission to navigate, guess a city or answer a different query.
+                for attempt in range(3):
+                    try:
+                        request=Request.model_validate(raw)
+                        if request.road is None:
+                            raise ValueError("road object required")
+                        if not attempt and not weekly and request.road.mode=="follow":
+                            raise ValueError("no prior weekly result. Choose latest if independently computable, otherwise confirm follow")
+                        break
+                    except ValueError as error_detail:
+                        hours=(raw.get("road") or raw).get("hours") if isinstance(raw.get("road",{}),dict) else None
+                        if isinstance(hours,list) and any(isinstance(x,float) and not x.is_integer() for x in hours):
+                            return {"intent_type":"road_week","road":{"mode":"unsupported","reason":"time"}}
+                        if attempt==2:
+                            return {"intent_type":"road_week","road":{"mode":"unsupported","reason":"invalid"}}
+                        fixes=turns
+                        if attempt:
+                            # Retry in the road-only schema; never allow a malformed
+                            # plan to authorize a different tool or silently reset.
+                            from engine.turn_plan import RoadPlan
+                            fixes=[dict(role="system",content="只规划给定任务，输出 JSON request.task=road_week，request.road 必须符合此 schema。已有上下文可用 follow，否则用 latest。不要添加额外字段。讨论日期和地图口径选 explain。"+json.dumps(RoadPlan.model_json_schema(),ensure_ascii=False)),
+                                   dict(role="user",content=json.dumps(dict(active=weekly,question=question),ensure_ascii=False))]
+                        repair=llm.chat_json(fixes+[
+                            {"role":"assistant","content":json.dumps(parsed,ensure_ascii=False)},
+                            {"role":"user","content":"请只修正同一个road_week请求。不要猜测或舍弃用户条件。必须有road.mode。半点不能取整，应返回unsupported且reason=time。校验信息："+str(error_detail)[:420]}
+                        ],temperature=0.0,max_tokens=480,timeout=15,retries=0)
+                        raw=repair.get("request",{}) if isinstance(repair,dict) else {}
+                        if not isinstance(raw,dict) or raw.get("task")!="road_week":
+                            return {"intent_type":"road_week","road":{"mode":"unsupported","reason":"invalid"}}
+            else:
+                request=Request.model_validate(raw)
             if request.task=="sample_size" and (reply_context or {}).get("road_week"):
                 return {"intent_type":"road_week","road":{"mode":"follow","sections":["method"]}}
             out=request.complete(question)
             system+="\n当前用户的语义要求，按它绑定真实数据，不增加旧要求："+request.model_dump_json(exclude_defaults=True,exclude={"task"})
         else:
             out=parsed
+    if out and out.get("intent_type")=="navigate":
+        return out
     messages = [{"role": "system", "content": system}]
     messages.extend(_hist)
     # Keep the response protocol next to the turn even after a long sequence

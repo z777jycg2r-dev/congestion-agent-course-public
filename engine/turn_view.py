@@ -100,6 +100,17 @@ def project(rows, metric, layout: Layout, lang):
     )
     if not layout.columns and rows[0].get("sensor"):
         cols = ["sensor", *cols]
+    if (
+        metric == "speed"
+        and not layout.columns
+        and not layout.labels
+        and layout.style == "auto"
+        and len(rows) == 1
+        and "count" in rows[0]
+    ):
+        # The default single-observation card exposes the support for its mean.
+        # Explicit field layouts (including scalar readings) remain exact.
+        cols = [*cols, "count"]
     if layout.style == "value" and not layout.columns:
         cols = [metric]
     headers = layout.labels or [local(lang, *LABELS[key]) for key in cols]

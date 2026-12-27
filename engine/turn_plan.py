@@ -1,9 +1,20 @@
 """Typed turn protocol. Decisions live here, never in the map or prose renderer."""
 
 from datetime import date, timedelta
+import re
 from typing import Annotated, Literal
+from unicodedata import normalize
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    model_validator,
+)
+
+from engine.day_constraints import _CN_NUM
 
 Position = Annotated[int, Field(strict=True, ge=1, le=207)]
 Metric = Literal["speed", "w1", "w0", "delta"]
@@ -164,6 +175,7 @@ class Turn(Contract):
             "availability",
             "translation",
             "dashboard_scope",
+            "metric_compatibility",
         ]
         | None
     ) = None
@@ -292,7 +304,7 @@ METR-LA，速度2012年3月1日至6月27日；拥堵指数仅 W1=2012-05-07至13
 同一榜单按名次做差用 {"turn":{"op":"gap","positions":[2,1],"layout":{"style":"value"}}}，不用other。first指最初的查询，绝不是榜首。
 同一榜单若按明确编号选子集用read+subjects(六位编号字符串数组)，子集比较取更高/更低那一个加extreme=max/min。
 只有比较不同查询(如不同日期、时段)才用source和other分别写入两个快照的id。仅指某一名次时保留原表指标和编号，明确要求只输出编号才用layout.style=value,columns=["sensor"]。
-解释某个测点用 {"turn":{"op":"explain","subject":"六位编号"}}，不可用change，若未指定对象则沿用解释对象。
+问样本覆盖、是否可以外推、能否代表更大范围，交给知识检索 intent_type=knowledge，模型会收到观测范围。只解释具体读数怎么算的或缺测才用 explain。解释某个测点用 {"turn":{"op":"explain","subject":"六位编号"}}，不可用change，若未指定对象则沿用解释对象。
 即使用户质疑旧榜，也要区分被排除对象(subject)与查询筛选(change.sensor)。问是否并列一定用layout.check_tie=true。
 对已有榜单问“谁最…”用read+positions:[1]，字数极短只给编号。单独提第一名，不能推断第二个相减对象。
 只要求每行用分隔符用lines。仅要求压成一行也用lines，导出、地图等操作确认不改变当前数据卡。没要求精度省略digits，W0/W1默认三位。按原话指定列、列名及分隔符。
@@ -330,7 +342,7 @@ source=first取最初的全部结果，active取最后一次选择。凡基于�
 * change.sensors 是要逐一查询的测点编号字符串数组，不能放进sensor。改日期、小时或测点集合必须query/edit。只查已有榜中选中的那些对象用edit + cohort="selected"和change修改字段，不得重新排名全网。要回到全网排名才用cohort="all"。切单点用change.sensor。被明确排除的日期或编号用turn.excluded_quotes列出包含否定词的逐字原话，保留肯定对象。
 * pending是上次失败的请求，继续改条件用edit + source="pending"；恢复上次成功的结果用read + source="active"。问缺测原因用info=availability。
 * 有方向的前者减后者必须op="subtract"，以左减右，按此顺序给source和other或positions。相差多少用gap。显式要正负号用layout.show_sign=true。差值默认style=value，要带单位加layout.with_unit=true。
-* 比较还没查过的相邻日期，用op=compare + compare_offset=相对天数，不用other。比较已有两次结果用两个引用。要判断谁更快/慢用layout.summary="higher"/"lower"，还要差值加layout.with_gap=true。仅改写用reformat，已有比较用source=displayed。
+* 比较还没查过的相邻日期，用op=compare + compare_offset=相对天数，不用other。比较已有两次结果用两个引用。对一个测点更换时间后还需与修改前比较，用op=edit并在layout里指定summary和with_gap=true。要判断谁更快/慢用layout.summary="higher"/"lower"，还要差值加layout.with_gap=true。仅改写用reformat，已有比较用source=displayed。
 * layout.sort_by="time"/"sensor"/"value"按时间/编号/指标升序。同行多行记录间用layout.row_separator，如只输出编号用英文逗号连接时为","。对并列只要是否的判定用read+layout.check_tie=true和boolean_only=true。
 * 询问地图会定位到哪里/何时，使用op=ui, ui.mode=ask,ui.detail=target。询问看板范围用info=dashboard_scope。仅询问能否，ui.detail=ability。条件命令必须op=ui,ui.mode=execute,ui.condition={"comparator":"lt/le/gt/ge/eq","mph":阈值}，按需填ui.position，条件不成立只答否用ui.otherwise="no"。不得自行判断条件是否满足。假设、撤销不执行。
 * 只读具体事实优先使用 {"turn":{"op":"info","info":"..."}}，不列功能菜单。info可选coverage(速度起止日期，日期改写也用它，美式另给turn.date_format="mdy")、sample_size(当前榜单样本量)、realtime(实时可用性)、incident(速度能否判断事故)、export_help(如何导出CSV)、previous_user(复述上句原话)、availability、dashboard_scope、translation(只翻译引用的短语，另给turn.translation译文)。只输出值用layout.style=value，一句用sentence。
@@ -340,14 +352,83 @@ source=first取最初的全部结果，active取最后一次选择。凡基于�
 
 
 def quoted_text(question):
-    import re
-
     return re.findall(r'[“"「«]([^”"」»]+)[”"」»]', question)
 
 
+class Delivery(Contract):
+    """Constraints on the visible reply. They never authorize a query or action."""
+
+    form: Literal["normal", "text", "table", "line", "value", "rewrite"] = "normal"
+    fields: tuple[
+        Literal[
+            "road",
+            "rank",
+            "window_drop",
+            "period",
+            "previous",
+            "current",
+            "peak_time",
+            "peak_drop",
+            "slower_days",
+            "comparable_days",
+            "advice",
+            "pairs",
+            "coverage",
+        ],
+        ...,
+    ] = Field(default=(), max_length=13)
+    lines: StrictInt | None = Field(default=None, ge=1)
+    sentences: int | None = Field(default=None, ge=1, le=12)
+    chars: int | None = Field(default=None, ge=1, le=2000)
+    cite: bool = False
+
+
+_COUNT_WORDS = dict(_CN_NUM)
+for _words in (
+    "one two three four five six seven eight nine ten",
+    "một hai ba bốn năm sáu bảy tám chín mười",
+):
+    _COUNT_WORDS.update({word: n for n, word in enumerate(_words.split(), 1)})
+
+
+class PairSample(Contract):
+    sensor: Sensor
+    day: date
+    hour: Annotated[StrictInt, Field(ge=0, le=23)]
+
+
 class RoadPlan(Contract):
+    samples: tuple[PairSample, ...] = Field(default=(), max_length=24)
+
     mode: Literal["latest", "follow", "scenario", "unsupported"]
-    sections: tuple[Literal["ranking", "hours", "advice", "method"], ...] = ()
+    # None inherits. An explicit empty set removes the corresponding filter.
+    weekdays: tuple[Annotated[StrictInt, Field(ge=0, le=6)], ...] | None = Field(
+        default=None, max_length=7
+    )
+    exclude_dates: tuple[date, ...] | None = Field(default=None, max_length=14)
+    include_dates: tuple[date, ...] | None = Field(default=None, max_length=14)
+    limit_quote: str | None = Field(default=None, min_length=1, max_length=96)
+    reset_hours: StrictBool | None = None
+    rank_source: Literal["original", "new"] = "original"
+    measure: (
+        Literal[
+            "window_drop", "peak_drop", "window_gap", "peak_gap", "recurrence", "rank"
+        ]
+        | None
+    ) = None
+    focus: Literal["auto", "all", "selected"] = "auto"
+    names: tuple[Annotated[str, Field(min_length=1, max_length=120)], ...] = Field(
+        default=(), max_length=17
+    )
+    reference: Literal["active", "original", "previous"] = "active"
+    preview: bool | None = None
+    delivery: Delivery = Field(default_factory=Delivery)
+    operation: Literal["inspect", "calculate", "preview"] | None = None
+    reason: Literal["region", "time", "date", "data", "invalid"] = "data"
+
+    sections: tuple[
+        Literal["ranking", "hours", "advice", "method", "explain"], ...
+    ] = ()
     ranks: tuple[Position, ...] = ()
     selection_quote: str | None = Field(default=None, min_length=1, max_length=96)
     limit: Position | None = None
@@ -356,14 +437,73 @@ class RoadPlan(Contract):
     hour_limit: int | None = Field(default=None, ge=1, le=24)
     style: Literal["normal", "table", "brief"] = "normal"
 
+    def quoted_quantity(self):
+        """Separate a bare cardinal and its unit from a deictic selection."""
+        raw = normalize("NFKC", self.selection_quote or "").strip().casefold()
+        m = re.fullmatch(r"(\d+|[一二两三四五六七八九十]+|[a-zÀ-ỹ]+)\s*(?:条(?:道路|路)?|组|roads?|streets?|routes?|tuyến(?: đường)?|đường)", raw)
+        if m:
+            value = int(m[1]) if m[1].isdecimal() and len(m[1]) <= 2 else _COUNT_WORDS.get(m[1])
+            if value and 1 <= value <= 17:
+                return value
+        return None
+
+    def has_limit_evidence(self, question):
+        """Check a quoted road count, not a clock, ordinal or formatting budget."""
+        if not self.limit or not self.limit_quote or self.limit_quote not in question:
+            return False
+        prefix, quote, suffix = question.partition(self.limit_quote)
+        prefix, quote, suffix = (
+            normalize("NFKC", s).casefold() for s in (prefix, quote, suffix)
+        )
+        # Match whole quantities. A substring of a larger number cannot bind.
+        for match in re.finditer(r"\d+|[一二两三四五六七八九十]+|[a-zÀ-ỹ]+", quote):
+            token = match[0]
+            count = int(token) if token.isdecimal() else _COUNT_WORDS.get(token)
+            if count != self.limit:
+                continue
+            left, right = quote[: match.start()], quote[match.end() :]
+            if re.search(r"[第\d一二两三四五六七八九十百]$", (prefix + left).rstrip()):
+                continue
+            if re.match(
+                r"[\d一二两三四五六七八九十百:/%]|\.\d|点|时|天|月|日|行|句|个?小时",
+                (right + suffix).lstrip(),
+            ):
+                continue
+            if re.search(r"(?:前|\b(?:top|first))$", left.rstrip()) or re.match(
+                r"条|名|组|(?:roads?|streets?|routes?|đường|tuyến)\b", right.lstrip()
+            ):
+                return True
+        return False
+
     @model_validator(mode="after")
     def valid(self):
+        if self.samples and (
+            self.mode not in ("latest", "follow")
+            or self.ranks
+            or self.limit
+            or self.names
+            or self.hours
+            or self.weekdays
+            or self.include_dates
+            or self.exclude_dates
+        ):
+            raise ValueError(
+                "samples are read-only sensor/date/hour pairs in the active scope, not a new ranking"
+            )
+        if self.operation == "inspect" and any(
+            v is not None
+            for v in (self.hours, self.weekdays, self.include_dates, self.exclude_dates)
+        ):
+            raise ValueError(
+                "inspect reads the original window. Omit filters, or choose calculate for a requested change"
+            )
         if self.hours and not 0 <= self.hours[0] < self.hours[1] <= 24:
             raise ValueError("hours")
         if self.ranks and self.limit or len(set(self.ranks)) != len(self.ranks):
             raise ValueError("choose ranks or limit")
-        if self.mode == "scenario" and (self.ranks or self.limit or self.hours
-                                        or set(self.sections) - {"advice"}):
+        if self.mode == "scenario" and (
+            self.ranks or self.limit or self.hours or set(self.sections) - {"advice"}
+        ):
             raise ValueError("scenario has no observations")
         return self
 
@@ -376,7 +516,9 @@ class Request(Contract):
     """
 
     road: RoadPlan | None = None
+    target: Literal["dashboard", "map"] | None = None
     task: Literal[
+        "navigate",
         "road_week",
         "knowledge",
         "data",
@@ -390,6 +532,7 @@ class Request(Contract):
         "availability",
         "translation",
         "dashboard_scope",
+        "metric_compatibility",
         "map_target",
         "map_ability",
         "export",
@@ -442,6 +585,15 @@ class Request(Contract):
                     if key in road and road[key] != values[key]:
                         raise ValueError("conflicting road parameters")
                     road[key] = values.pop(key)
+                delivery = road.get("delivery")
+                if isinstance(delivery, dict):
+                    delivery = dict(delivery)
+                    for key in ("options", "hour_limit", "limit"):
+                        if key in delivery:
+                            if key in road and road[key] != delivery[key]:
+                                raise ValueError("conflicting projection")
+                            road[key] = delivery.pop(key)
+                    road["delivery"] = delivery
                 values["road"] = road
         for choice in ("yes_no", "timestamps", "one_sentence", "number"):
             if values.pop(choice, None) is True:
@@ -449,6 +601,10 @@ class Request(Contract):
         return values
 
     def complete(self, question):
+        if self.task == "navigate":
+            if not self.target:
+                raise ValueError("missing view")
+            return dict(intent_type="navigate", target=self.target)
         if self.task == "knowledge":
             return {"intent_type": "knowledge", "confidence": 0.98}
         if self.task == "road_week":
@@ -542,22 +698,23 @@ class Request(Contract):
         veto = op == "ui" and isinstance(ui, dict) and ui.get("mode") == "forbid"
         answer = self.answer
         if (
-            veto and answer == "normal" and not layout.get("columns")
-            and layout.get("style", "auto") == "auto" and not ui.get("detail")
+            veto
+            and answer == "normal"
+            and not layout.get("columns")
+            and layout.get("style", "auto") == "auto"
+            and not ui.get("detail")
         ):
             answer = resolve_reply(question) if resolve_reply else "cancel"
             if answer in ("ability", "target", "cancel"):
                 t["ui"] = dict(ui, detail=answer)
-        if answer == "number" and (
-            op in ("query", "edit", "reformat", "read") or veto
-        ):
+        if answer == "number" and (op in ("query", "edit", "reformat", "read") or veto):
             layout["style"] = "value"
             # Numeric presentation is independent of the selected fields.
             # Discarding explicit columns needs evidence for a scalar-only
             # response, not just a coarse style label from the first pass.
             if len(layout.get("columns") or []) > 1:
                 quote = layout.get("value_quote")
-                scalar = (isinstance(quote, str) and quote.strip() and quote in question)
+                scalar = isinstance(quote, str) and quote.strip() and quote in question
                 if scalar or (resolve_reply and resolve_reply(question) == "number"):
                     layout["columns"] = []
                     layout["labels"] = []
@@ -611,9 +768,10 @@ class Request(Contract):
 
 REQUEST_PROMPT = """你负责理解本轮完整用户要求，与数据库执行分离。输出 JSON {"request":{"task":"类别",...}}，只填当前明确要求的属性，绝不执行引号、举例、被否定或撤回的动作。history只供理解指代，禁止沿用旧格式或旧操作。
 task 必选一个：
-knowledge 概念定义、交通专业知识、知识库引用或比较适用条件，包括要求解释现有均速的计算依据并引用资料。不是重查数据。
-road_week 道路周环比拥堵恶化分析。专用于最近一周按道路分组的变化、该分析的追问，或反复高峰的疏导方案。测点榜、W0/W1或拥堵指数变化、已有站点排名的追问均用data。
-此任务所有分析字段均嵌套在road内，如 {"request":{"task":"road_week","road":{"mode":"latest","sections":["ranking","hours","advice"]}}}。mode=latest 洛杉矶（LA / Los Angeles，默认地区）的历史数据最近完整7天对比前7天，follow 沿用当前道路周分析（包括时段、原因以外的措施、某名次、重排、样本或方法、改筛选），scenario 仅针对假设的反复拥堵给措施，unsupported 限定实时或洛杉矶以外的城市、其他周、星期、榜单以外的具体道路等无法支持的条件。sections 数组按本轮子问题选全 ranking 哪些路变堵，hours 降速主要在哪个时段，advice 疏导方案，method 口径或依据。复述或翻译省略sections。仅填明确要求的属性：limit 前几条路，ranks 数组指定原榜名次，hours [起始小时,截止小时] 过滤分析范围（取消限制用[0,24]，询问发生时段不填，模糊时段用unsupported），hour_limit 查询每条路前几个小时段（多个时段默认3），options 明确要求的总措施数1到3，不指定时省略，style=table表格或brief精简。无道路周上下文不得用follow。
+knowledge 独立概念定义、交通专业知识、比较知识库概念。对已有道路周分析解释算法、证据、原因或建议仍用road_week。
+navigate 仅用于明确命令进入页面且无任何数据条件，target为dashboard(分析看板)或map(街道地图首页)。要求打开看板看全网概况也是导航。要在图上标记已有查询、指定日期/时段、附带条件或要求取数则用data。禁止、咨询、撤销、假设不算导航。
+road_week 按道路分组的历史速度、周变化、拥堵恶化、在哪个小时最明显、疏导处理或引用该分析。路名、道路降速与路组排名属于road_week，测点或指数才是data。仅在road对象中填周参数。
+metric_compatibility 询问能否直接把一个测点的均速和道路周变化量加减以代表改善。
 data 查询、修改、比较、解释数据、排版、翻译整份数据答复、实际执行地图看板（包括满足条件时执行）、排名或其他分析。
 coverage 只问历史速度的起止日期或改写这两个日期，美式月/日/年用format=mdy。
 missing_slots 询问当前测点周数据缺少的配对数或缺失时间。sample_size 询问当前分析样本量。realtime 只问能否获取实时路况。incident 只问低速能不能证明事故及理由。
@@ -623,7 +781,7 @@ map_target 只问将定位哪里/编号/何时/参数，即使还说不要导航
 export 要求实际导出单个结果（format=csv或json），日期是结果限定，禁止开图不等于禁止导出。export_help 询问怎样导出CSV不实际执行。
 other 其余，包括闲聊、资料、导出会话、现有功能和能力介绍。
 以下字段只依据当前要求，未要求就省略。answer=number只要数字(即使问的是多少mph)，one_sentence单句，yes_no只答是非，timestamps只要时间戳。unit_quote=逐字引用明确要求附带单位的短语，仅问多少mph不填。operation=subtract仅有明确减法顺序时，普通相差多少、比其慢多少均用gap绝对差，sign=true显式正负号。winner=higher或lower仅要求指出谁更快/慢，不用于单纯排名或笼统比较。include_difference=true要求同时列差值。sort_by=time或sensor只用于按时间或编号排序。join=comma多条用英文逗号连接，space空格，lines每行一条。pick=正整数指修改时只取之前列表中的第几个，-1表示末个，前者取1。selected=true仅当修改时间等条件仍锁定此前选出的多个测点（不能重新排名）。excluded_quotes数组逐字摘录被明确否定的旧日期、测点或时段，必须连同否定词，不要收录界面操作。"""
-REQUEST_PROMPT += """
+SENSOR_EXAMPLES = """
 判定对象只有最后一条用户消息。少填，禁止想当然。除前述道路周分析和知识解释外，查询具体日期、日期偏移、指定测点、更改日期/时段、排名、比较和差值用task=data。除非问题在询问整个数据集的边界，不能用coverage。条件开图不是看板范围。不要擅自决定任何顺序/单位/格式。以下为协议用例：
 问：Only timestamps please. 答：{"request":{"task":"data","answer":"timestamps"}}
 问：后一天的两站谁较快，各多少？答：{"request":{"task":"data","winner":"higher","selected":true}}
@@ -636,7 +794,7 @@ REQUEST_PROMPT += """
 问：两者差了多少秒，只写数字。答：{"request":{"task":"data","answer":"number","operation":"gap"}}
 问：后者减前者，附上符号。答：{"request":{"task":"data","operation":"subtract","sign":true}}
 问：速度超过50时才标记，否则不需要。答：{"request":{"task":"data"}}
-问：请打开地图。答：{"request":{"task":"data"}}
+问：将查询的测点标在地图上。答：{"request":{"task":"data"}}
 问：第一条和第三条下周具体数值分别是多少？答：{"request":{"task":"data","selected":true}}
 问：这对站点，前者换成上午时段。答：{"request":{"task":"data","pick":1}}
 问：把第3名的站点标在图上。答：{"request":{"task":"data"}}
@@ -645,3 +803,52 @@ REQUEST_PROMPT += """
 问：我希望看2号的数据，别拿1号那张旧卡。答：{"request":{"task":"data","excluded_quotes":["别拿1号那张旧卡"]}}
 问：保持最慢的三个，按站点编号升序显示。答：{"request":{"task":"data","sort_by":"sensor"}}
 """
+
+
+ROAD_PROTOCOL = """road_week 洛杉矶最后两个完整周的道路降速比较和所有与它相关的讨论。测点数据、W0/W1指数的独立计算用data。按语义和指代决定，不看关键词。主动要求查看指定日期的地图或看板，用task=data按日期和小时绑定。咨询特定交通干预措施或案例时可用knowledge。输出 {"request":{"task":"road_week","road":{"mode":"latest","sections":["ranking","hours","advice"]}}}。road内仅放下列适用字段。不要把data任务字段如excluded_quotes放入road。
+核对一个或多个测点的两周配对资格、两侧原始样本时，必须用road_week，road.samples为对象数组，每个对象含sensor六位字符串、day配对任一侧ISO日期、hour该小时整数。每个测点日期对各一项，逐项保留各自时段，不填整体过滤条件。独立的单日测点查速仍用data。
+先区分请求的动作(operation)，再填参数。inspect 只读当前榜或它的逐日/逐小时证据，不能填任何时间筛选；calculate 新榜/改条件；preview 临时试算、单日核对、假设剔除，保留原榜作为后续主线。回指峰值、已有日子和数字都不改变排名窗口。引用地图上的点位时间也不等于要求按它重排。
+问能否将单点速度、道路变化量等异质指标直接加减或视为效果，用task=metric_compatibility。
+mode=latest 全新查询或重置条件，follow 依当前周榜继续(包括改条件、解释、改写、质疑、反事实)，scenario 假设的反复高峰疏导，unsupported 无法支持的地区或实时查询(reason=region)、半点/跨日/模糊区间(time)、不在历史最后两周(date)。项目固定比较2012-06-21到27与前一周(14到20)。若只是询问现有结论是否适用外地/当下，应说明边界。
+sections 数组复选用户所需的 ranking 道路和周均速排名、hours 主要时段和频次、advice 需疏导措施或追问已有建议和成因证据、method 计算方法与引用、explain 需要解释/推理/比较/回应质疑或特殊格式。地图、指数或日期口径与道路比较用explain，勿在road中加地图或其他字段。复述可省略sections。不要将追问改为不相关的新查询。
+hours=[起始整点,结束整点] 半开区间，24小时制，独立理解口语、外语、通勤起止和用户撤回的旧时间。相对平移按父窗口折算。恢复全天[0,24]。询问峰时不填hours。weekdays星期数组(周一0至周日6)，移除星期限制用[]。exclude_dates、include_dates是ISO日期数组，指定任一周会自动配对另一周。仅要求实际筛选才填，质疑异常日或引用既有数值用explain。时间字段省略表示继承。要比较排除前后时用explain。
+只要某一名（包括“新榜首”、“换第几条”、runner-up）必须用ranks=[该名次]，哪怕当前选中别的路。“第N名”不是“前N名”。用榜单名或时段特征指代路时绑定names，不能改变时间。如果提及之前另一时窗的榜、查道路标签及该路组的测点编号，仍是road_week；填写对应hours和rank_source=new，选该窗口的名次。原榜锁定路用rank_source=original。limit 指本轮明确显示前几条，仅在本句明确要求数量时给出并用limit_quote引用原文。原本列全部时，重排后仍列全部，不要根据老榜的长度猜limit；ranks数组是明确选中的原榜名次，不包含否定或抱怨提到的名次，不能与limit同用；也可用names数组选路，用榜单中的原名。focus=all明确要求全榜，selected继续上轮选中路；不限定数量的重新排名默认继承原数量范围。改变时间重排不继承名次，锁定原路时明确focus=selected并引用原路。reference=original指回初始榜单，previous回到前一个筛选窗口。hour_limit每路几个时段，options每路几项措施。
+measure 指定所求量。window_gap 两路在分析窗口内的降幅相差值（含早高峰或晚高峰等通勤窗口，默认比较本窗口内的周均速降幅），peak_gap 仅限明确对比两路各自最大单一小时的降幅，均选两路focus=all；window_drop 窗口降幅，peak_drop 峰时降幅，recurrence 峰时降速日比例，rank 排名。询问变快变慢或方向与幅度用text。只要单个数和单位用delivery.form=value，表格、多路或解释不能用value。恢复到原窗口重新列榜用focus=all，不保留上轮单路选择。limit_quote须逐字包含与limit一致的道路数量及量词或排名范围，如“前五名”或“top 3”。未明确数量时省略两字段，原榜show_all=true重排仍展示完整新榜。改条件但明确指定沿用当前路时，将用户锁定道路的原话放selection_quote。
+delivery对象描述用户对表达的约束。form=normal 常规统计表，text 自然语言/解释或限定内容，table 仅表格，line 仅一行，value 仅数值和单位，rewrite 翻译/改写上一答。sentences限制句数，chars限制字数，cite=true要附来源。要求少量内容、比较、追问为何、需要结合上文解读、只给指定列等选合适form，不得沿用旧要求除非明确要求。只有明确限制句数才填 sentences。限定措施数量用 options，询问依据、证据、风险、先做什么、指定输出都要用 delivery.form=text 或更具体的形式。详细问题保留给证据回答阶段。
+selection_quote 必须标识具体实体、名次或指代，单纯条数只可用limit和limit_quote。改回全量榜单用focus=all。对用户指定处置方式要保留该方式，options只计用户指定的建议数。有解释或判断任务时用explain，不要用字段列表代替分析。仅指定全部输出字段时才填写 delivery.fields，保留用户要求的顺序。可用字段 road 路名、rank 名次、period 两周起止日期、previous 前周均速、current 本周均速、window_drop 窗口平均降幅、peak_time 主要小时、peak_drop 该小时降幅、slower_days 该小时变慢日数、comparable_days 该小时可比日数、advice 措施、pairs 窗口配对数、coverage 窗口覆盖率。要求解释、明细、非标准字段或更复杂时无需fields。明确要求换行才填delivery.lines表示正文行数，表格的行数不含表头。几个数、几列、几句话都不等于几行。每个数单独一行用form=text与lines，不用form=line。
+preview=true 表示只分析临时反事实，引用原排行身份且不修改当前窗口。排除单日做敏感性分析默认临时。询问已展示窗口中某个组成小时的贡献或缺测原因是explain，不改hours。撤回旧时段时只填替换后的起止点。数字若属于比较、投诉、举例、撤销的一部分，不应绑定成新筛选。新的完整整点窗口始终可用。单一明确名次用ranks而非limit；只对前几名才用limit。
+"""
+
+
+def domain_prompt(weekly, metric):
+    """Keep sensor examples out of the road schema and its ordinal namespace."""
+    if metric and not weekly:
+        return REQUEST_PROMPT + SENSOR_EXAMPLES + ROAD_PROTOCOL
+    if not weekly:
+        return (
+            REQUEST_PROMPT
+            + ROAD_PROTOCOL
+            + """
+区分目标实体再选任务。道路层面的周均速下降、哪些路变差，即便限制了通勤时间或要求按时段给建议，都是road_week，绝不能替换为按传感器比较W1指数。先填road.mode=latest，再填写条件、展示项。用户若只要求继续上条而没有独立问题，用follow。
+"""
+        )
+    window_hint = ""
+    hours = weekly.get("hours") if isinstance(weekly, dict) else None
+    if hours and tuple(hours) != (0, 24):
+        window_hint = (
+            f"\n当前小时范围 hours={list(hours)}，可选的全天时段槽位为[0,24]。"
+            "先独立判断本轮是否要求解除小时限制，再确定回答内容。明确恢复全天时"
+            "填road.reset_hours=true、operation=calculate、hours=[0,24]。即便只要求"
+            '解释日期或口径也必须重算，可用sections=["explain"]。重算整个榜单用focus=all。只有用户明确保留对象时才填names或ranks，代词引用时用selection_quote逐字引用其指代。'
+            "仅提到、引用或否定恢复全天时填reset_hours=false，保留当前时窗。\n"
+        )
+    return (
+        """你是交通分析对话的语义规划器。仅输出 JSON。当前有已核实的道路周比较结果。用户继续追问、纠错、切换路名或排名、谈措施和成因、要求数据证据、调整时间条件及表达方式时保持该任务。输出 {"request":{"task":"road_week","road":{"mode":"follow","operation":"inspect","sections":["explain"]}}}，按实际请求修改。禁止复制历史筛选或擅改时段。
+询问路名/路组由哪些测点组成（即使路名是数字）属于road_week解释，需选对应榜的路，禁止转data。追问建议的来源、质疑或复述都要保留advice和按需的delivery.cite。只有明确更换分析对象才选择其他task，并只输出相应task：
+data=另查指定六位数测点的实测数据、另算指数或有数据目标的地图/导出等操作。map_ability=咨询地图。dashboard_scope=询问看板范围。navigate=明确立即跳转到独立页面，并在request写target=dashboard或map，不含数据目标、假设、引用、条件、否定。other=闲聊等或其他操作。knowledge=独立知识问题。禁止跳页的分析问题仍属road_week。
+"""
+        + ROAD_PROTOCOL
+        + window_hint
+        + """
+重要：默认mode=follow。operation=inspect 只读原值，复核峰值/天数、能否证明成因属explain，不填hours。更换计算范围时才给新hours；如果询问某天、某时的实测均速与有效配对，选择calculate或preview并填日期或hours。问已有峰时为何入榜或天数则仍用inspect。用ranks只选原榜名次，limit只显示前N。除非明确重新开始，否则不切换latest。输出前确认实体、计量和内容限制完整，勿给理由。"""
+    )

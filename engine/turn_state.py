@@ -178,10 +178,21 @@ def availability(reason, scope, lang):
     return scope_text(scope) + " · " + local(lang, *summary[reason])
 
 
+def dashboard_scope(lang):
+    return local(
+        lang,
+        "不会自动联动。顶部的分析看板默认展示全网全部日期，不会沿用当前测点、日期或小时。指定日期或从单日链接进入时，看板展示当天全网全天的统计，选中测点只影响测点详情。",
+        "No. The dashboard in the top menu starts with all dates across the network. It does not inherit the sensor, date or hour from your query. A dated link shows the whole network for that full day. Selecting a sensor only changes its detail panel.",
+        "Không tự động đồng bộ. Bảng phân tích trên thanh menu mặc định hiển thị toàn mạng trong tất cả các ngày, không kế thừa cảm biến, ngày hay giờ vừa hỏi. Liên kết theo ngày hiển thị toàn mạng trong cả ngày đó. Chọn cảm biến chỉ thay đổi phần chi tiết.",
+    )
+
+
 def information(state, plan):
     """Return one requested fact without invoking tools or replacing a data checkpoint."""
     lang, last = state["lang"], state["last"]
     key = plan.info
+    if key == "dashboard_scope":
+        return dashboard_scope(lang)
     if key == "coverage":
         days = dashboard_data.daily()["days"]
         values = [days[0], days[-1]]
@@ -246,10 +257,10 @@ def information(state, plan):
             "Speed alone cannot prove a crash. Check incident reports for the same time, place and direction.",
             "Tốc độ thấp chưa đủ để kết luận tai nạn. Cần đối chiếu báo cáo sự cố cùng giờ, địa điểm và hướng đi.",
         ),
-        "dashboard_scope": (
-            "看板展示全网全天数据。",
-            "The dashboard covers the whole network for the day.",
-            "Bảng điều khiển hiển thị toàn mạng trong cả ngày.",
+        "metric_compatibility": (
+            "不能把单测点某日的实测均速减去道路组两周的配对均速变化，作为改善量。即使钟点和单位相同，前者是速度水平，后者是变化量，样本和日期也不同。请固定测点、星期和时段比较前后均速，再用对照组排除其他影响。",
+            "A sensor speed is a level. A weekly road-group drop is a change over different samples and dates. Even at the same hour and in mph, subtracting them cannot establish improvement. Compare matched locations, weekdays and hours before and after, with a control.",
+            "Không thể lấy tốc độ của một cảm biến trừ mức thay đổi theo tuần của nhóm đường để kết luận cải thiện. Dù cùng giờ và đơn vị, mẫu và ngày khác nhau. Cần so sánh trước và sau tại cùng điểm, thứ và giờ, có đối chứng.",
         ),
         "export_help": (
             "1. 选中要导出的结果卡。\n2. 发送“把这张结果卡导出为 CSV”。\n3. 在浏览器下载列表中保存文件。",

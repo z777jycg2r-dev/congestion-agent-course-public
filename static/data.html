@@ -3,97 +3,235 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>数据说明 · 统一数据目录</title>
+<title>数据说明</title>
+<link rel="stylesheet" href="/site.css">
 <style>
-*{box-sizing:border-box}
-body{margin:0;background:#f6f7f9;color:#1f2329;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.65}
-header{display:flex;align-items:center;gap:14px;padding:10px 18px;background:#fff;border-bottom:1px solid #e3e6eb;flex-wrap:wrap}
-h1{font-size:16px;font-weight:600;margin:0 10px 0 0}
-nav{display:flex;gap:8px;flex-wrap:wrap}
-nav a,nav span{font-size:13px;padding:5px 11px;border:1px solid #cfd6df;border-radius:6px;background:#fff;color:#1f2329;text-decoration:none}
-nav a:hover{border-color:#185fa5;color:#185fa5}
-nav .on{background:#185fa5;color:#fff;border-color:#185fa5}
-.stamp{margin-left:auto;font-size:12px;color:#5f6b7a}
-main{max-width:1080px;margin:0 auto;padding:18px}
-.notice{background:#fff6e5;border:1px solid #f0d9a8;color:#6b4e13;padding:10px 14px;border-radius:8px;margin-bottom:14px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
-.card{background:#fff;border:1px solid #e3e6eb;border-radius:8px;padding:14px 16px}
-.card h2{font-size:15px;margin:0 0 3px;font-weight:600}
-.card .sub{font-size:12px;color:#5f6b7a;margin-bottom:10px}
-dl{display:grid;grid-template-columns:96px 1fr;gap:4px 10px;margin:0;font-size:13px}
-dt{color:#5f6b7a}
-dd{margin:0;word-break:break-word}
-.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;background:#eef3f9;color:#185fa5;margin-right:5px}
-.tag.off{background:#fdeaea;color:#a33}
-.mono{font-family:Consolas,Menlo,monospace;font-size:12px}
-ul{margin:6px 0 0;padding-left:18px}
-li{margin:2px 0}
-footer{font-size:12px;color:#5f6b7a;padding:16px 18px 30px;max-width:1080px;margin:0 auto}
-code{background:#f0f2f5;padding:1px 4px;border-radius:3px;font-size:12px}
+body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.6 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+.catalog{max-width:1240px;margin:auto;padding:32px clamp(16px,3vw,44px) 52px;font-variant-numeric:tabular-nums}
+.catalog,.catalog *{box-sizing:border-box}
+.catalog [hidden]{display:none!important}
+.catalog :is(h1,h2,h3,p,dl,dd){margin:0}
+.catalog h1{font-size:clamp(26px,2.35vw,34px);letter-spacing:-.025em;line-height:1.25}
+.catalog h2{font-size:22px;line-height:1.35;overflow-wrap:anywhere}
+.catalog h3{font-size:16px;margin-top:18px}
+.catalog .heading,.catalog .links,.catalog .identity,.catalog .tags{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.catalog .heading,.catalog .identity{justify-content:space-between}
+.catalog .heading{margin-bottom:22px}
+.catalog .links{gap:8px 18px}
+.catalog a{color:#982c40;font-weight:550;text-decoration:none}
+.catalog a:hover{text-decoration:underline;text-underline-offset:4px}
+.catalog :focus-visible{outline:3px solid #08796c;outline-offset:4px}
+.catalog .stamp,.catalog .sub,.catalog footer{color:#526471;font-size:14px}
+.catalog .notice,.catalog .card{background:white;border:1px solid #dedfd9;border-radius:12px;padding:22px 24px;min-width:0;overflow-wrap:anywhere}
+.catalog .notice{margin-bottom:18px}
+.catalog .notice.notes{border-inline-start:4px solid #08796c}
+.catalog .notice.error{border-inline-start:4px solid #982c40}
+.catalog .grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr))}
+.catalog .sub{margin-top:5px}
+.catalog .tags{gap:7px}
+.catalog .tag{display:inline-block;padding:3px 10px;border-radius:6px;background:#eff2f3;color:#425966;font-size:14px;font-weight:550}
+.catalog .tag.on{background:#e5f4ef;color:#08685d}
+.catalog .tag.off{background:#f9ebee;color:#982c40}
+.catalog dl{display:grid;grid-template-columns:minmax(110px,28%) minmax(0,1fr);margin-top:16px}
+.catalog dt,.catalog dd{padding:10px 0;border-top:1px solid #e8eae6}
+.catalog dt{color:#526471;padding-right:16px}
+.catalog .amount{font-weight:650;color:#08796c;font-size:18px}
+.catalog .unknown{color:#687780}
+.catalog ul{margin:6px 0 0;padding-inline-start:21px}
+.catalog li+li{margin-top:5px}
+.catalog li::marker{color:#08796c}
+.catalog footer{margin-top:20px;display:flex;gap:8px 24px;justify-content:space-between;flex-wrap:wrap}
+.catalog .retry{cursor:pointer;border:0;border-radius:7px;background:#982c40;color:white;font:inherit;padding:7px 16px;margin-inline-start:12px}
+@media(min-width:940px){
+  .catalog .card:only-child dl{grid-template-columns:18% 32% 18% 32%}
+  .catalog .card:only-child dd{padding-inline-end:20px}
+  .catalog .card:only-child .wide{grid-column:1}
+  .catalog .card:only-child .wide+dd{grid-column:2/-1}
+}
+@media(max-width:620px){
+  .catalog{padding-top:22px}
+  .catalog .heading{align-items:flex-start;margin-bottom:16px}
+  .catalog .card,.catalog .notice{padding:16px}
+  .catalog dl{grid-template-columns:36% minmax(0,1fr)}
+  .catalog .wide{grid-column:1/-1;padding-bottom:2px}
+  .catalog .wide+dd{grid-column:1/-1;border:0;padding-top:0}
+  .catalog .identity{align-items:flex-start}
+}
 </style>
 </head>
 <body>
-<header>
-  <h1>数据说明</h1>
-  <nav>
-    <a href="/">智能问答</a>
-    <a href="/maps">地图切换</a>
-    <a href="/maps?view=chicago">芝加哥地图</a>
-    <span class="on">数据说明</span>
-  </nav>
-  <span class="stamp" id="stamp">目录加载中…</span>
-</header>
-<main>
-  <div class="notice" id="warn">正在读取 /api/catalog …</div>
+<!--site-header-->
+<main class="catalog">
+  <div class="heading">
+    <h1 id="title">数据说明</h1>
+    <nav class="links">
+      <a href="/" id="home">智能问答</a>
+      <a href="/maps" id="maps">地图切换</a>
+      <a href="/maps?view=chicago" id="chicago">芝加哥地图</a>
+    </nav>
+  </div>
+  <div class="notice" id="warn" role="status">目录加载中…</div>
   <div class="grid" id="grid"></div>
+  <footer id="foot"><span id="source"></span><span class="stamp" id="stamp"></span></footer>
 </main>
-<footer id="foot">
-  本页数字来自 <code>data/catalog.json</code>，由 <code>build_catalog.py</code> 从磁盘文件实算生成；
-  问答后端读取同一份目录做数据集与日期范围校验。地图页面仍是内联静态快照，见上方一致性说明。
-  本地服务 <code>integrated=true / deployed=false</code>；公网与跨设备可达性未验证。
-</footer>
 <script>
 (function(){
-  var $=function(id){return document.getElementById(id);};
-  function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
-    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
-  function kv(k,v){return '<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>';}
-  function list(xs){return '<ul>'+xs.map(function(x){return '<li>'+esc(x)+'</li>';}).join('')+'</ul>';}
-  function rng(r){return r?esc(r.from)+' ~ '+esc(r.to):'未取得';}
-  fetch('/api/catalog').then(function(r){return r.json();}).then(function(c){
-    $('stamp').textContent='generated_at '+(c.generated_at||'—');
-    var notes=[c.consistency_warning].concat(c.snapshot_stale_notes||[],c.carried_from_engine_card||[]);
-    $('warn').innerHTML='<b>一致性说明</b>'+list(notes.filter(Boolean));
-    var html='';
-    Object.keys(c.datasets||{}).forEach(function(k){
-      var d=c.datasets[k], off=d.enabled_for_query===false;
-      html+='<section class="card"><h2>'+esc(k)+'</h2><div class="sub">'+esc(d.city)+' · '+esc(d.source)+'</div>'
-        +'<div style="margin-bottom:8px"><span class="tag">'+esc(d.version)+'</span>'
-        +'<span class="tag'+(off?' off':'')+'">'+(off?'数值查询未开放':'数值查询已开放')+'</span>'
-        +'<span class="tag'+(d.is_slice?' off':'')+'">'+(d.is_slice?'切片':'全量')+'</span></div>'
-        +'<dl>'
-        +kv('可信范围',rng(d.trusted_date_range||d.date_range))
-        +kv('原始范围',rng(d.date_range))
-        +kv('时间字段',d.time_field)
-        +kv('时区',d.timezone_status)
-        +kv('速度单位',d.speed_unit)
-        +kv('原始/有效',d.raw_rows+' / '+d.effective_rows)
-        +kv('有坐标行',d.coord_rows==null?'不适用':d.coord_rows)
-        +kv('切片说明',d.slice_note)
-        +(d.map_window?kv('地图窗口',d.map_window.label+' '+d.map_window.start+' ~ '+d.map_window.end):'')
-        +(d.distinct_timestamps!=null?kv('时间帧数',d.distinct_timestamps):'')
-        +'</dl>'
-        +'<p style="margin:10px 0 2px"><b>支持查询</b></p>'+list(d.supports||[])
-        +'<p style="margin:10px 0 2px"><b>不能回答 / 缺口</b></p>'+list(d.missing||[])
-        +'</section>';
+  'use strict';
+  const $=id=>document.getElementById(id);
+  const languages=['zh','en','vi'];
+  let lang=new URLSearchParams(location.search).get('lang');
+  try{
+    if(languages.includes(lang))localStorage.setItem('congLang',lang);
+    else lang=localStorage.getItem('congLang');
+  }catch(e){}
+  if(!languages.includes(lang))lang='zh';
+  const t=(zh,en,vi)=>[zh,en,vi][languages.indexOf(lang)];
+  let catalog=null, failed=false;
+  const has=v=>v!=null&&v!=='';
+  const unknown=()=>t('未取得','Unavailable','Chưa có dữ liệu');
+  const display=v=>!has(v)?unknown():typeof v==='number'?v.toLocaleString(t('zh-CN','en-US','vi-VN')):String(v);
+  // Translate only complete catalog strings. A changed sampling plan or note stays verbatim.
+  const metadataTranslations=new Map([
+    ['METR-LA(公开)',{en:'METR-LA (public)',vi:'METR-LA (công khai)'}],
+    ['从 207 抽 12（固定 seed=42 均匀抽样）',{
+      en:'12 of 207 sensors selected uniformly at random (fixed seed=42).',
+      vi:'Chọn ngẫu nhiên 12 trong 207 cảm biến với xác suất như nhau (seed=42 cố định).'
+    }],
+    ['METR-LA 原始时间戳为 2012 年洛杉矶本地钟点、无时区信息；按固定 UTC+8 偏移挂载仅作引擎内部统一。星期—时段配对为相对结构，不受影响；绝对钟点不可作上海或LA当地时钟解读。',{
+      en:'METR-LA recorded Los Angeles clock times in 2012 without time zone information. The engine assigns a fixed UTC+8 offset for internal use only. This preserves pairing by weekday and time slot. Do not interpret the resulting timestamps as local time in Shanghai or Los Angeles.',
+      vi:'Dấu thời gian gốc của METR-LA ghi giờ tại Los Angeles năm 2012 và không kèm múi giờ. Hệ thống chỉ gán độ lệch cố định UTC+8 để xử lý nội bộ. Việc ghép cặp theo thứ và khung giờ không bị ảnh hưởng. Không dùng các mốc giờ sau khi gán để xác định giờ địa phương ở Thượng Hải hay Los Angeles.'
+    }],
+    ['0/NaN 为缺失哨兵，按 §4 不插值、直接剔除',{
+      en:'0 and NaN indicate missing readings. These readings are excluded without interpolation (§4).',
+      vi:'0 và NaN biểu thị số đo bị thiếu. Các số đo này được loại bỏ, không nội suy (§4).'
+    }]
+  ]);
+  const metadata=value=>metadataTranslations.get(value)?.[lang]??value;
+  function add(parent,tag,value,cls){
+    const el=document.createElement(tag);
+    if(cls)el.className=cls;
+    if(has(value))el.textContent=value;
+    parent.append(el);
+    return el;
+  }
+  function range(a,b){
+    return has(a)||has(b)?display(a)+' – '+display(b):null;
+  }
+  function list(parent,label,items){
+    if(!Array.isArray(items)||!items.length)return;
+    add(parent,'h3',label);
+    const ul=add(parent,'ul');
+    items.forEach(item=>add(ul,'li',item));
+  }
+  function card(key,d){
+    const section=add($('grid'),'section',null,'card');
+    const head=add(section,'div',null,'identity');
+    add(head,'h2',key);
+    const tags=add(head,'div',null,'tags');
+    if(has(d.version))add(tags,'span',d.version,'tag');
+    if(typeof d.enabled_for_query==='boolean'){
+      add(tags,'span',d.enabled_for_query?t('数值查询已开放','Queries enabled','Cho phép truy vấn'):t('数值查询未开放','Queries disabled','Chưa mở truy vấn'),d.enabled_for_query?'tag on':'tag off');
+    }
+    if(typeof d.is_slice==='boolean')add(tags,'span',d.is_slice?t('切片','Slice','Dữ liệu trích xuất'):t('全量','Full dataset','Toàn bộ'),'tag');
+    const sub=[...new Set([d.city,d.source].filter(v=>v&&v!==key).map(metadata))].join(' · ');
+    if(sub)add(section,'p',sub,'sub');
+    const dl=add(section,'dl');
+    function row(label,value,style){
+      add(dl,'dt',label,style==='wide'?'wide':'');
+      add(dl,'dd',display(value),has(value)?style==='amount'?'amount':'':'unknown');
+    }
+    // Runtime metadata reports a record count, not raw/effective row counts.
+    if('records' in d||'date_from' in d||'date_to' in d){
+      row(t('观测日期','Observation dates','Ngày quan sát'),range(d.date_from,d.date_to));
+      row(t('时间间隔','Interval','Khoảng thời gian'),has(d.slot)?display(d.slot)+t(' 分钟',' min',' phút'):null);
+      row(t('记录数','Records','Số bản ghi'),d.records,'amount');
+      row(t('道路编号数','Road IDs','Số mã đường'),d.roads,'amount');
+      row(t('分析窗口','Analysis window','Kỳ phân tích'),d.window,'wide');
+      row(t('采样方式','Sampling','Lấy mẫu'),metadata(d.sampling),'wide');
+      row(t('指数换算','Index model','Quy đổi chỉ số'),d.proxy,'wide');
+      row(t('时区','Time zone','Múi giờ'),metadata(d.tz_note),'wide');
+      row(t('缺测处理','Missing values','Xử lý dữ liệu thiếu'),metadata(d.missing_note),'wide');
+    }
+    if('date_range' in d||'raw_rows' in d||'trusted_date_range' in d){
+      const trusted=d.trusted_date_range||d.date_range;
+      row(t('可信范围','Trusted dates','Ngày tin cậy'),range(trusted?.from,trusted?.to));
+      row(t('原始范围','Source dates','Ngày gốc'),range(d.date_range?.from,d.date_range?.to));
+      row(t('原始 / 有效行','Raw / valid rows','Dòng gốc / hợp lệ'),display(d.raw_rows)+' / '+display(d.effective_rows));
+      row(t('有坐标行','Geocoded rows','Dòng có tọa độ'),d.coord_rows);
+      row(t('时间字段','Time field','Trường thời gian'),d.time_field,'wide');
+      row(t('时区','Time zone','Múi giờ'),d.timezone_status,'wide');
+      row(t('速度单位','Speed unit','Đơn vị tốc độ'),d.speed_unit,'wide');
+      if(d.slice_note||d.is_slice)row(t('切片说明','Slice details','Chi tiết trích xuất'),d.slice_note,'wide');
+    }
+    if(d.map_window){
+      const w=d.map_window;
+      row(t('地图窗口','Map window','Kỳ bản đồ'),[w.label,range(w.start,w.end)].filter(has).join(' '),'wide');
+    }
+    if(has(d.distinct_timestamps))row(t('时间帧数','Timestamps','Mốc thời gian'),d.distinct_timestamps);
+    if(!dl.children.length)add(dl,'dt',unknown(),'wide');
+    list(section,t('支持查询','Supported queries','Truy vấn hỗ trợ'),d.supports);
+    list(section,t('数据限制','Limitations','Giới hạn'),d.missing);
+  }
+  function render(){
+    document.documentElement.lang=lang==='zh'?'zh-CN':lang;
+    document.title=$('title').textContent=t('数据说明','Data guide','Hướng dẫn dữ liệu');
+    $('home').textContent=t('智能问答','Agent Q&A','Hỏi đáp');
+    $('maps').textContent=t('地图切换','Maps','Bản đồ');
+    $('chicago').textContent=t('芝加哥地图','Chicago map','Bản đồ Chicago');
+    document.querySelectorAll('.langsw [data-lang]').forEach(b=>{
+      b.classList.toggle('on',b.dataset.lang===lang);
+      b.setAttribute('aria-pressed',String(b.dataset.lang===lang));
     });
-    $('grid').innerHTML=html;
-    window.__catalogLoaded=true;
-    window.__catalogDatasets=Object.keys(c.datasets||{});
-  }).catch(function(e){
-    $('warn').textContent='目录读取失败：'+e;
-    window.__catalogLoaded=false;
+    const warn=$('warn');
+    warn.replaceChildren();
+    warn.hidden=false;
+    $('grid').replaceChildren();
+    if(failed){
+      warn.className='notice error';
+      warn.textContent=t('目录读取失败','Could not load the catalog','Không thể tải danh mục');
+      add(warn,'button',t('重试','Retry','Thử lại'),'retry').onclick=load;
+      return;
+    }
+    if(!catalog){warn.textContent=t('目录加载中…','Loading catalog…','Đang tải danh mục…');return}
+    const notes=[catalog.consistency_warning].concat(catalog.snapshot_stale_notes||[],catalog.carried_from_engine_card||[]).filter(Boolean);
+    const entries=Object.entries(catalog.datasets||{});
+    warn.hidden=!notes.length&&entries.length>0;
+    warn.className='notice notes';
+    if(notes.length){
+      add(warn,'strong',t('一致性说明','Consistency notes','Ghi chú về tính nhất quán'));
+      const ul=add(warn,'ul');
+      notes.forEach(n=>add(ul,'li',n));
+    }
+    if(!entries.length)add(warn,'p',t('暂无可用数据集','No datasets available','Chưa có bộ dữ liệu'));
+    entries.forEach(([key,d])=>card(key,d||{}));
+    $('stamp').textContent=catalog.generated_at?t('目录生成时间','Catalog generated','Thời gian tạo')+' · '+catalog.generated_at:'';
+    $('source').textContent=t('来源为当前服务的数据目录。地图快照与查询的时间范围可能不同。','Source: current service catalog. Map snapshots and queries may cover different dates.','Nguồn dữ liệu từ danh mục của dịch vụ. Bản đồ và truy vấn có thể có khoảng thời gian khác nhau.');
+  }
+  document.querySelectorAll('.langsw [data-lang]').forEach(b=>b.onclick=()=>{
+    if(!languages.includes(b.dataset.lang))return;
+    lang=b.dataset.lang;
+    try{localStorage.setItem('congLang',lang)}catch(e){}
+    render();
   });
+  async function load(){
+    failed=false;
+    catalog=null;
+    render();
+    try{
+      const response=await fetch('/api/catalog',{cache:'no-store'});
+      if(!response.ok)throw Error();
+      catalog=await response.json();
+      if(!catalog||catalog.error||catalog.available===false)throw Error();
+      render();
+      window.__catalogLoaded=true;
+      window.__catalogDatasets=Object.keys(catalog.datasets||{});
+    }catch(e){
+      failed=true;
+      window.__catalogLoaded=false;
+      render();
+    }
+  }
+  load();
 })();
 </script>
 </body>

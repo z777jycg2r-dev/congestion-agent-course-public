@@ -269,7 +269,35 @@ _MONTH = re.compile(
     r"(?<!\d)([0-9一二三四五六七八九十]{1,2})月|\b(" + "|".join(_MONTHS) + r")\b|\btháng\s+(\d{1,2})\b",
     re.I,
 )
-_CLOCK = re.compile(r"(?<!\d)(\d{1,2})(?:点|时|:(\d\d))(?!\d)")
+_CN_DIGITS = "零一二两三四五六七八九十"
+_HOUR_TOKEN = rf"(?:\d{{1,2}}|[{_CN_DIGITS}]+)"
+_HOUR_UNIT = r"(?:点(?!位|号)|时(?!段|间))"
+_CLOCK = re.compile(rf"(?<!\d)(?<!\d[.:])(\d{{1,2}})(?:{_HOUR_UNIT}|:(\d\d))(?!\d)")
+_CLOCK_LINK = r"\s*(?:到|至|[-~–—]|to|đến)\s*(?:凌晨|早上|上午|下午|晚上|中午|傍晚|晚间)?\s*"
+
+
+def _normalize_clocks(q):
+    """Normalize clock tokens before both calendar masking and hour extraction."""
+    # Keep adjacent dates, sensor IDs and hours separated. Only remove spaces
+    # within a time token, never between consecutive numbers.
+    q = re.sub(rf"(?<=[\d{_CN_DIGITS}])\s+(?={_HOUR_UNIT})", "", q)
+    q = re.sub(r"(?<=\d)\s*:\s*(?=\d{2}(?!\d))", ":", q)
+    q = re.sub(rf"({_HOUR_UNIT})\s*整", r"\1", q)
+    # Propagate the last endpoint's unit through a range, before converting
+    # Chinese numerals. A date suffix or minutes cannot start a new range.
+    return re.sub(
+        rf"(?<![\d年月{_CN_DIGITS}])(?<!\d[.:/-])({_HOUR_TOKEN})"
+        rf"(?={_CLOCK_LINK}{_HOUR_TOKEN}(?:{_HOUR_UNIT}|:\d{{2}}(?!\d)))",
+        r"\1点", q,
+    )
+
+
+def has_clock(question):
+    """A clock-only follow-up can omit the metric."""
+    q = _normalize_clocks(unicodedata.normalize("NFKC", question))
+    return bool(_CLOCK.search(q) or re.search(rf"[{_CN_DIGITS}]+{_HOUR_UNIT}", q))
+
+
 _RELATIVE = re.compile(
     r"上周|上星期|本周|这周|上月|本月|最近|过去|昨天|前天|今年|去年|明年|this year|last (?:week|month)|this week|tuần trước",
     re.I,
@@ -308,10 +336,10 @@ def weekday_filter(q):
     return tuple(sorted(keep)) if len(keep) < 7 else ()
 
 
-def extract(question):
+def extract(question, *, bind_clock=False):
     q = unicodedata.normalize("NFKC", question).casefold()
     q = re.sub(r"五一(?=那天|当天|节当天|节那天)", "5月1日", q)
-    q = q.replace("点整", "点").replace("时整", "时")
+    q = _normalize_clocks(q)
     # Discard a rejected month only when it is followed by a replacement.
     q = re.sub(
         r"(?:不要|不看|不是)[一二三四五六七八九十0-9]+月(?=.{0,8}[一二三四五六七八九十0-9]+月)", "", q
@@ -337,11 +365,6 @@ def extract(question):
         clock12,
         q,
     )
-    # Expand both endpoints before numeric conversion. Do not parse a clock
-    # range as a calendar span, or infer a time of day for vague peak periods.
-    q = re.sub(
-        r"([零一二两三四五六七八九十]+)(?=\s*(?:到|至|–|-)\s*[零一二两三四五六七八九十0-9]+点)", r"\1点", q
-    )
     q = re.sub(
         r"([一二三四五六七八九十]+)月([一二三四五六七八九十]+)([号日])",
         lambda m: f"{cn2an.cn2an(m[1], 'smart')}月{cn2an.cn2an(m[2], 'smart')}日",
@@ -349,7 +372,7 @@ def extract(question):
     )
     # Normalize only tokens with an explicit unit or language-specific date syntax.
     q = re.sub(
-        r"(?<![零一二两三四五六七八九十])(?:二十[一二三四]?|十[一二三四五六七八九]?|[零一二两三四五六七八九])(?=点|时)",
+        rf"(?<![{_CN_DIGITS}])(?:二十[一二三四]?|十[一二三四五六七八九]?|[{_CN_DIGITS}])(?={_HOUR_UNIT})",
         lambda m: str(cn2an.cn2an(m[0], "smart")) if m[0] != "两" else "2",
         q,
     )
@@ -363,7 +386,6 @@ def extract(question):
         lambda m: f"{_MONTHS[m[1]]}月{m[2]}日",
         q,
     )
-    q = re.sub(r"(?<![\d:])(\d{1,2})(?=\s*(?:到|至|–|-)\s*\d{1,2}点)", r"\1点", q)
     # The English modal 'may' before a pronoun is not a calendar month.
     q = re.sub(r"^may\s+(?:i|we|you)\b", "", q.strip())
     days = dashboard_data.daily()["days"]
@@ -480,16 +502,20 @@ def extract(question):
             start=start,
             end=end,
             sensor=sensors[0] if len(sensors)==1 else None,
-        sensors=tuple(sensors) if len(sensors)>1 else (),
+            sensors=tuple(sensors) if len(sensors)>1 else (),
             roads=roads,
             mean=mean,
             issue="time",
             relative=bool(_RELATIVE.search(q)),
         )
 
-    if mean and re.search(r"[零一二两三四五六七八九十]+点|\d+\s*(?:am|pm)\b|\d+点半|\d+点\d+分", q):
+    if mean and re.search(rf"[{_CN_DIGITS}]+{_HOUR_UNIT}|\d+\s*(?:am|pm)\b", q):
         return unclear_time()
-    if len(clocks) >= 2 or (mean and clocks):
+    if re.search(
+        rf"\d+{_HOUR_UNIT}\s*(?:半|[一三]刻|[\d{_CN_DIGITS}]+\s*分)|\d+\s*\.\s*\d+{_HOUR_UNIT}", q
+    ):
+        return unclear_time()
+    if len(clocks) >= 2 or ((mean or bind_clock) and clocks):
         # Repeating the first endpoint before an explicit restriction is
         # redundant. Distinct intervals, comparisons and partial hours stay ambiguous.
         if len(clocks) == 3:
@@ -506,7 +532,7 @@ def extract(question):
         if len(clocks) > 2 or any(m[2] not in (None, "00") for m in (clocks[:1] if inclusive_end else clocks)):
             return unclear_time()
         if len(clocks) == 2 and not re.fullmatch(
-            r"\s*(?:到|至|[-~–—]|to|đến)\s*(?:凌晨|上午|下午|晚上|中午)?\s*",
+            _CLOCK_LINK,
             q[clocks[0].end() : clocks[1].start()],
         ):
             return unclear_time()
