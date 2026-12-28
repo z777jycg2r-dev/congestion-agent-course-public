@@ -174,3 +174,14 @@ def test_filtered_table_labels_the_population_inside_header():
     r = out["result"]
     assert "08:00–09:00" in header
     assert f"{r['declining']} of {r['eligible']}" in header
+
+
+@pytest.mark.parametrize("lang,qualifier", [
+    ("zh", "覆盖率达标"), ("en", "coverage threshold"), ("vi", "đủ độ phủ"),
+])
+def test_combined_hour_and_check_names_coverage_population(lang, qualifier):
+    out, _ = render("", lang=lang, sections=["hours", "advice"],
+                    choice={"ids": [], "count": 1, "projection": "check"})
+    assert out["trace"]["composition"] == "verified_check"
+    assert qualifier in out["answer"]
+    assert "01:00" in out["answer"]

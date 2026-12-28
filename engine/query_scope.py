@@ -163,9 +163,7 @@ class Scope(BaseModel):
             params = dict(metric="top_lowest", top_n=self.site_count)
         elif self.rank_count and direction and self.start and self.start != self.end:
             params = dict(metric="day_rank", select_n=self.rank_count, order=direction)
-            if self.rank_count == 1 and (
-                day_constraints.requests_map(question) or signals.get("repeat_rank_map")
-            ):
+            if self.rank_count == 1 and day_constraints.requests_map(question):
                 params["output"] = "map"
         elif (
             direction
@@ -179,7 +177,7 @@ class Scope(BaseModel):
             if params.get("order") and params["order"] != direction and not self.rank_order:
                 return plan
             params = dict(metric="day_rank", select_n=1, order=direction)
-            if day_constraints.requests_map(question) or signals.get("repeat_rank_map"):
+            if day_constraints.requests_map(question):
                 params["output"] = "map"
         elif (
             self.start
@@ -591,7 +589,16 @@ def extract(question, *, bind_clock=False, bind_view=False):
                 )
             ):
                 return Scope(issue="date")
-            if len(dates) == 1 and re.search(r"(?:到|至|[-–~])\s*\d+日", q[matches[0].end() :]):
+            # An abbreviated end day shares the explicit month. Validate
+            # it against the same calendar and bounds as a full end date.
+            tail = road_search._DATE_IN_QUERY.sub(" ", calendar_text[matches[0].end():])
+            endpoint = re.match(r"\s*(?:到|至|[-–—~])\s*(\d+)[日号]", tail)
+            if endpoint:
+                if len(dates) != 1 or len(endpoint[1]) > 2:
+                    return Scope(issue="date")
+                end = start.replace(day=int(endpoint[1]))
+                tail = tail[endpoint.end():]
+            if (endpoint or len(dates) > 1) and re.search(r"\d+[日号]", tail):
                 return Scope(issue="date")
         elif m := _MONTH.search(q):
             if len(_MONTH.findall(q)) > 1:

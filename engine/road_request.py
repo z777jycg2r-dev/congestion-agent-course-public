@@ -120,12 +120,19 @@ def address_row(llm, question, request, active, evidence):
     layout = request.get("delivery") or {}
     # A date-pair column has a finer grain than a peak or ranking.
     # It can only be read by resolving a unique already materialized row.
-    member_read = (scope == "inspect" and isinstance(layout, dict)
+    member_read = (scope in ("inspect", "audit") and isinstance(layout, dict)
                    and isinstance(layout.get("fields"), list) and "date_pair" in layout["fields"])
+    record = task_control.displayed_record(request, active or {})
+    # A bound interval is already an audit scope. A date-pair column
+    # still requires a single observation within that interval.
+    filters = task_control.WINDOW if record and not member_read else task_control.WINDOW[1:]
     if ((scope != "audit" and not member_read) or request.get("mode")!="follow"
             or request.get("samples") or request.get("reference","active")!="active"
-            or not active or not evidence
-            or any(request.get(k) is not None for k in task_control.WINDOW[1:])):
+            or not active or any(request.get(k) is not None for k in filters)):
+        return request
+    if member_read and (not record or type(record.get("peak_hour")) is not int or not evidence):
+        raise Conflict("missing displayed peak")
+    if not evidence:
         return request
     payload = dict(utterance=question, visible=active.get("selected",[]))
     ref = Member.model_validate(llm.chat_json([
@@ -141,7 +148,7 @@ def address_row(llm, question, request, active, evidence):
             "单对还需选择 detail：列出站点编号为 sites，问幅度或差值为 change，只看日期时段和速度为 speeds。")),
         dict(role="user",content=json.dumps(payload,ensure_ascii=False))
     ],temperature=0.0,max_tokens=160,timeout=12,retries=0))
-    if ref.target=="whole" and not (ref.direction or ref.magnitude):
+    if ref.target=="whole" and not (member_read or ref.direction or ref.magnitude):
         return request
     if ref.target!="row" or not ref.quote.strip() or ref.quote not in question:
         raise Conflict("unbound observation")
@@ -160,11 +167,7 @@ def address_row(llm, question, request, active, evidence):
         names = task_control.road_subjects(request, active)
         if not names:
             raise Conflict("missing subject")
-    record = None
     if member_read:
-        record = task_control.displayed_record(request, active)
-        if not record or type(record.get("peak_hour")) is not int:
-            raise Conflict("missing displayed peak")
         if record["name"] not in names or request.get("reset_hours"):
             raise Conflict("conflicting observation subject or window")
         names = [record["name"]]
@@ -258,8 +261,7 @@ def normalize_reference(road, active, question):
                 spec.update(limit=count.limit, limit_quote=count.limit_quote)
     record = task_control.displayed_record(spec, active)
     quote = spec.get("selection_quote")
-    inherited = (record and active.get("selected") == [record["name"]]
-                 if spec.get("ranks") else spec.get("focus") == "selected")
+    inherited = record and active.get("selected") == [record["name"]]
     if inherited and isinstance(quote, str) and quote not in question and not spec.get("limit"):
         # A stale quote cannot authorize selection. The current selection
         # already resolves independently on this read.
@@ -393,6 +395,11 @@ def plan(llm, question, raw, turns, active, context):
                 raw["road"], active or context.get("suspended_road"), question
             )
             road=raw["road"]
+            # The planner can quote only this utterance. An invalid reference
+            # must not silently become either a single selection or all roads.
+            quote = road.get("selection_quote")
+            if quote is not None and (not isinstance(quote, str) or not quote.strip() or quote not in question):
+                raise Conflict("unbound selection")
             hours=road.get("hours")
             if isinstance(hours,list) and any(type(x) is float and not x.is_integer() for x in hours):
                 return refused("time")

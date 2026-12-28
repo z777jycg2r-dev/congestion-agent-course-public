@@ -239,10 +239,15 @@ class Turn(Contract):
             not self.compare_offset or self.op != "compare" or self.other
         ):
             raise ValueError("compare_offset is an alternative to other")
+        if self.source in ("faster", "slower") and (
+            self.op != "ui" or self.ui.target != "map" or self.ui.condition
+            or self.ui.position or self.positions or self.subject or self.extreme
+        ):
+            raise ValueError("a comparison map reference selects a single observation")
         if self.source == "displayed" and (
             self.op != "reformat" or self.ui.mode not in ("none","forbid")
         ):
-            raise ValueError("the displayed projection is read-only")
+            raise ValueError("displayed is read-only. For map selection use the requested map_reference (faster/slower) as source.")
         if self.change.metric == "speed" and self.view == "weekly_profile":
             raise ValueError("weekly_profile is index-only. For dated speed extrema use query + stat=min/max/spread, without a weekly view.")
         if self.stat and self.op in ("query", "edit"):
@@ -280,10 +285,10 @@ PROTOCOL = """
 不要另选工具。其他任务(道路、跨日/日期排名、预测、查知识、闲聊、语言切换等)沿用上面的协议。
 turn.view 是数据投影，独立于选行和修改过滤条件。可选 weekly_rank 周榜，weekly_profile 周指数分小时曲线、最堵或增幅最大时刻，score_pairs 逐槽配对/分数推导，none 不画图。仅在用户明确禁止绘图、要求仅表格或仅数字时指定view=none。对已有测点的配对明细、热图和缺测定位使用view=score_pairs，即使同时提问具体缺失时间。一般排名默认weekly_rank，展示结构无需额外指定。已有周榜问某站几点、两个峰或按小时展开用 op=read,view=weekly_profile，以positions选榜中名次或subject选择站。不要把选中对象设为新查询过滤器，不改原榜指标。缺测用 explain, focus=missing_slots。新查单站分时用 query,view=weekly_profile。完整配对重排基于原周榜用 edit。图表不是地图，不能授权导航。
 turn.op: query 新查，edit 在已有查询上只修改给定条件，read 按指定新名次选行，reformat 只重新排版或翻译（保留选中行，不给positions），gap 做差，
-compare 对照两组，explain 解释依据或缺测，ui 对已有结果执行或询问。source 为上下文中的引用或
+compare 对照两份不同的查询结果，explain 解释依据或缺测，ui 对已有结果执行或询问。source 为上下文中的引用或
 active/previous/first/pending。跨查询比较用 source 与 other 两个引用，同榜读行或差值用 positions:[1,2] (1起算)。
 query/edit 的 change 仅含用户指定字段：
-metric=speed 单日均速、w1 本周指数、w0 上周指数、delta 周变化；day=2012-MM-DD。按某周独立均值排名用w1或w0。核对两周变化用delta，列出两周均值时w0和w1列使用同一批配对观测。
+metric=speed 单日均速、w1 本周指数、w0 上周指数、delta 周变化。day=2012-MM-DD 仅用于 speed 单日查询，周指标不填 day，日期区间由系统按完整窗口核对。按某周独立均值排名用w1或w0。核对同一对象两个统计周的变化是单次配对计算，metric=delta。已有周指数查询时用 edit 保留对象和筛选，change 只改 metric。w0 与 w1 是配对列，previous 是上一份查询结果的引用，不能表示上周。配对变化不需要 other 或 positions。
 offset=相对天数(仅edit)，hours=[含起整点,不含止整点]，sensor=六位字符串，weekdays=[周一0至周日6]，
 complete_pairs=只看完整配对，group=sensors按测点或network全网，order=asc慢速或desc最高，limit=正整数。
 修改时未提及的字段不要填，清除时间或测点填 null。day绝不能为null。数据最后一天是2012-06-27，边界恢复用明确日期。日期修改不得清除时段、测点。不要发明绝对日期。
@@ -313,7 +318,7 @@ METR-LA，速度2012年3月1日至6月27日；拥堵指数仅 W1=2012-05-07至13
 """
         + PROTOCOL
         + """
-连续追问默认继承原始数据范围。仅当用户明确改条件时edit；相对日期用offset；工作日为[0,1,2,3,4]。
+连续追问默认继承原始数据范围。改指标或筛选条件用 edit；相对日期用offset；工作日为[0,1,2,3,4]。
 单日拥堵程度以有观测的时段均速为依据。定位低速地点用 metric=speed、group=sensors、order=asc，limit按用户要求，未指定沿用默认值。全网单个均值group=network。省略年份使用2012。
 选择行用read，并用selection_quote原样引用用户指定名次的短语。没指定新名次的翻译、排版用reformat，不能改变行。
 只选择某一名时沿用原有列。只输出一行不等于只输出编号。要去掉指标必须用户明确指定只要编号或严格字数限制。查配对、缺测或口径用explain。仅差值用gap+layout.style=value。
@@ -352,13 +357,14 @@ revise_reply非数据改写 / clarify缺条件 / refuse_out_of_scope不可用 / 
 source=first取最初的全部结果，active取最后一次选择。凡基于数据快照的重写、翻译、解释、精简、选取名次都要绑定turn，禁止用revise_reply或system_meta回答数据。
 若last_comparison存在，最近展示的是比较视图，它与最后一次原始查询是两个不同对象。
 对刚才这句话改成其他语言、重排或精简必须用 {"turn":{"op":"reformat","source":"displayed","layout":{"style":"sentence"}}}，style按需修改。displayed保留全部比较对象。
+比较结果的地图定位用 op=ui，source 直接填写快慢指代 faster 或 slower（取自 snapshots.map_reference）。不填写快照 ID、名次或坐标。displayed 是整张表，仅用于 reformat，不能定位。没有可区分的目标时先澄清。
 若要求只保留最近或最后一次查询，只用 {"turn":{"op":"reformat","source":"active","layout":{"style":"table"}}}，active只保留最后一份查询，绝不含比较的另一份。
 单独切换界面语言才用system_meta。
 补充操作定义（按语义选择，不要丢弃条件）：
 * change.sensors 是要逐一查询的测点编号字符串数组，不能放进sensor。改日期、小时或测点集合必须query/edit。只查已有榜中选中的那些对象用edit + cohort="selected"和change修改字段，不得重新排名全网。要回到全网排名才用cohort="all"。切单点用change.sensor。被明确排除的日期或编号用turn.excluded_quotes列出包含否定词的逐字原话，保留肯定对象。
 * pending是上次失败的请求，继续改条件用edit + source="pending"；恢复上次成功的结果用read + source="active"。问缺测原因用info=availability。
 * 有方向的前者减后者必须op="subtract"，以左减右，按此顺序给source和other或positions。相差多少用gap。显式要正负号用layout.show_sign=true。差值默认style=value，要带单位加layout.with_unit=true。
-* 比较还没查过的相邻日期，用op=compare + compare_offset=相对天数，不用other。比较已有两次结果用两个引用。对一个测点更换时间后还需与修改前比较，用op=edit并在layout里指定summary和with_gap=true。要判断谁更快/慢用layout.summary="higher"/"lower"，还要差值加layout.with_gap=true。仅改写用reformat，已有比较用source=displayed。
+* 比较还没查过的相邻日期，用op=compare + compare_offset=相对天数，不用other。比较已有两次结果用两个引用。对一个测点更换时间后还需与修改前比较，用op=edit并在layout里指定summary和with_gap=true。要判断谁更快/慢用layout.summary="higher"/"lower"，还要差值加layout.with_gap=true。仅改写已有比较时用reformat和source=displayed。
 * change.hours 指定完整查询区间。要分别看区间内每个小时，用 layout.grain="hour"，要合并为一次统计用 "window"。仅按起始时刻标记小时用 layout.hour_label="start"。
 * 排名已按change.order和指标排序，不再指定layout.sort_by。仅当用户另外要求按编号、时间或数值重新排列这些结果时才指定layout.sort_by，并在layout.sort_quote内逐字引用重排的要求。layout.sort_by="time"/"sensor"/"value"按时间/编号/指标升序。同行多行记录间用layout.row_separator，如只输出编号用英文逗号连接时为","。对并列只要是否的判定用read+layout.check_tie=true和boolean_only=true。
 * 询问地图会定位到哪里/何时，使用op=ui, ui.mode=ask,ui.detail=target。询问看板范围用info=dashboard_scope。仅询问能否，ui.detail=ability。条件命令必须op=ui,ui.mode=execute,ui.condition={"comparator":"lt/le/gt/ge/eq","mph":阈值}，按需填ui.position，条件不成立只答否用ui.otherwise="no"。不得自行判断条件是否满足。假设、撤销不执行。
@@ -395,12 +401,15 @@ class Delivery(Contract):
             "peak_drop",
             "slower_days",
             "comparable_days",
+            "window_slower_days",
+            "window_comparable_days",
+            "window_recurrence",
             "advice",
             "pairs",
             "coverage",
         ],
         ...,
-    ] = Field(default=(), max_length=16, description="Ordered output fields, including measures retained on reformat.")
+    ] = Field(default=(), max_length=19, description="Ordered output fields, including measures retained on reformat.")
     lines: StrictInt | None = Field(default=None, ge=1, description="Body rows, excluding table headers.")
     sentences: int | None = Field(default=None, ge=1, le=12)
     chars: int | None = Field(default=None, ge=1, le=2000)
@@ -800,6 +809,9 @@ class Request(Contract):
         layout = dict(layout)
         if not isinstance(t.get("change", {}), dict):
             return out
+        if (op == "ui" and t.get("source") == "displayed" and self.winner
+                and isinstance(t.get("ui"), dict) and t["ui"].get("target") == "map"):
+            t["source"] = "faster" if self.winner == "higher" else "slower"
         # A made-up character limit must not remove columns.
         if layout.get("max_chars") and str(layout["max_chars"]) not in question:
             layout.pop("max_chars")
@@ -965,12 +977,12 @@ ROAD_PROTOCOL = """road_week 洛杉矶最后两个完整周的道路降速比较
 核对一个或多个测点的两周配对资格、两侧原始样本时，必须用road_week，road.samples为对象数组，每个对象含sensor六位字符串、day配对任一侧ISO日期、hour该小时整数。每个测点日期对各一项，逐项保留各自时段，不填整体过滤条件。独立的单日测点查速仍用data。
 先确定证据范围。road.scope_intent 只能取 inspect、calculate、audit、preview、relation。explain 只能出现在 sections 数组中。inspect 只读原榜或已有证据，不复制时间筛选。calculate 新榜或改条件。preview 临时改变条件做反事实试算。audit 核验一个指定的共同子范围。relation 仅用于已有 subset 和同一主榜的关系。
 比较各路最大降速小时并核对用户指定钟头是否入选、配对数或覆盖率时，用 sections 包含 hours，另用 road.candidate_hours 列出待核对的整点起时（24 小时制）。这是当前窗口内的证据行，不修改 hours，不用 audit，也不填猜测的峰值。
-每条道路各自的最大合格降速小时、该小时的可比天数及降速天数由各自峰值记录提供。沿用原范围时用 inspect 和 sections=["hours"]，不把整个区间传给 audit。整窗频次与各自峰时频次是不同统计量。若要解释两者差异，加 explain 并把判断要求写入 road.requirements。
-解释、归类、证据边界或摘要用 sections=["explain"]，将每个要回答的子问题写入 road.requirements 字符串数组。即使排成表格也只设置 delivery.form=table，省略 fields。最终要求若限定为若干个原始字段，则必须按顺序设 delivery.fields，按内容选 ranking 或 hours，不生成解释。回指峰值、已有日子和数字都不改变排名窗口。引用地图上的点位时间也不等于要求按它重排。
+整窗日数用 ranking 和 window_comparable_days、window_slower_days、window_recurrence，分别为整窗可比天数、变慢天数和变慢日/可比日。峰时日数只取各路最大合格降速小时的记录。沿用原范围时用 inspect 和 sections=["hours"]，不把整个区间传给 audit。整窗频次与各自峰时频次是不同统计量。若要解释两者差异，加 explain 并把判断要求写入 road.requirements。
+解释、归类、证据边界或摘要在 sections 中加 explain，保留同时需要的证据章节。road.requirements 只列无法通过字段表达的说明义务，不能替代 sections。即使排成表格也只设置 delivery.form=table，省略 fields。仅投影原始字段时按顺序设 delivery.fields，选 ranking 或 hours，省略 requirements。回指峰值、已有日子和数字都不改变排名窗口。引用地图上的点位时间也不等于要求按它重排。
 仅讨论单点观测的适用范围、跨指标可比性或能否据此推断效果，用task=interpretation。已有道路周榜的解释仍用road_week。
 mode=latest 全新查询或重置条件，follow 依当前周榜继续(包括改条件、解释、改写、质疑、反事实)，scenario 假设的反复高峰疏导，unsupported 无法支持的地区或实时查询(reason=region)、半点/跨日/模糊区间(time)、不在历史最后两周(date)。项目固定比较2012-06-21到27与前一周(14到20)。若只是询问现有结论是否适用外地/当下，应说明边界。
 若要核验原榜某组在特定日期或星期及小时子集的实际配对、快慢或参与测点，不改名次，用scope_intent=audit，mode=follow。要同时解释原榜与核验子集的关系则用scope_intent=relation，只读两个范围，不重复给出筛选。用ranks或names锁定全部被问到的原榜对象，包括需要核实的对照组。不能只在requirements里提及。仅 audit 用 include_dates指定核验日期、hours指定核验时段。核验子集 subset 的日期与主榜日期分开。延续核验只填改动条件，省略日期沿用子集。明确询问完整周、原统计期或逐周均值时，用 include_dates=[] 恢复主榜日历，禁止复制上一次的单日日期对。仅指某个星期几或某一天则保留具体筛选。低覆盖亦可核验，不能从整周的平均推断。要求对筛选范围重排名用calculate。追问改变时间后榜首是否一样，以ranking为主，勿继承措施。跨任务恢复原先两组要从初始排名选择两个操作数。
-sections 数组复选用户所需的 ranking 道路、排名及其统计窗口的周均速，hours 窗口内的峰值小时和频次、advice 需疏导措施或追问已有建议和成因证据、method 计算方法与引用、explain 需要解释/推理/比较/回应质疑或特殊格式。地图、指数或日期口径与道路比较在 sections 中加 explain，勿在road中加地图或其他字段。复述可省略sections。不要将追问改为不相关的新查询。
+sections 数组复选用户所需的 ranking 道路、排名及其统计窗口的周均速，hours 窗口内的峰值小时和频次、advice 需要现场核查项、措施前提、疏导建议或成因证据（可与 hours 同选）、method 计算方法与引用、explain 需要解释/推理/比较/回应质疑或特殊格式。地图、指数或日期口径与道路比较在 sections 中加 explain，勿在road中加地图或其他字段。复述可省略sections。不要将追问改为不相关的新查询。
 hours=[起始整点,结束整点] 半开区间，24小时制，独立理解口语、外语、通勤起止和用户撤回的旧时间。相对平移按父窗口折算。恢复全天[0,24]。询问峰时不填hours。weekdays星期数组(周一0至周日6)，移除星期限制用[]。exclude_dates、include_dates是ISO日期数组，指定任一周会自动配对另一周。仅要求实际筛选才填，质疑异常日或引用既有数值用 sections=["explain"]。时间字段省略表示继承。要比较排除前后时在 sections 中加 explain。
 同一日历条件只表达一次。由星期定位的一对日期只填对应日期，不能再推导剩余星期。仅当另有独立星期限制时才同时填weekdays，并把该限制的独立原文填入weekday_quote。单对日期剔除后核验原榜变化用preview，明确将新条件用于后续时用calculate和preview=false。禁止复算的道路核验用audit和snapshot_only=true，原榜日期证据不够时先澄清。核验子集只在延续audit时继承，重新按周计算沿用主榜条件。
 只要某一名（包括“新榜首”、“换第几条”、runner-up）必须用ranks=[该名次]，哪怕当前选中别的路。“第N名”不是“前N名”。用榜单名或时段特征指代路时绑定names，不能改变时间。如果提及之前另一时窗的榜、查道路标签及该路组的测点编号，仍是road_week；填写对应hours和rank_source=new，选该窗口的名次。原榜锁定路用rank_source=original。limit 指本轮明确显示前几条，仅在本句明确要求数量时给出并用limit_quote引用原文。原本列全部时，重排后仍列全部，不要根据老榜的长度猜limit；ranks数组是明确选中的原榜名次，不包含否定或抱怨提到的名次，不能与limit同用；也可用names数组选路，用榜单中的原名。focus=all明确要求全榜，selected继续上轮选中路；不限定数量的重新排名默认继承原数量范围。改变时间重排不继承名次，锁定原路时明确focus=selected并引用原路。reference=original指回初始榜单，previous回到前一个筛选窗口。hour_limit每路几个时段，options每路几项措施。
@@ -978,7 +990,7 @@ hours=[起始整点,结束整点] 半开区间，24小时制，独立理解口�
 metric 只按决策依据选。recurrence 为各路在本窗口内各自最大合格降速小时的降速日数/该小时可比日数；window_recurrence 为整个窗口的降速日数/窗口可比日数；peak_drop 为各路最大合格单小时降幅；window_drop 为整段均速降幅；coverage 为整段有效配对覆盖率。先确定各路使用哪个时段，再确定跨路按什么量比较。时间定位与比较依据可以不同。direction 取 max 或 min。scope 取 displayed（沿用上一张榜实际展示的对象，follow）、selected（指定子集，另填 road.names 或 road.ranks）、declining（全部达标降速组）或 eligible（全部达标组，含未降速）。不得代选赢家、预先截断候选集或另填 limit、measure。一般榜单比较、重排周榜、取原榜名次、求差值、逐路列举或提供建议不用 priority。翻译、改写、精简或解释既有结果不得发起新选优。要求排优先级但依据不明确时用 mode=unsupported、reason=criterion，不猜测。
 measure 指定所求量。window_gap 两路在分析窗口内的降幅相差值（含早高峰或晚高峰等通勤窗口，默认比较本窗口内的周均速降幅），peak_gap 仅限明确对比两路各自最大单一小时的降幅，均选两路focus=all；window_drop 窗口降幅，peak_drop 峰时降幅，recurrence 峰时降速日比例，rank 排名。询问变快变慢或方向与幅度用text。只要单个数和单位用delivery.form=value，表格、多路或解释不能用value。恢复到原窗口重新列榜用focus=all，不保留上轮单路选择。limit_quote须逐字包含与limit一致的道路数量及量词或排名范围，如“前五名”或“top 3”。未明确数量时省略两字段，原榜show_all=true重排仍展示完整新榜。改条件但明确指定沿用当前路时，将用户锁定道路的原话放selection_quote。
 delivery对象描述用户对表达的约束。form=normal 常规统计表，text 自然语言/解释或限定内容，table 仅表格，line 仅一行，value 仅数值和单位，rewrite 翻译/改写上一答。sentences限制句数，chars限制字数，cite=true要附来源。要求少量内容、比较、追问为何、需要结合上文解读、只给指定列等选合适form，不得沿用旧要求除非明确要求。只有明确限制句数才填 sentences。限定措施数量用 options，询问依据、证据、风险、先做什么、指定输出都要用 delivery.form=text 或更具体的形式。详细问题保留给证据回答阶段。
-selection_quote 必须标识具体实体、名次或指代，单纯条数只可用limit和limit_quote。改回全量榜单用focus=all。对用户指定处置方式要保留该方式，options只计用户指定的建议数。有解释或判断任务时在 sections 中加 explain，不要用字段列表代替分析。仅指定全部输出字段时才填写 delivery.fields，保留用户要求的顺序。可用字段 road 路名、rank 名次、period 两周的日历日期范围、interval 当前统计区间的起止钟点、previous 前周均速、current 本周均速、window_drop 整个统计区间的周均速降幅、peak_time 区间内降幅最大的单一小时、peak_drop 该单小时降幅、slower_days 该小时变慢日数、comparable_days 该小时可比日数、date_pair 日观测对的两个日期、recurrence 峰时变慢日数/可比日数、advice 措施、pairs 窗口配对数、coverage 窗口覆盖率。保持被引用结果的统计范围。榜单行的时段及降幅对应 interval 和 window_drop，单独分析峰值才选择 peak_time 和 peak_drop，明确问哪几天才选 period。有其他子问题或分析判断时省略fields，交给证据写作，不得自行给出数值或结论。明确要求换行才填delivery.lines表示正文行数，表格的行数不含表头。几个数、几列、几句话都不等于几行。每个数单独一行用form=text与lines，不用form=line。
+selection_quote 仅能摘录当前用户原话中的具体实体、名次或指代，不复制历史话语。单纯条数只可用limit和limit_quote。改回全量榜单用focus=all。对用户指定处置方式要保留该方式，options只计用户指定的建议数。有解释或判断任务时在 sections 中加 explain，不要用字段列表代替分析。仅指定全部输出字段时才填写 delivery.fields，保留用户要求的顺序。可用字段 road 路名、rank 名次、period 两周的日历日期范围、interval 当前统计区间的起止钟点、previous 前周均速、current 本周均速、window_drop 整个统计区间的周均速降幅、peak_time 区间内降幅最大的单一小时、peak_drop 该单小时降幅、slower_days 该小时变慢日数、comparable_days 该小时可比日数、date_pair 日观测对的两个日期、recurrence 峰时变慢日数/可比日数、advice 措施、pairs 窗口配对数、coverage 窗口覆盖率。保持被引用结果的统计范围。榜单行的时段及降幅对应 interval 和 window_drop，单独分析峰值才选择 peak_time 和 peak_drop，明确问哪几天才选 period。有其他子问题或分析判断时省略fields，交给证据写作，不得自行给出数值或结论。明确要求换行才填delivery.lines表示正文行数，表格的行数不含表头。几个数、几列、几句话都不等于几行。每个数单独一行用form=text与lines，不用form=line。
 同一路的不同统计粒度各用独立字段，按用户顺序填写 delivery.fields。仅要降幅时，整窗用 window_drop，最大小时用 peak_drop，不附加原始均速或时刻。仅重排这些数值仍用 inspect，保留原字段和顺序，单独设置 form 与 lines。单路表格每项指标一行时 lines 等于字段数，横排列为一行时 lines=1。
 preview=true 表示只分析临时反事实，引用原排行身份且不修改当前窗口。排除单日做敏感性分析默认临时。询问已展示窗口中某个组成小时的贡献或缺测原因在 sections 中加 explain，不改hours。撤回旧时段时只填替换后的起止点。数字若属于比较、投诉、举例、撤销的一部分，不应绑定成新筛选。新的完整整点窗口始终可用。单一明确名次用ranks而非limit；只对前几名才用limit。
 """
@@ -1002,8 +1014,8 @@ def domain_prompt(weekly, metric):
         window_hint = (
             f"\n当前小时范围 hours={list(hours)}，可选的全天时段槽位为[0,24]。"
             "先独立判断本轮是否要求解除小时限制，再确定回答内容。明确恢复全天时"
-            "填road.reset_hours=true、scope_intent=calculate、hours=[0,24]。即便只要求"
-            '解释日期或口径也必须重算，可用sections=["explain"]。重算整个榜单用focus=all。只有用户明确保留对象时才填names或ranks，代词引用时用selection_quote逐字引用其指代。'
+            "填road.reset_hours=true、scope_intent=calculate、hours=[0,24]。"
+            "新排名的数量用 limit 与本轮 limit_quote 表达。focus=all 与旧选路的 names、ranks、selection_quote 互斥。"
             "仅提到、引用或否定恢复全天时填reset_hours=false，保留当前时窗。\n"
         )
     if isinstance(weekly, dict) and weekly.get("subset"):

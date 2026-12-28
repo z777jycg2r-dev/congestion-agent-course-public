@@ -3433,298 +3433,33 @@ class TrafficAgent:
         }
         return ans, res
 
-    def _memory_answer(self, question):
-        """系统自身「记得多少 / 是否记得某事」元问题的实算回答。
-
-        只报代码里真实存在的容量与边界，并主动否认对话里没出现过的交互——
-        实测模型会把「怎么就有限制了」编成「高职院校打了三次招呼」，
-        这是生成层幻觉，必须由这里的确定性文本接管。
-        """
-        q = re.sub(r"\s+", "", question or "")
-        hist = self._history()
+    def _memory_answer(self, question, state):
+        """Render the current checkpoint without making another intent decision."""
+        from engine.i18n_answer import localize_boundary
+        hist = state.get("history") or []
         turns_now = len(hist) // 2
-        # 2026-12-19：质问"有没有上下文"时，如实报出当前会话真记住的东西；
-        # 只从代码里的 _last/_focus 读，绝不编。让"我有上下文"变成可验证的事实。
-        _mem_ask = any(k in q for k in ("没有上下文", "没上下文", "没有记忆",
-                                        "你记得我", "你在听吗", "你记住了",
-                                        "记得我说", "有上下文吗", "重复我的问题",
-                                        "重复我说", "我刚才问", "记得我刚才",
-                                        "你说什么了", "你记得什么",
-                                        "说说你记", "你记的", "说说记得",
-                                        "你是不是忘了", "你忘了", "你不记得",
-                                        "失忆", "也不记得", "记住了啥",
-                                        "没告诉你", "我没说过", "上下文念",
-                                        "上下文是什么", "哪条路来着",
-                                        "脑子里", "复述一下", "上一句", "上下文里",
-                                        "你记着", "都聊了啥", "把记住的",
-                                        # 2026-12-20 B 班 12:33 补：索取记忆日期的口语变体
-                                        # （你记得几号/我刚才问的是哪天/你记着日期吗）。
-                                        # 这些措辞专指系统自身记忆，不会出现在交通数据查询里；
-                                        # 回答层词表只在已判为 meta 后生效，不影响路由、不误伤数据查询。
-                                        "你记得几号", "问的是哪天", "你记着日期", "记得几号",
-                                        # 2026-12-20 A 班 13:06 补：与路由层 _MEMORY_ASK_WORDS 同步
-                                        # （探查 A 组索取记忆变体），只报真实 scope，不误伤数据查询。
-                                        "刚记住", "现在记着", "哪天来着", "上下文说",
-                                        "你说的日期", "之前那条是哪天",
-                                        # 2026-12-20 B 班 13:33 补：与路由层同步（探查 C 组）
-                                        "都记得啥", "记了些什么", "听到我说什么",
-                                        "掌握的信息有", "复盘一下我们", "复盘一下刚才",
-                                        # 2026-12-20 A 班 14:10 补：与路由层 _MEMORY_ASK_WORDS 同步
-                                        "先前记的", "还原一下我们", "刚才聊到", "那天是哪天",
-                                        "刚才那句", "回忆一下我们", "刚说到几号", "你记得上次",
-                                        # 2026-12-20 B 班 14:33 补：与路由层 _MEMORY_ASK_WORDS 同步
-                                        "之前聊的啥来着", "先前记住的是哪天", "刚才说的是哪天",
-                                        "之前那轮我提的日期", "刚记下的日期是哪天",
-                        # 2026-12-20 B 班 22:36 补：质疑系统记忆状态类 meta
-                        # （你有记忆吗/有记忆吗/你有记忆么/你能记住事吗）路由层 _MEMORY_ASK_WORDS
-                        # 已命中（含"有记忆吗"/"有记忆"/"能记住"），但回答层词表只认
-                        # "有上下文吗"/"没有记忆"，导致这些句子落回容量说明分支、不报真实
-                        # scope，与同类"你有上下文吗/你没有记忆吗/你有没有记忆"行为不一致。
-                        # 补这 3 个专指子串，不含数据词、不影响路由、不误伤容量问句
-                        # （"你能记住多少轮对话/记忆容量是多少/有限制吗"仍走容量说明）。
-                        "有记忆吗", "有记忆么", "能记住事",
-                        # 2026-12-20 A 班 23:02 补：质疑能否记住上文的口语变体
-                        # （你能记住我之前说的吗/能记住刚才的吗/你记住之前问的吗/
-                        # 记住之前那条了吗/你记住之前说的日期吗...）此前路由层
-                        # _MEMORY_ASK_WORDS 命中"能记住/记住之前"进本函数，但回答层
-                        # 词表与 B18/A19/A25/A27/B28/B30 正则均不覆盖"能记住/记住
-                        # + 宾语(我之前/刚才/之前) + 疑问焦点"结构，落容量说明分支、
-                        # 不报真实 scope。补带宾语/语气结尾的专指子串，不含容量词/
-                        # 日期数字，误伤实测 27/27 零命中（含容量问句/数据查询
-                        # "你能记住刚才哪条路最堵吗"/更正/claims_event，
-                        # 见 _pred_a33_20261220.py）。
-                        "能记住我之前", "能记住我刚才", "能记住我说的",
-                        "能记住刚才的", "能记住刚才我说的",
-                        "记住之前问的", "记住之前那条", "记住之前说的"))
-        # 2026-12-20 A 班 17 轮补：裸疑问式索取记忆日期（你记得哪天/你还记得哪天/
-        # 你记得是哪天/你记得日期吗/你记得当时的日期）此前掉 claims_event 否认分支答"没打过招呼"，
-        # 不报真实 scope。用整句精确匹配（去掉尾部标点/语气词）而非子串，避免误伤
-        # "你记得哪天最堵/你记得哪天的数据/你记得哪条路最堵"等数据查询（这些词尾会接名词）。
-        if not _mem_ask:
-            _bare = q.rstrip("？?。.！!~～ ")
-            # 2026-12-20 B 班 15:36：A17 的 5 个硬编码整句治标不治本——同类裸疑问式
-            # 变体（你还记得日期吗/你记得那天吗/你记得哪一天/你记得哪条路...）仍掉
-            # claims_event 否认分支。改为正则整句锚定：主语(你)(还) + 记得 + (是) +
-            # 时间修饰(当时/刚才/那时/上次) + 的 + 疑问焦点(哪天/哪一天/哪条路/日期/
-            # 那天/几号) + 语气词(吗/呢/呀/吧/啊/么/啦)。疑问焦点后必须到句尾，
-            # 故"你记得哪天最堵/你记得哪天的数据/你记得哪条路最堵"等数据查询零误伤
-            # （预判 19/19 零误伤，见 _pred_b18_20261220.py）。不含主语的"记得哪天"
-            # 仍走 unmatched 安全拒绝（无主语裸词，补词有误伤风险，记录观察不改）。
-            # 2026-12-20 B 班 19:36 补：裸焦点"哪条/哪个"（你记得哪条/你记得哪个）
-            # 此前有 scope 却掉 claims_event 否认分支答"没有打过招呼"，不报真实记忆。
-            # 焦点集合末尾追加"哪条|哪个"，整句锚定不变：焦点后须到句尾(可带语气词)，
-            # 故"你记得哪条路最堵/你记得哪个传感器的数据"因焦点后接名词零误伤
-            # （预判 7/7 命中、9/9 数据查询零误伤，见值守日志 B24）。
-            _BARE_MEMORY_RE = re.compile(
-                r"^(你)?(还)?记得(是)?(当时|刚才|那时|上次)?的?"
-                r"(哪天|哪一天|哪条路|哪个路段|哪条传感器|哪个传感器|几号传感器|几点钟|几点|日期|那天|几号|哪条|哪个)"
-                r"(吗|呢|呀|吧|啊|么|啦|来着)?$")
-            if _BARE_MEMORY_RE.match(_bare):
-                _mem_ask = True
-            # 2026-12-20 A 班 21 轮补：疑问焦点扩到"几点/哪个传感器/哪条传感器/哪个路段/
-            # 几点钟"，语气词补"来着"——"你记得几点吗/你记得是哪个传感器吗/你记得当时几点/
-            # 你还记得哪个路段/你记得几点来着"此前有 scope 却掉 claims_event 否认分支答
-            # "没有打过招呼"。整句锚定不变：疑问焦点后须到句尾(可带语气词)，故
-            # "你记得几点最堵/你记得哪个传感器的数据/你记得哪个路段最堵的路"因焦点后接名词
-            # 零误伤(预判 9/9 命中、8/8 旧变体保留、11/11 数据查询零误伤，见 _pred_a21)。
-            # 2026-12-20 A 班 19 轮补：带具体日期的裸疑问式 meta（你记得的是5-12吗/
-            # 你记得5-12吗/你记得日期是5-12吗/你记得的是5月12号吗...）此前 _mem_ask
-            # 为 False，落到 claims_event 分支因"你记得"命中而答"没有打过招呼"，
-            # 不报真实 scope。B18 正则只覆盖"哪天/日期/几号"疑问焦点结尾，不覆盖
-            # 具体数字日期。整句锚定：你记得 + (的|当时|刚才|上次)? + (是)? +
-            # (日期|那天)? + 具体日期 + 语气词，日期后到句尾才命中，故
-            # "你记得5-12的数据吗/你记得5-12那天最堵的路"因日期后接名词零误伤
-            # （预判 11/11 命中、16/16 零误伤，见 _pred_a19_20261220.py）。
-            _BARE_DATE_MEM_RE = re.compile(
-                r"^(你)?(还)?记得(的|当时|刚才|那时|上次)?(是)?(日期|那天)?(是)?"
-                r"(?:(?:19|20)\d{2}[-/.年])?\d{1,2}[-/.月]\d{1,2}[日号]?"
-                r"(吗|呢|呀|吧|啊|么|啦|对吧|对不对)?$")
-            if _BARE_DATE_MEM_RE.match(_bare):
-                _mem_ask = True
-            # 2026-12-20 A 班 25 轮补：质疑式空白记忆追问（你还记得吗/还记得吗/
-            # 你记得之前问的什么吗/你记得刚才问的什么吗/你记得之前吗/你还记得刚才吗/
-            # 你记得刚才吗/记得之前/你记得之前说过什么/还记得之前问的吗/
-            # 你记得刚才说的日期吗）此前路由层 _MEMORY_ASK_WORDS 命中"还记得/
-            # 记得之前/记得刚才"进本函数，但回答层 _mem_ask 词表与 B18/A19 正则均
-            # 不覆盖"记得+时间修饰+疑问尾巴"结构，落 claims_event 否认分支答
-            # "没有打过招呼"、不报真实 scope。整句锚定：记得后须接时间修饰(之前/
-            # 刚才/当时/那时/上次)或疑问尾巴(问的什么/说的日期/语气词)到句尾，
-            # "你记得之前哪条路最堵/你记得之前的数据吗/你记得几点最堵"等数据查询
-            # 因尾巴后接名词或焦点为数据词零误伤（预判 11/11 命中、21/21 零误伤，
-            # 见 _pred_a25_20261220.py）。
-            _REMEMBER_WHAT_RE = re.compile(
-                r"^(你)?(还)?记得"
-                r"(?:"
-                r"(之前|刚才|当时|那时|上次)(?:问的什么|说的什么|说过什么|问的吗|说的日期|问的日期)?"
-                r"|(问的什么|说的什么|说过什么|问的吗|说的日期|问的日期)"
-                r"|(吗|呢|呀|吧|啊|么|啦|来着)"
-                r")"
-                r"(吗|呢|呀|吧|啊|么|啦|来着)?$")
-            if _REMEMBER_WHAT_RE.match(_bare):
-                _mem_ask = True
-            # 2026-12-20 A 班 27 轮补："记得住/记得牢/记得全/记得准"系列质疑式 meta
-            # （你记得住吗/你还记得住吗/你记得牢吗/你记得住之前问的吗/你记得住日期吗/
-            # 你记得住刚才那条路吗...）此前路由层 _MEMORY_ASK_WORDS 命中"你记得/
-            # 还记得"进本函数，但回答层词表与 B18/A19/A25 正则均不覆盖"记得+住/牢/
-            # 全/准"结构，落 claims_event 否认分支答"没有打过招呼"、不报真实 scope。
-            # 整句锚定：须以(你)(还)记得(住|牢|全|准)开头、并以语气词结尾，且尾巴
-            # 不含数字/数据/曲线/最堵/哪条路/哪个传感器等数据查询词——故
-            # "你记得住哪条路最堵/你记得住5-12的数据吗/你记得住哪个传感器的数据/
-            # 你记得住日期改成5-13"等数据查询与更正零误伤（预判 12/12 命中、
-            # 15/15 零误伤，见 _pred_a27_20261220.py）。
-            _m = re.match(
-                r"^(你)?(还)?记得(住|牢|全|准)(.*)(吗|呢|呀|吧|啊|么|啦|来着)$", _bare)
-            if _m and not re.search(
-                    r"\d|数据|曲线|最堵|堵不堵|哪条路|哪个传感器|哪天最", _m.group(4) or ""):
-                _mem_ask = True
-            # 2026-12-20 B 班 28 轮补："记得 + 回忆短语 + 疑问焦点"系列 meta
-            # （你记得刚才问的是哪一天/你还记得之前那条是什么时候/你记得之前问的日期是什么/
-            # 你记得自己刚说的日期吗/你还记得刚才那条路是哪个/你记得当时的日期是几号来着/
-            # 你记得刚才我提的是哪天/你还记得之前问的那条路是哪个传感器/
-            # 你记得刚刚问的日期是哪一天/你记得先前提到的日期是什么时候/
-            # 你还记得我们看过哪天吗）此前路由层 _MEMORY_ASK_WORDS 命中"你记得/还记得"进本函数，
-            # 但回答层词表与 B18/A25/A27 正则均不覆盖"记得 + 回忆短语(问的是/那条是/
-            # 自己刚说的/当时 的/先前提到的) + 疑问焦点(哪一天/什么时候/是什么/哪个/哪天)"结构，
-            # 落 claims_event 否认分支答"没有打过招呼"、不报真实 scope。
-            # 整句锚定：疑问焦点须到句尾(可带语气词)，故"你记得之前问的日期是哪天的曲线/
-            # 你记得我们刚才看的是几号最堵/你记得之前问的那条路的数据"等因焦点后接名词
-            # 零误伤（预判 11/11 命中、25/25 误伤句零命中，见 _pred_b28_20261220.py）。
-            _B28_RECALL_RE = re.compile(
-                r"^(您|你)?(还)?记得.{1,18}?"
-                r"(哪一天|什么时候|是什么时候|是什么|哪个传感器|哪条传感器|哪个路段|哪个|哪条|几号|哪天|日期|几点钟|几点)"
-                r"(吗|呢|呀|吧|啊|么|啦|来着)?$")
-            if _B28_RECALL_RE.match(_bare):
-                _mem_ask = True
-            # 2026-12-20 A 班 31 轮补："您 + 记得我 + 非刚才时间修饰(上次/之前/
-            # 先前/上一条) + 疑问焦点到句尾"结构（您记得我上次问的日期吗/
-            # 您还记得我上次问的是哪一天/您记得我上次问的那条路是哪个/
-            # 您记得我上次问的是几点...）此前有 scope 却掉 claims_event 否认分支
-            # 答"没有打过招呼"、不报真实 scope。根因：B28 正则主语只认"你"、
-            # B30 正则动词后不接受宾语"我"，故"您记得我<修饰><焦点>"两条都不命中。
-            # 最小修复：B28 正则主语扩为(您|你)?、焦点集补"几点钟|几点"——
-            # 复用其 .{1,18}?+焦点到句尾的整句锚定语义，焦点后接名词的数据查询
-            # ("您记得我上次问的日期是哪天的曲线/几点最堵/日期改成5-13")零误伤
-            # （预判 12/12 命中、38/38 误伤句零命中，见 _pred_a31_20261220.py）。
-            # 2026-12-20 B 班 30 轮补："您"礼貌主语 + "记不记得/记得住"正反问 meta
-            # （您还记得之前那条路吗/您还记得住吗/你记不记得刚才问的日期/
-            # 记不记得之前那条路/您还记得日期吗/您记不记得是哪天...）此前路由层
-            # _MEMORY_ASK_WORDS 命中"还记得/记得之前/记得刚才/记得住"进本函数，
-            # 但回答层词表与 B18/A19/A25/A27/B28 正则均不覆盖"您"(主语)与
-            # "记不记得"(正反问)结构，落 claims_event 否认分支答"没有打过招呼"、
-            # 不报真实 scope。整句锚定：疑问焦点须到句尾(可带语气词)，故
-            # "您还记得几点最堵/您记得是什么路最堵/你记不记得5-12的数据/
-            # 您还记得那天是哪天最堵的路吗"等焦点后接名词的数据查询零误伤
-            # （预判 9/9 命中、33/33 误伤句零命中，见 _pred_b30_20261220.py）。
-            # 2026-12-21 A 班值守第 35 轮补："记得 + 宾语我 + 语气词"结构
-            # （您记得我吗/您还记得我吗/记不记得我/你记不记得我/您记不记得我/
-            # 还记得我不/您记得我呀）此前有 scope 却掉 claims_event 否认分支答
-            # "没有打过招呼"、不报真实记忆。根因：路由层 _MEMORY_ASK_WORDS
-            # 含裸"记得我"能进本函数，但回答层词表只有"你记得我"(带主语你)，
-            # B28/B30 正则动词后不接受宾语"我"，故"您/记不记得 + 我 + 语气词"
-            # 全不命中。最小修复：B30 正则动词后加可选宾语(我)、句末语气词补"不"；
-            # 焦点后须到句尾，"你记得我说的5-12最堵的路吗/你记得我刚才问的曲线吗/
-            # 你记得我吗改成5-13"等数据查询与更正零误伤（预判 13/13 命中、
-            # 21/21 零误伤，见 _pred_a35_20261221.py）。
-            _B30_RECALL_RE = re.compile(
-                r"^(您|你)?(还)?(记不记得|记得住|记得牢|记得全|记得准|记得)"
-                r"(我)?"
-                r"(之前|刚才|当时|那时|上次)?"
-                r"(问的|说的|提的|是)?"
-                r"(哪一天|什么时候|是什么时候|是什么|哪个传感器|哪条传感器|哪个路段|"
-                r"哪个|哪条|几号|哪天|日期|那条路|那条|路|什么|几点钟|几点|吗|呢|呀|吧|啊|么|啦|来着|不)?"
-                r"(吗|呢|呀|吧|啊|么|啦|来着|不)?$")
-            if _B30_RECALL_RE.match(_bare):
-                _mem_ask = True
-            # 2026-12-21 B 班值守第 44 轮补：裸代词焦点 meta（你记得它吗/还记得那个吗/
-            # 你记得刚才那个吗/你记得这条吗/你记得上面那个吗/您记得它吗...）此前路由层
-            # _MEMORY_ASK_WORDS 命中"你记得/还记得/记得"进本函数，但回答层词表与
-            # B18/A19/A21/A25/A27/B28/B30/A31/A35 正则均不覆盖"记得 + 裸代词焦点(它/
-            # 那个/这条/这路/那路/这个/那条)"结构，落 claims_event 否认分支答"没有
-            # 打过招呼"、不报真实 scope——与行为层矛盾：A41 已让"预测它/查询那条路"
-            # 正确继承 METR-773062，meta 却谎报"没记住"，属诚实性 bug。
-            # 整句锚定：裸代词焦点后必须到句尾(可带语气词/来着)，故"你记得它的数据吗/
-            # 你记得它最堵吗/你记得它的曲线吗/你记得那个传感器的数据/你记得它吗改成5-13"
-            # 等数据查询与更正因焦点后接名词零误伤（预判 16/16 命中、28/28 零误伤，
-            # 见 _pred_b44_20261221.py）。无 scope 时走 3519 分支如实说"还没有可引用"。
-            _B44_PRONOUN_RE = re.compile(
-                r"^(您|你)?(还)?记得(刚才|之前|先前|上面|前面|上次)?"
-                r"(它|那个|这条|这路|那路|这个|那条)"
-                r"(吗|呢|呀|吧|啊|么|啦|来着)?$")
-            if _B44_PRONOUN_RE.match(_bare):
-                _mem_ask = True
-            # 2026-12-21 A 班值守第 53 轮补："记得 + 用的/调用的 + 工具/模型 + 语气词"
-            # 结构（你记得用的是哪个工具吗/你记得用的什么工具/你还记得用的工具吗/
-            # 你记得调用的工具吗/您记得用的是哪个工具吗...）此前路由层
-            # _MEMORY_ASK_WORDS 命中"你记得/还记得"进本函数，但回答层词表与
-            # B18/A19/A21/A25/A27/B28/B30/A31/A35/B44 正则均不覆盖"记得+用的+
-            # 工具"结构，落 claims_event 否认分支答"没有打过招呼"、不报真实 scope
-            # ——与同结构"你记得用的工具是什么"(命中 B28 报 scope)自相矛盾，属诚实
-            # 性 bug。整句锚定：(哪个|什么)? + 工具|模型 + 语气词到句尾，故
-            # "你记得用的工具数据吗/你记得用的是哪个工具查一下/你记得用什么工具
-            # 最堵/你记得用的是哪个工具吗改成5-13"等后接名词的数据查询与更正零误伤
-            # （预判 9/9 命中、14/14 误伤零命中，见 _pred_a53_20261221.py）。
-            # 注：系统记忆只存 date/road scope，不存工具名，本修复只保证如实报出
-            # 已记住的 scope，不虚构"上一轮用的是 X 工具"。
-            _A53_TOOL_RE = re.compile(
-                r"^(您|你)?(还)?记得(我)?(刚才|之前|先前|上次|当时|那时)?"
-                r"(用的是|用的|调用的是|调用的|使用的|查询的|查的)?"
-                r"(哪个|什么|这|那)?"
-                r"(工具|模型)"
-                r"(是哪个|是什么|吗|呢|呀|吧|啊|么|啦|来着)?$")
-            if _A53_TOOL_RE.match(_bare):
-                _mem_ask = True
-        if _mem_ask:
-            last = self._last_get() or {}
-            focus = self._focus_get() or []
-            remembered = []
-            if last.get("date"):
-                remembered.append("日期 " + str(last["date"]))
-            if last.get("date_from") and last.get("date_to"):
-                remembered.append("窗口 " + str(last["date_from"]) + "~" + str(last["date_to"]))
-            if last.get("road") or last.get("focus"):
-                remembered.append("道路 " + str(last.get("road") or last.get("focus")))
-            if focus and isinstance(focus, list):
-                labels = [str(x[1]) for x in focus if isinstance(x, (list, tuple)) and len(x) > 1]
-                if labels:
-                    remembered.append("关注点 " + "/".join(labels[:3]))
-            if remembered:
-                body = ("有上下文。这一轮会话里我确实记着：" + "；".join(remembered) +
-                        "。你说「这天」「那个」「标出来」，我会接着这份往下算，不会当第一句。")
-            else:
-                body = ("这一段会话目前还没有可引用的查询结果或选路，所以我手上没有具体的"
-                        "日期/道路上下文可以继承。等你问过一次具体数据，我就能接住"
-                        "「这天」「把它标出来」这类追问。")
-            ans = body
-            res = {
-                "kind": "memory_facts",
-                "question": question,
-                "context_scope": remembered,
-                "turns_in_current_session": turns_now,
-                "available": bool(remembered),
-                "_trace": {"tool": "memory", "kind": "memory_facts",
-                           "query_executed": False, "via": "deterministic-guard"},
-            }
-            return ans, res
-        claims_event = any(k in q for k in ("打过招呼", "记得我", "你记得",
-                                            "还记得", "记得之前", "记得刚才",
-                                            "说过什么", "我刚才问", "记得我刚才",
-                                            "你说什么了", "你记得什么"))
+        last = state.get("last") or {}
+        focus = state.get("focus") or []
+        remembered = []
+        if last.get("date"):
+            remembered.append("日期 " + str(last["date"]))
+        if last.get("date_from") and last.get("date_to"):
+            remembered.append("窗口 " + str(last["date_from"]) + "~" + str(last["date_to"]))
+        if last.get("road") or last.get("focus"):
+            remembered.append("道路 " + str(last.get("road") or last.get("focus")))
+        if focus and isinstance(focus, list):
+            labels = [str(x[1]) for x in focus if isinstance(x, (list, tuple)) and len(x) > 1]
+            if labels:
+                remembered.append("关注点 " + "/".join(labels[:3]))
         persisted = bool(getattr(self._session_store, "enabled", False))
-        if claims_event:
-            body = (
-                "没有。这段对话里没有「打过招呼」或你说的那类交互记录，"
-                "我不会把没发生过的事当成记得的事。"
-                "如果你刚才是看到了类似说法，那是生成层临时编出来的，"
-                "不是系统保存的历史。你要是想让我记住某件事，"
-                "这个版本做不到跨会话长期记忆，只能在这段问答里承接上下文。"
-            )
-        else:
-            body = (
-                "当前会话最多可参考最近 %d 轮（%d 条消息），现在有 %d 轮可供参考。"
-                % (self._CHAT_HISTORY_MAX // 2, self._CHAT_HISTORY_MAX, turns_now)
-            )
+        body = (
+            "当前会话最多可参考最近 %d 轮（%d 条消息），现在有 %d 轮可供参考。"
+            % (self._CHAT_HISTORY_MAX // 2, self._CHAT_HISTORY_MAX, turns_now)
+        )
         ans = body + ("当前已启用会话数据库，服务重启后可以恢复同一会话的上下文。"
                       if persisted else "当前没有启用会话数据库，服务重启后会丢失上下文。")
+        if remembered:
+            ans += "\n\n" + " · ".join(remembered)
         res = {
             "kind": "memory_facts",
             "question": question,
@@ -3734,7 +3469,8 @@ class TrafficAgent:
             "per_session": True,
             "persisted_to_disk": persisted,
             "result_ttl_minutes": 15,
-            "claimed_event_denied": bool(claims_event),
+            "context_scope": remembered,
+            "available": bool(remembered),
             "answer": ans,
             "_trace": {"tool": "general", "kind": "memory_facts",
                        "generated_by": "deterministic",
@@ -3743,7 +3479,10 @@ class TrafficAgent:
                        "data_version": self.ds.version,
                        "computed_at": datetime.now(timezone.utc).isoformat()},
         }
-        return ans, res
+        localized = localize_boundary({"result": res}, state.get("lang") or "zh", question,
+                                      lambda: hist, lambda: last, previous=state.get("previous_reply"))
+        res["answer"] = localized or ans
+        return res["answer"], res
 
     def _invalid_road_id_answer(self, question, lang=None):
         """2026-12-13 R4/4.2：字面 METR-编号白名单前置校验。
@@ -4129,9 +3868,7 @@ class TrafficAgent:
         _code = str(error.get("code") or "")
         _passthrough = (_code == "unsupported_condition" or
                         _code.startswith("missing_"))
-        if error.get("silent_fallback"):
-            why = "我还没可靠地判断你要做哪一项操作"
-        elif _passthrough and error.get("message"):
+        if _passthrough and error.get("message"):
             why = error.get("message")
         else:
             why = {
@@ -4764,7 +4501,9 @@ class TrafficAgent:
                                "ok" if out.get("synth_via") == "llm" else "deterministic")
                 # Diagnose actual final text, including fallbacks, rather than the UI or plan.
                 from engine.i18n_answer import localize_boundary
-                localized = localize_boundary(out, lang, question, self._history, self._last_get)
+                localized = None
+                if (out.get("result") or {}).get("kind") != "memory_facts":
+                    localized = localize_boundary(out, lang, question, self._history, self._last_get)
                 if localized:
                     out["answer"] = localized
                     if "answer" in (out.get("result") or {}):
@@ -4838,7 +4577,7 @@ class TrafficAgent:
                 fallback = self._unified_dispatch(dict(state, decision=None, error=None, validated={"intent_type":"export_help"}))
             if fallback is None and sig.get("memory_ask"):
                 try:
-                    ans, res = self._memory_answer(question)
+                    ans, res = self._memory_answer(question, state)
                     fallback = {"tool": "general", "answer": ans, "result": res,
                                 "trace": res["_trace"], "via": "memory-fallback",
                                 "synth_via": "deterministic"}
@@ -4976,7 +4715,7 @@ class TrafficAgent:
                    "synth_via": "deterministic"}
             return self._unified_trace(out, validated, "stored-result-missing")
         if intent == "memory":
-            ans, res = self._memory_answer(question)
+            ans, res = self._memory_answer(question, state)
             out = {"tool": "general", "params": {"memory_ask": True}, "answer": ans,
                    "result": res, "trace": res["_trace"], "via": "llm-intent",
                    "route": {"tool": "general", "params": {"memory_ask": True},
@@ -4986,27 +4725,12 @@ class TrafficAgent:
             from engine.conversation import respond
             return respond(state, validated)
         if intent == "knowledge":
-            prior = {} if validated.get("content_source") == "quotation" else self._last_get()
-            note = knowledge.answer(question, lang=lang, last=prior, llm=self.llm, contextual=True,
-                                    **({"quotation":True} if validated.get("content_source")=="quotation" else {}))
-            if not note and "incident" in knowledge.search(question):
-                record = knowledge.NOTES["incident"]
-                note = dict(tool="general", via="knowledge-search", synth_via="verified-facts",
-                            answer=knowledge._text(record,lang)[1],
-                            result=dict(kind="knowledge", sources=["incident"], citations=[
-                                dict(id="incident", href=record["href"])]),
-                            trace=dict(query_executed=False, matched=["incident"]))
-            if note:
-                return self._unified_trace(note, validated, "source-grounded-retrieval")
-            ans = ("当前知识库没有找到能支持这条问题的可核验来源，我不编造交通结论。"
-                   "可以到[知识库](/knowledge)查看已收录的指标口径、拥堵成因边界与预测误差说明。")
-            res = {"kind": "knowledge", "sources": [], "citations": [],
-                   "_trace": {"tool": "knowledge-search", "query_executed": False}}
-            out = {"tool": "general", "answer": ans, "result": res,
-                   "trace": res["_trace"], "via": "llm-intent",
-                   "route": {"tool": "general", "params": {}, "via": "llm-intent"},
-                   "synth_via": "deterministic"}
-            return self._unified_trace(out, validated, "knowledge-no-source")
+            # Use only the graph's checkpoint, including an explicitly
+            # cleared reference. Contextual retrieval owns no-source replies.
+            quoted = validated.get("content_source") == "quotation"
+            note = knowledge.answer(question, lang=lang, last={} if quoted else state.get("last") or {},
+                                    llm=self.llm, contextual=True, quotation=quoted)
+            return self._unified_trace(note, validated, "source-grounded-retrieval")
         if intent == "clarify" and (state["scope"].hours or state["scope"].relative
                                     or state["scope"].weekdays or state["scope"].issue):
             from engine import query_scope
@@ -5458,7 +5182,7 @@ class TrafficAgent:
         # 这类问题模型不可信（会编剧情），无论有无LLM都由代码实算，始终优先。
         # memory_ask 信号在 _signals 已排除年份/地区/实时/档案，不会误吞那些。
         if sig.get("memory_ask"):
-            ans, res = self._memory_answer(question)
+            ans, res = self._memory_answer(question, dict(self.session_snapshot(), lang=lang))
             route = {"tool": "general", "params": {"memory_ask": True},
                      "road_hint": None,
                      "rationale": "信号守门：系统记忆/限度元问题，实算回答",

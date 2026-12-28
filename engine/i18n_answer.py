@@ -176,7 +176,7 @@ _TEMPLATES = {
 }
 
 
-def localize_boundary(out, lang, question, history, last):
+def localize_boundary(out, lang, question, history, last, *, previous=None):
     """Use the same structured facts for the web response and the next turn."""
     import re
     r = out.get("result") or {}
@@ -191,7 +191,7 @@ def localize_boundary(out, lang, question, history, last):
             if len(messages) < 2:
                 return tr("当前会话里还没有上一条问题。", "There is no earlier question in this chat.",
                           "Chưa có câu hỏi trước đó trong cuộc trò chuyện này.")
-            prior = messages[-1].get("presentation") or {}
+            prior = previous or messages[-1].get("presentation") or {}
             analysis = last().get("last_read") or {}
             if prior.get("kind") == "result_analysis" and analysis.get("op") == "gap" and len(analysis.get("positions", [])) == 2:
                 a, b = analysis["positions"]
@@ -210,7 +210,7 @@ def localize_boundary(out, lang, question, history, last):
             if limit:
                 lines.append(tr("", f"I retain up to {limit} turns per session.",
                                 f"Tôi lưu tối đa {limit} lượt mỗi phiên."))
-            elif "context_scope" in r:
+            if "context_scope" in r:
                 ctx = last()
                 scope = [str(ctx[k]) for k in ("date", "date_from", "date_to", "road") if ctx.get(k)]
                 if scope:

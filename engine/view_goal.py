@@ -221,31 +221,27 @@ def bind(state, candidate, reasons):
     reasons.append("consultation_binding" if goal.source == "consultation" else "view_binding")
     if goal.mode == "ask":
         return {"output":_consult(selection,state["lang"]), "validated":candidate, "error":None}
-    confirmation = {}
-    if goal.mode == "execute":
-        target = _target(goal.product)
-        action = action_plan.VIEW_ACTIONS[target]
-        ref = selection.model_dump(mode="json",exclude={"version"})
-        command = dict(type=action,date=ref["day"],hour=ref["hour"],sensor_id=ref["sensor"])
-        if not action_plan.authorized(state["agent"].llm,state["question"],action,
-                                      geographic=target=="map", command=command,
-                                      consultation=ref if goal.source=="consultation" else None):
-            reasons.append("consultation_not_confirmed")
-            return {"output":action_plan.declined_view(state["lang"],candidate,needs_binding=True),
-                    "error":None}
-        confirmation["confirmed_action"] = action
+    # ViewGoal has only ask and execute. The frame carries this grant to publish.
+    target = _target(selection.product)
+    action = action_plan.VIEW_ACTIONS[target]
+    ref = selection.model_dump(mode="json",exclude={"version"})
+    command = dict(type=action,date=ref["day"],hour=ref["hour"],sensor_id=ref["sensor"])
+    if not action_plan.authorized(state["agent"].llm,state["question"],action,
+                                  geographic=target=="map", command=command,
+                                  consultation=ref if goal.source=="consultation" else None):
+        reasons.append("view_declined")
+        return {"output":action_plan.declined_view(state["lang"],candidate,needs_binding=False),
+                "error":None}
     if mixed:
-        return {**confirmation, "turn":mixed, "validated":candidate, "error":None}
+        return {"confirmed_action":selection, "turn":mixed, "validated":candidate, "error":None}
     change = dict(metric="speed",day=selection.day,group="network")
     if selection.hour is not None:
         change["hours"] = [selection.hour,selection.hour+1]
     if selection.sensor:
         change.update(sensor=selection.sensor,group="sensors")
-    # No direct navigation. The standard observation executor verifies scope
-    # and availability. turn_effects separately verifies this turn's permission.
-    turn = Turn(op="query", change=change, ui=dict(mode="execute",target=_target(goal.product),
-                                                   day=selection.day))
-    return {**confirmation, "turn":turn, "validated":dict(intent_type="structured_turn",
+    turn = Turn(op="query", change=change, ui=dict(mode=goal.mode, target=target,
+                                                   day=selection.day, sensor=selection.sensor))
+    return {"confirmed_action":selection, "turn":turn, "validated":dict(intent_type="structured_turn",
                 turn=turn.model_dump(mode="json",exclude_defaults=True)), "error":None}
 
 

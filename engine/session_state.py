@@ -139,7 +139,9 @@ class SessionState:
         self.last.pop("consultation", None)
         if reference := out.pop("_consultation", None):
             self.last["consultation"] = reference
-        if record_history and not result.get("needs_user"):
+        # Keep the clarification as dialogue, not a replacement result.
+        # descriptor marks it non-substantive; the verified anchor stays put.
+        if record_history and (not result.get("needs_user") or kind == "road_clarify"):
             from engine.reply_state import MAX_TEXT, descriptor
 
             answer = str(out.get("answer") or "").strip()

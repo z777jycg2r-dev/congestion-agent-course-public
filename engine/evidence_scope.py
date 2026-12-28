@@ -57,7 +57,19 @@ def audit(parent, plan, lang):
     })
     output = dict(kind="road_audit", items=items, scope=state, calendar=calendar,
                   origin="snapshot" if cached else "measurement")
-    return output, _render(plan.delivery, window, calendar, items, lang, plan)
+    rules = plan.delivery
+    answer = _render(rules, window, calendar, items, lang, plan)
+    # Only an identical calendar can use the ranking's eligibility evidence.
+    # A day pair and an hour across two weeks are different measurements.
+    if (plan.requirements and rules.form == "text" and not rules.fields
+            and window.hours[1] - window.hours[0] == 1
+            and calendar["current_dates"] == parent["current_dates"]
+            and calendar["previous_dates"] == parent["previous_dates"]):
+        evidence = dict(parent, items=[rows[r["name"]] for r in items])
+        detail = road_delivery.hour_detail(evidence, window.hours, rules.model_copy(update={"cite":False}), lang)
+        if detail and road_delivery.fits(answer + "\n" + detail, rules):
+            answer += "\n" + detail
+    return output, answer
 
 
 def _audit_window(ctx, child, plan):

@@ -413,27 +413,27 @@ def test_record_editor_failure_or_acceptance_preserves_checked_delivery(review, 
     assert out["trace"]["writer_attempts"] == 2 and not out["trace"]["query_executed"]
 
 
-@pytest.mark.parametrize("edit, accepted", [
-    ({"accept":False, "answer":"这几天的车速变化无法单独证明施工。"}, True),
-    ({"accept":False, "answer":"车速下降了 9999 mph。"}, False),
-    ({"accept":True}, False),
+@pytest.mark.parametrize("edit", [
+    {"accept":False, "answer":"这几天的车速变化无法单独证明施工。"},
+    {"accept":False, "answer":"车速下降了 9999 mph。"},
+    {"accept":True},
 ])
-def test_editor_can_repair_only_prose_without_waiving_record_checks(edit, accepted):
+def test_rejected_prose_does_not_delegate_fact_delivery_to_another_editor(edit):
     card = ranking(0, 24)
     replies = Mock(side_effect=["Glendale Freeway 降速 998 mph。",
         json.dumps(dict(body="错误数字 998 mph", records=["r3"])), json.dumps(edit)])
     out, _ = present_bound(card, "能确定原因吗？", replies, scope_intent="inspect",
         ranks=[2], sections=["explain"], requirements=["解释证据边界"])
-    assert replies.call_count == 3
+    assert replies.call_count == 2
     facts = json.loads(replies.call_args_list[1].args[0][-1]["content"])
+    assert facts["previous_validation_error"]
+    assert all(c.kwargs["response_format"] == {"type": "json_object"} for c in replies.call_args_list)
     assert facts["eligibility"][0]["eligible_hours"] >= facts["eligibility"][0]["eligible_declining_hours"]
-    review = json.loads(replies.call_args.args[0][-1]["content"])
-    assert review["draft_rejection"] and review["read_only_records"] == [facts["records"]["r3"]]
+    assert out["trace"]["composition"] == "verified_fallback"
+    assert out["trace"]["verified_records"] == ["r3"]
     assert "998" not in out["answer"] and "9999" not in out["answer"]
-    if accepted:
-        assert out["answer"] == edit["answer"] + "\n\n- " + facts["records"]["r3"]
-    else:
-        assert out["trace"]["composition"] != "evidence-writer"
+    assert out["answer"] == "- " + facts["records"]["r3"]
+    assert not out["trace"]["query_executed"] and not out.get("actions")
 
 
 @pytest.mark.parametrize("scope", ["inspect", "relation", "dated"])
@@ -525,3 +525,85 @@ def test_model_cannot_supply_an_inspection_or_overlong_date_mask():
     request = dict(task="road_week", road=dict(road, hours=[14, 18], subset=child))
     plan = propose(card, "请核对14点到18点的整窗。", dict(request=request))
     assert plan["road"]["mode"] == "unsupported"
+
+@pytest.mark.parametrize("op", ["parent", "restrict"])
+def test_hourly_scope_after_inspection_resolves_a_single_calendar(op):
+    card = ranking(0, 24)
+    row = card["items"][1]
+    name, peak = row["name"], row["peak"]
+    hour = peak["hour"]
+    hours = [hour, hour + 1]
+    day = peak["daily"][-1]
+    seed = execute(dict(intent_type="road_week", road=dict(
+        mode="follow", operation="audit", names=[name], hours=hours,
+        include_dates=[day["current_date"]], snapshot_only=True)), card)
+    card["road_context"]["audit"] = seed["result"]["scope"]
+    question = "Both weeks in this hour" if op == "parent" else "Keep this pair only"
+    proposal = inspect(names=[name], hours=hours, sections=["ranking","hours","explain"],
+                       requirements=["Compare speeds and coverage"])
+    plan = propose(card, question, proposal, dict(op=op, quote=question))
+    task = task_control.BoundTask.bind(IntentDecision("road_decision", (), {}, plan, None), 1)
+    detail, answer = evidence_scope.audit(card, task.road, "en")
+    expected = peak if op == "parent" else day
+    assert len(detail["calendar"]["current_dates"]) == (7 if op == "parent" else 1)
+    for key in ("previous","current","pairs","expected_pairs"):
+        assert detail["items"][0][key] == pytest.approx(expected[key])
+    assert f"{expected['pairs']}/{expected['expected_pairs']}" in answer
+    assert ("Paired coverage" in answer) == (op == "parent")
+
+
+@pytest.mark.parametrize("section,fields", [
+    ("hours", ["road", "comparable_days", "slower_days"]),
+    ("ranking", ["current", "road", "previous"]),
+])
+def test_bound_read_projects_requested_columns_in_order(section, fields):
+    card = ranking(0, 24)
+    question = "Return only these columns in order: " + ", ".join(fields)
+    plan = propose(card, question, inspect(sections=[section],
+                                          delivery=dict(form="table", fields=fields)))
+    out = execute(plan, card, question)
+    assert out["trace"]["delivery_fields"] == fields
+    assert out["trace"]["composition"] == "verified_fields"
+    assert all(len(row.strip("|").split("|")) == len(fields)
+               for row in out["answer"].splitlines())
+
+
+def test_qualitative_obligation_cannot_be_erased_by_suggested_columns():
+    card = ranking(0, 24)
+    needs = ["Explain why the evidence cannot establish a cause"]
+    plan = propose(card, needs[0], inspect(sections=["hours"], requirements=needs,
+                                          delivery=dict(form="table", fields=["road", "peak_time"])))
+    assert plan["road"]["requirements"] == needs
+    assert "explain" in plan["road"]["sections"]
+    assert not plan["road"]["delivery"].get("fields")
+
+
+def test_full_window_and_peak_are_distinct_even_when_projected_together():
+    card = ranking(0, 24)
+    fields = ["road", "window_recurrence", "recurrence", "window_comparable_days",
+              "comparable_days", "slower_days", "window_slower_days"]
+    question = "Compare all-day and peak-hour recurrence, no recalculation."
+    plan = propose(card, question, inspect(sections=["hours", "ranking"],
+                                          delivery=dict(form="table", fields=fields)))
+    out = execute(plan, card, question)
+    assert out["trace"]["delivery_fields"] == fields
+    assert "| Foothill Freeway | 6/7 | 4/5 | 7 | 5 | 4 | 6 |" in out["answer"]
+    assert "| Glendale Freeway | 4/7 | 2/5 | 7 | 5 | 2 | 4 |" in out["answer"]
+    assert "full window" in out["answer"] and "Peak hour" in out["answer"]
+
+
+@pytest.mark.parametrize("lang,window,peak", [
+    ("zh", "整窗", "峰时"), ("en", "full window", "Peak hour"),
+    ("vi", "toàn khung giờ", "Giờ giảm mạnh nhất"),
+])
+def test_recurrence_follows_selected_road_order_and_retained_calendar(lang, window, peak):
+    from engine import road_delivery
+    card = ranking(7, 9)
+    card["items"] = card["items"][::-1]
+    labels, rows = road_delivery.grid(card, ["road", "window_recurrence", "recurrence"], lang)
+    assert window in labels[1] and peak in labels[2]
+    for item, row in zip(card["items"], rows, strict=True):
+        daily = [d for d in item["daily"] if d["pairs"]]
+        assert row[:2] == [item["name"], f"{sum(d['drop'] > 0 for d in daily)}/{len(daily)}"]
+        h = item["peak"]
+        assert row[2] == (f"{h['days_down']}/{h['days_total']}" if h["drop"] > 0 else "—")

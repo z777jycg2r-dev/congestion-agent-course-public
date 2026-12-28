@@ -78,8 +78,24 @@ def test_echo_reads_same_inspection_even_by_rank(inspected, scope):
         assert "relation" not in ctx and ctx["purpose"] == "explain"
 
 
-def test_matching_rank_read_and_hour_only_relation(inspected):
-    session, _, day, hours = inspected
+@pytest.mark.parametrize("scope", ["audit", "inspect"])
+def test_matching_rank_read_and_hour_only_relation(inspected, scope):
+    session, row, day, hours = inspected
+    fields = ["date_pair", "interval", "previous", "current"]
+    read_one = dict(ranks=[1], hours=hours, delivery=dict(form="table", fields=fields))
+    pair = run(deepcopy(session), scope, member="increase", **read_one)
+    assert not pair["trace"]["query_executed"]
+    assert pair["result"]["origin"] == "snapshot"
+    assert pair["result"]["scope"]["hours"] == hours
+    assert pair["result"]["scope"]["include_dates"] == [day["current_date"]]
+    assert pair["result"]["items"][0]["drop"] == day["drop"] < 0
+    assert all(f'{day[k]:.2f}' in pair["answer"] for k in ("previous", "current"))
+    ambiguous = run(deepcopy(session), scope, member="decrease", **read_one)
+    assert ambiguous["result"]["needs_user"] and not ambiguous["trace"]["query_executed"]
+    whole = run(deepcopy(session), "audit", ranks=[1], hours=hours, member="increase")
+    assert whole["result"]["items"][0]["drop"] == pytest.approx(row["peak"]["drop"])
+    assert whole["result"]["items"][0]["drop"] > 0
+    assert whole["result"]["items"][0]["days_total"] == row["peak"]["days_total"]
     audit = run(session, "audit", "restrict", include_dates=[day["current_date"]])["result"]["scope"]
     read = run(session, "inspect", ranks=[1], sections=["explain"])
     assert read["result"]["road_context"]["audit"] == audit
@@ -125,6 +141,14 @@ def test_pair_read_and_relation_keep_filtered_parent():
     run(session, "calculate", hours=[7, 12], weekdays=weekdays, sections=["ranking"])
     parent = run(session, "calculate", "subtract", exclude_dates=omitted,
                  sections=["ranking"], preview=False)["result"]
+    row = parent["ranking"][0]
+    hour = next(h for h in row["hourly"] if h["hour"] != row["peak"]["hour"])
+    bounds = [hour["hour"], hour["hour"] + 1]
+    detail = run(deepcopy(session), "audit", member="decrease", ranks=[1], hours=bounds)
+    assert detail["result"]["scope"]["roads"] == [row["name"]]
+    assert detail["result"]["scope"]["hours"] == bounds
+    assert detail["result"]["calendar"]["current_dates"] == parent["current_dates"]
+    assert detail["result"]["items"][0]["pairs"] == hour["pairs"]
     day = parent["ranking"][0]["daily"][0]
     label = [day["previous_date"]]
     scope = run(session, "audit", "restrict", ranks=[1], include_dates=label,
@@ -231,12 +255,12 @@ def history_turn():
     agent = TrafficAgent(from_metr_la("data/METR-LA.h5"), llm=model)
     sid = uuid4().hex
 
-    def ask(question, *, mode="follow", scope_intent="inspect", **fields):
+    def ask(question, *, lang="zh", mode="follow", scope_intent="inspect", **fields):
         road = dict(mode=mode, scope_intent=scope_intent, **fields)
         # Invalid proposals get one bounded repair using the same operands.
         model.chat_json.side_effect = [dict(request=dict(task="road_week", road=deepcopy(road)))
                                        for _ in range(2)]
-        out = agent.answer(question, lang="zh", lang_mode="manual", session_id=sid,
+        out = agent.answer(question, lang=lang, lang_mode="manual", session_id=sid,
                            action_executor=execute)
         execute.assert_not_called()
         assert not out["actions"] and not out["trace"]["task_contract"]["explicit_grant"]
@@ -440,3 +464,116 @@ def test_card_ordinal_binds_before_road_selection(history_turn,question,rank):
     assert read["result"]["items"] == [target]
     assert read["trace"]["effective_params"]["selected"] == [target["name"]]
     assert read["trace"]["tools"] == ["read_road_ranking"]
+
+
+@pytest.fixture
+def morning_selection(history_turn):
+    """Use real rankings and inert proposals across the two language switches."""
+    daily = history_turn("Đường nào giảm tốc trong tuần cuối?", lang="vi", mode="latest",
+                         scope_intent="calculate", sections=["ranking"])["result"]
+    morning = history_turn("Xếp hạng ba đường giảm tốc nhiều nhất từ 7 giờ đến 9 giờ.",
+                           lang="vi", scope_intent="calculate", hours=[7, 9],
+                           sections=["ranking"], limit=3, limit_quote="ba đường")["result"]
+    quote = "đường đứng thứ ba trong bảng vừa rồi"
+    third = history_turn(f"Chỉ lấy {quote}.", lang="vi", ranks=[3],
+                         selection_quote=quote, sections=["ranking"])
+    row = morning["ranking"][2]
+    assert third["result"]["items"] == [row] and row["name"] == "West Temple Street"
+    # The recorded English read echoed the earlier Vietnamese quote. The
+    # selected row is independently known, but that quote cannot authorize an edit.
+    read = history_turn("Keep that specific road. One line in English, please. No map.",
+                        lang="en", names=[row["name"]], selection_quote=quote, view="none",
+                        sections=["hours"], delivery=dict(form="line", fields=["road", "peak_time", "peak_drop"]))
+    assert read["result"]["items"] == [row] and not read["trace"]["query_executed"]
+    assert "selection_quote" not in read["trace"]["intent_plan"]["road"]
+    assert row["name"] in read["answer"] and "08:00–09:00" in read["answer"]
+    return daily, morning
+
+
+def test_restore_all_day_then_compare_only_new_display(history_turn, morning_selection):
+    daily, morning = morning_selection
+    restored = history_turn("把榜单恢复到全天，我要两条路的周降幅。不要混用早高峰的数据。",
+                            scope_intent="calculate", hours=[0, 24], reset_hours=True,
+                            focus="all", limit=2, limit_quote="两条路", sections=["ranking"],
+                            delivery=dict(form="table", fields=["road", "window_drop"]))
+    ctx = restored["result"]["road_context"]
+    assert restored["trace"]["query_executed"] and ctx["hours"] == [0, 24]
+    assert ctx["selected"] == [] and restored["result"]["items"] == daily["ranking"][:2]
+    assert morning["ranking"][2]["name"] not in restored["answer"]
+    for row in daily["ranking"][:2]:
+        assert f"| {row['name']} | {row['drop']:.2f} mph |" in restored["answer"]
+    comparison = history_turn("只比较这两条路，哪个降速最大小时更值得优先盯防？用复现频率解释。",
+                              sections=["hours", "explain"],
+                              priority=dict(metric="recurrence", direction="max", scope="displayed"))
+    assert not comparison["trace"]["query_executed"]
+    priority = comparison["result"]["priority"]
+    assert priority["leaders"] == ["Foothill Freeway"]
+    assert [(r["name"], r["hour"], r["days_down"], r["days_total"]) for r in priority["rows"]] == [
+        ("Foothill Freeway", 1, 4, 5), ("Glendale Freeway", 8, 2, 5)]
+    assert "4/5" in comparison["answer"] and "2/5" in comparison["answer"]
+
+
+def test_stale_selection_cannot_authorize_reset_or_replace_checkpoint(history_turn, morning_selection):
+    _, morning = morning_selection
+    rejected = history_turn("恢复全天，重排两条路，按周降幅列出。",
+                            scope_intent="calculate", hours=[0, 24], reset_hours=True,
+                            focus="selected", ranks=[3], rank_source="original",
+                            selection_quote="that specific road", sections=["ranking"])
+    assert rejected["result"]["kind"] == "road_clarify" and rejected["result"]["needs_user"]
+    assert not rejected["trace"]["query_executed"] and not rejected["result"].get("items")
+    read = history_turn("先核对刚才早间榜的第三名。", ranks=[3], sections=["ranking"])
+    assert not read["trace"]["query_executed"] and read["result"]["items"] == morning["ranking"][2:3]
+    assert read["result"]["road_context"]["hours"] == [7, 9]
+
+
+def test_explicit_current_reference_keeps_original_road_on_reset(history_turn, morning_selection):
+    daily, morning = morning_selection
+    out = history_turn("改看全天，仍只看早间榜第三名这条路。", scope_intent="calculate",
+                       hours=[0, 24], reset_hours=True, focus="selected", ranks=[3],
+                       rank_source="original", selection_quote="早间榜第三名", sections=["ranking"],
+                       delivery=dict(form="table", fields=["road", "window_drop"]))
+    name = morning["ranking"][2]["name"]
+    expected = next(r for r in daily["other_roads"] if r["name"] == name)
+    assert out["trace"]["query_executed"] and out["result"]["road_context"]["hours"] == [0, 24]
+    assert out["result"]["items"] == [expected] and expected["drop"] < 0
+    assert name in out["answer"] and all(r["name"] not in out["answer"] for r in daily["ranking"])
+
+
+def test_weekly_planner_receives_referents_without_private_history_fields():
+    from engine import intent_planner, reply_state
+
+    row = dict(name="Harbor Road", peak_hour=6)
+    card = dict(hours=[6, 9], names=["Elm Road", row["name"]], selected=[row["name"]],
+                displayed=[row], ranks=[2], delivery=dict(form="line"),
+                selection_quote="old-quote-marker", offered_options=["old-option-marker"])
+    session = SessionState(last=dict(tool="weekly_diagnosis", result=dict(road_context=card)))
+    session.append_reply("Chọn đường thứ hai.", "Harbor Road",
+                         dict(kind="road_week", substantive=True, internal="old-trace-marker"))
+    context = reply_state.planner_context(session.snapshot())
+    context["paired_observations"] = [dict(road=row["name"], sensor="private-pair-marker")]
+    client = Mock()
+    client.chat_json.return_value = dict(request=dict(task="road_week", road=dict(
+        mode="follow", scope_intent="calculate", hours=[0, 24], focus="all", sections=["ranking"])))
+    plan = intent_planner.build_plan(client, "Re-rank all roads over the full day.",
+                                     {"compare_periods": "", "dashboard_stats": ""},
+                                     history=reply_state.history_messages(session.history),
+                                     reply_context=context)
+    assert plan["road"]["operation"] == "calculate"
+    messages = client.chat_json.call_args.args[0]
+    assert "Elm Road" in messages[0]["content"] and row["name"] in messages[0]["content"]
+    assert "Harbor Road" in messages[-1]["content"]
+    for private in ("Chọn đường thứ hai.", "old-quote-marker", "old-option-marker", "old-trace-marker", "private-pair-marker"):
+        assert all(private not in message["content"] for message in messages)
+
+    session.append_reply("Use English", "Language changed", dict(kind="system_runtime", substantive=True))
+    context = reply_state.planner_context(session.snapshot())
+    client.chat_json.side_effect = [
+        dict(request=dict(task="data")),
+        dict(turn=dict(op="query", change=dict(metric="w1", sensor="717462"))),
+    ]
+    intent_planner.build_plan(client, "查测点 717462 的周均指数", {"compare_periods":"","dashboard_stats":""},
+                              history=reply_state.history_messages(session.history), reply_context=context)
+    for call in client.chat_json.call_args_list[-2:]:
+        text = str(call.args[0])
+        assert "Chọn đường thứ hai." not in text and "old-quote-marker" not in text
+        assert "查测点 717462" in text and "Harbor Road" in text

@@ -13,6 +13,7 @@ from typing import Any
 
 from engine.intent_decision import IntentDecision
 from engine.task_control import BoundTask
+from engine.view_goal import Selection
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,7 @@ class TurnFrame:
     _decision: IntentDecision = field(repr=False)
     _turn: Any = field(repr=False)
     _jobs: tuple = field(repr=False)
-    _grant: str | None = field(repr=False)
+    _grant: str | Selection | None = field(repr=False)
     _read: tuple = field(repr=False)
 
     @classmethod

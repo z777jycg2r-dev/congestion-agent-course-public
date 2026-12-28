@@ -1,5 +1,7 @@
 """Offline conversations through TrafficAgent. Only the planner is scripted."""
 
+from collections import defaultdict
+from statistics import fmean
 from unittest.mock import Mock
 
 import h5py
@@ -8,6 +10,7 @@ import pytest
 
 from engine.adapters import from_metr_la
 from engine.agent import TrafficAgent
+from engine.time_utils import get_windows, to_shanghai
 from engine.turn_plan import Turn
 from engine.visualizations import attach
 
@@ -400,6 +403,73 @@ def weekly_ranking(ask):
     return ranking["result"]["items"]
 
 
+@pytest.mark.parametrize("metric,period,day", [
+    ("w1", "5月7日至13日", "2012-05-07"),
+    ("w0", "4月30日至5月6日", "2012-05-06"),
+])
+def test_week_endpoint_is_not_a_single_day_query(ask, dataset, metric, period, day):
+    out = ask(f"测点 717462 在 {period} 的周均拥堵指数？", op="query",
+              change=dict(metric=metric, sensor="717462", day=day))
+    assert out["trace"]["query_executed"], out["answer"]
+    assert out["result"]["scope"]["day"] is None
+    start, end = get_windows(dataset.cutoff)[metric.upper() + "_dates"]
+    values = [r.congestion_index for r in dataset.records
+              if r.road_id.endswith("717462") and r.congestion_index is not None
+              and start <= to_shanghai(r.timestamp).date() <= end]
+    assert out["result"]["items"][0][metric] == pytest.approx(fmean(values))
+
+
+@pytest.mark.parametrize("period,day", [
+    ("5月7日至13日", "2012-05-09"), ("5月7日", "2012-05-07"),
+    ("5月6日至12日", "2012-05-06"), ("4月30日至5月6日", "2012-04-30"),
+])
+def test_week_endpoint_does_not_relax_calendar_checks(ask, period, day):
+    out = ask(f"测点 716958 在 {period} 的拥堵指数？", op="query",
+              change=dict(metric="w1", sensor="716958", day=day))
+    check_clarification(out)
+
+
+@pytest.mark.parametrize("period", ["W1", "2012年5月7日至13日", "2012年5月7日至5月13日"])
+def test_weekly_rank_binds_exact_w1_dates(ask, dataset, period):
+    out = ask(
+        f"{period}，拥堵指数最高的三个测点是哪些？",
+        op="query", view="weekly_rank", change={"metric": "w1", "limit": 3},
+    )
+    assert out["trace"]["query_executed"], out["answer"]
+    assert out["result"]["scope"]["metric"] == "w1"
+    start, end = get_windows(dataset.cutoff)["W1_dates"]
+    view = chart(out, dataset, "weekly_rank")
+    assert view["scope"]["w1"] == [start.isoformat(), end.isoformat()]
+    if period != "W1":
+        scope = out["trace"]["query_scope"]
+        assert [scope["start"], scope["end"]] == view["scope"]["w1"]
+    # Compute independent weekly means from the sample, without using the ranker.
+    scores = defaultdict(list)
+    for record in dataset.records:
+        if start <= to_shanghai(record.timestamp).date() <= end and record.congestion_index is not None:
+            scores[record.road_id.removeprefix("METR-")].append(record.congestion_index)
+    means = {sensor: fmean(values) for sensor, values in scores.items()}
+    leaders = sorted(means, key=means.get, reverse=True)[:3]
+    rows = out["result"]["items"]
+    assert [row["sensor"] for row in rows] == leaders
+    assert [row["w1"] for row in rows] == pytest.approx([means[s] for s in leaders])
+    assert all(sensor in out["answer"] for sensor in leaders)
+
+
+@pytest.mark.parametrize("period", [
+    "2012年5月6日至12日", "2012年5月7日至12日",
+    "2012年5月8日至5月13日", "2012年5月7日至5月14日",
+])
+def test_weekly_rank_rejects_nearby_dates(ask, period):
+    out = ask(
+        f"{period}，拥堵指数最高的三个测点是哪些？",
+        op="query", view="weekly_rank", change={"metric": "w1", "limit": 3},
+    )
+    scope = out["trace"]["query_scope"]
+    assert scope["start"] and scope["end"] and not scope.get("issue")
+    check_clarification(out)
+
+
 def test_weekly_profile_requires_a_single_subject(ask):
     weekly_ranking(ask)
     out = ask("这个测点本周最堵是哪个小时？", op="read", view="weekly_profile")
@@ -514,3 +584,139 @@ def test_weekend_profile_then_audit_missing_pair_in_same_window(ask, dataset):
         39,
     )
     assert missing["w0"] is None and missing["w1"] is not None
+
+
+@pytest.fixture
+def compared_hours(dataset, monkeypatch):
+    """Keep the two real observations and their distinct parent cards."""
+    monkeypatch.delenv("SESSION_DB", raising=False)
+    monkeypatch.setenv("UNIFIED_GRAPH", "1")
+    model = Mock(spec=["chat_json"])
+    agent = TrafficAgent(dataset, llm=model)
+    day, sensor = "2012-05-12", "767541"
+    model.chat_json.side_effect = [
+        dict(turn=dict(op="query", change=dict(metric="speed", day=day, sensor=sensor,
+                                                hours=[8, 9]), ui=dict(mode="forbid"))),
+        dict(request=dict(task="data", hours=[9, 10], winner="higher")),
+        dict(turn=dict(op="edit", source="active", change=dict(hours=[9, 10]),
+                       layout=dict(summary="higher", with_gap=True, speed_unit="mph"))),
+    ]
+    first = agent.answer("查测点 767541 在2012年5月12日上午8点到9点的均速，先别开图。")
+    second = agent.answer("那紧挨着的下一个小时呢，快还是慢？")
+    assert not first["actions"] and not second["actions"]
+    comparison = second["result"]
+    assert comparison["parents"] == [second["result_id"], first["result_id"]]
+    assert [s["hours"] for s in comparison["compared_scopes"]] == [[9, 10], [8, 9]]
+    for row, hour in zip(comparison["items"], (9, 8), strict=True):
+        speed, _, count = raw_extreme(day, sensor, (hour, hour + 1), "min")
+        assert (row["day"], row["sensor"], row["count"]) == (day, sensor, count)
+        assert row["speed"] == pytest.approx(speed)
+    assert comparison["items"][0]["speed"] > comparison["items"][1]["speed"]
+    return agent, model, comparison["parents"]
+
+
+@pytest.mark.parametrize("direction,reference,index,hour", [
+    ("更高", "faster", 0, 9),
+    ("更低", "slower", 1, 8),
+])
+def test_comparison_map_repair_uses_verified_parent(compared_hours, direction, reference, index, hour):
+    agent, model, parents = compared_hours
+    ui = dict(mode="execute", target="map", day="2012-05-12", sensor="767541")
+    # The recorded proposal pointed to both rows. Only the repaired proposal
+    # identifies a parent, and it still needs independent authorization.
+    model.chat_json.side_effect = [
+        dict(request=dict(task="data", selected=True)),
+        dict(turn=dict(op="ui", source="displayed", ui=ui)),
+        dict(turn=dict(op="ui", source=reference, ui=dict(mode="execute", target="map"))),
+        dict(grant="open_map", reference=reference),
+    ]
+    out = agent.answer(f"把刚刚比较里速度{direction}的那一个小时标到地图上，还是同一天同一个测点。")
+    (action,) = out["actions"]
+    assert action["type"] == "open_map" and action["result_id"] == parents[index]
+    assert (action["date"], action["sensor_id"], action["hour"]) == ("2012-05-12", "767541", hour)
+    assert action["projection"] == "hour"
+    assert out["trace"]["action_authorized"] and not out["trace"]["query_executed"]
+    assert out["trace"]["source_result_ids"] == [parents[index]]
+
+
+def test_faster_map_can_select_the_previous_hour_after_reversing_comparison(compared_hours):
+    agent, model, parents = compared_hours
+    model.chat_json.side_effect = [
+        dict(turn=dict(op="edit", change=dict(hours=[8, 9]), layout=dict(summary="higher", with_gap=True))),
+        dict(request=dict(task="data", selected=True, winner="higher")),
+        dict(turn=dict(op="ui", source="faster", ui=dict(mode="execute", target="map"))),
+        dict(grant="open_map", reference="faster"),
+    ]
+    reversed_pair = agent.answer("改回上午8点到9点，跟刚才比速度差多少？")
+    assert not reversed_pair["actions"]
+    assert reversed_pair["result"]["parents"] == [reversed_pair["result_id"], parents[0]]
+    out = agent.answer("在地图上标出这次比较里更快的那个小时。")
+    (action,) = out["actions"]
+    assert (action["type"], action["result_id"], action["hour"]) == ("open_map", parents[0], 9)
+    assert (action["date"], action["sensor_id"]) == ("2012-05-12", "767541")
+    assert out["trace"]["action_authorized"] and not out["trace"]["query_executed"]
+
+
+@pytest.mark.parametrize("source,verdict", [
+    ("slower", dict(grant="open_map", reference="faster")),
+    ("faster", dict(grant="open_map", reference="slower")),
+    ("faster", dict(grant="open_map", reference="direct")),
+    ("faster", dict(grant="open_map")),
+    ("faster", dict(grant="none")),
+])
+def test_comparison_winner_cannot_authorize_map(compared_hours, source, verdict):
+    agent, model, _ = compared_hours
+    model.chat_json.side_effect = [
+        dict(request=dict(task="data", selected=True, winner="higher")),
+        dict(turn=dict(op="ui", source=source, ui=dict(mode="execute", target="map"))),
+        verdict,
+    ]
+    out = agent.answer("在地图上标出刚才比较中速度更高的那个小时。")
+    assert out["trace"]["action_authorized"] is False
+    assert not out["actions"] and not out["trace"]["query_executed"]
+    assert "正在打开" not in out["answer"]
+
+
+def test_new_observation_retires_comparison_map_reference(compared_hours):
+    agent, model, _ = compared_hours
+    model.chat_json.side_effect = [dict(turn=dict(op="edit", change=dict(hours=[10, 11])))]
+    fresh = agent.answer("同一天同一测点改查10点到11点的均速。")
+    check_hour(fresh, "2012-05-12", "767541", (10, 11))
+    model.chat_json.side_effect = [
+        dict(turn=dict(op="ui", source="faster", ui=dict(mode="execute", target="map"))),
+        dict(grant="open_map", reference="faster"),
+    ]
+    out = agent.answer("把刚才比较里较快的那个小时标到地图上。")
+    check_clarification(out)
+    assert not out["actions"] and not out["trace"].get("action_authorized")
+
+
+def test_unresolved_comparison_cannot_default_to_active_hour(compared_hours):
+    agent, model, _ = compared_hours
+    displayed = dict(turn=dict(op="ui", source="displayed",
+                               ui=dict(mode="execute", target="map", day="2012-05-12", sensor="767541")))
+    model.chat_json.side_effect = [
+        dict(request=dict(task="data", selected=True)), displayed, displayed,
+    ]
+    out = agent.answer("把刚刚比较里速度更高的那一个小时标到地图上，还是同一天同一个测点。")
+    check_clarification(out)
+    assert not out["actions"] and not out["trace"].get("action_authorized")
+
+
+@pytest.mark.parametrize("winner,grant,mph,allowed", [
+    ("lower", "direct", 1, False), ("lower", "faster", 1, False),
+    ("higher", "direct", 1, False), ("higher", "faster", True, False),
+    ("higher", "faster", 1, True),
+])
+def test_map_permission_keeps_direction_and_threshold(compared_hours, winner, grant, mph, allowed):
+    agent, model, _ = compared_hours
+    model.chat_json.side_effect = [
+        dict(request=dict(task="data", winner=winner)),
+        dict(turn=dict(op="ui", source="active", ui=dict(mode="execute", target="map",
+                       condition=dict(comparator="gt", mph=1)))),
+        dict(grant="open_map", reference=grant, comparator="gt", mph=mph),
+    ]
+    label = "快" if winner == "higher" else "慢"
+    out = agent.answer(f"如果较{label}那一小时的均速超过1 mph，就在地图上标出来。")
+    assert bool(out["actions"]) is allowed
+    assert out["trace"]["action_authorized"] is allowed

@@ -108,9 +108,41 @@ def test_graph_requires_independent_page_grant(monkeypatch, dataset):
         executed.assert_not_called()
         assert out["trace"]["query_executed"] is False
         approved = grant == "open_" + page
+        assert out["trace"]["task_contract"]["explicit_grant"] is approved
         assert out["trace"]["action_authorized"] is approved
         assert [a["type"] for a in out["actions"]] == ([grant] if approved else [])
         assert model.chat_json.call_count == 2
+        check = model.chat_json.call_args
+        schema = check.kwargs["schema"].model_json_schema()
+        assert set(schema["properties"]["grant"]["enum"]) == {"none", "open_" + page}
+        assert schema["additionalProperties"] is False and schema["required"] == ["grant"]
+        assert check.args[0][-1]["content"] == "Open the " + page
+        assert "export_chat" not in check.args[0][0]["content"]
+
+
+@pytest.mark.parametrize("verdict", [
+    {"grant": "none"}, {"grant": "open_dashboard"}, {"grant": "open_map", "reuse": True},
+    TimeoutError(),
+])
+def test_bound_hour_denied_is_not_a_missing_coordinate(dataset, verdict):
+    model = Mock()
+    model.chat_json.side_effect = [
+        dict(request=dict(task="view", product="hourly_map", mode="execute", source="explicit")),
+        verdict,
+    ]
+    question = "请打开 2012 年 6 月 27 日上午十一点的单日地图。"
+    with patch.object(turns.verified_query, "execute", wraps=turns.verified_query.execute) as query:
+        out = TrafficAgent(dataset, llm=model).answer(question, session_id=uuid4().hex)
+    query.assert_not_called()
+    assert out["result"]["kind"] == "action_denied"
+    assert not out["trace"]["task_contract"]["explicit_grant"]
+    assert not out["actions"] and not out["trace"]["action_authorized"]
+    assert not out["trace"]["query_executed"] and not out["trace"].get("constraint_error")
+    assert model.chat_json.call_count == 2
+    check = model.chat_json.call_args
+    assert check.args[0][-1]["content"] == question
+    assert check.kwargs["schema"] is action_plan.VIEW_GRANTS["open_map"]
+    assert "open_dashboard" not in check.args[0][0]["content"]
 
 
 def test_bad_page_plan_cannot_drop_a_target(dataset):
@@ -411,6 +443,14 @@ def test_verified_map_reference_is_checked_against_both_parents(dataset):
     fast, slow = sorted(range(2), key=lambda i: -result["items"][i]["speed"])
     assert result["items"][fast]["speed"] > result["items"][slow]["speed"]
     source = result["parents"][fast]
+    last = agent.session_snapshot(session)["last"]
+    refs = json.loads(turns.context(last).split("：", 1)[1])["snapshots"]
+    assert {ref["id"]: ref["map_reference"] for ref in refs} == {
+        source: "faster", result["parents"][slow]: "slower",
+    }
+    assert "map_reference" not in turns.context(dict(last, snapshots=last["snapshots"][:1]))
+    assert "map_reference" not in turns.context(dict(last, projection=None))
+    assert "map_reference" not in turns.context(dict(last, pending_scope={"day": "2012-05-01"}))
     model.chat_json.side_effect = [
         dict(turn=dict(op="ui", source=source, ui=dict(mode="execute", target="map"))),
         dict(grant="open_map", reference="faster"),
@@ -434,6 +474,13 @@ def test_verified_map_reference_is_checked_against_both_parents(dataset):
 
     allowed = dict(grant="open_map", reference="faster")
     assert grant(allowed)
+    condition = dict(comparator="gt", mph=30, met=True)
+    for ref, ok in [(None, False), ("slower", False), ("faster", True)]:
+        model.chat_json.return_value = dict(grant="open_map", comparator="gt", mph=30)
+        if ref:
+            model.chat_json.return_value["reference"] = ref
+        assert action_plan.authorized(model, "map", "open_map", geographic=True, context=context,
+                                      command=action, condition=condition) == ok
     assert not grant(dict(grant="open_map", reference="slower"))
     assert not grant(dict(grant="none"))
     assert not grant(dict(grant="open_map", comparator="gt", mph=20))
@@ -508,6 +555,8 @@ def _check_dated_map_authorization(dataset, grant, proposal):
     with patch.object(turns.verified_query, "execute", wraps=turns.verified_query.execute) as query:
         out = agent.answer("请打开 2012 年 5 月 14 日下午三点的地图。", session_id=session)
     assert out["trace"]["action_authorized"] is (grant == "open_map")
+    assert out["trace"]["task_contract"]["explicit_grant"] is (grant == "open_map")
+    assert model.chat_json.call_count == 3
     if grant == "none":
         query.assert_not_called()
         assert out["trace"]["query_executed"] is False
@@ -637,6 +686,7 @@ def test_mixed_view_authorizes_once_before_matching_query(dataset, target, quest
     with patch.object(turns.verified_query, "execute", wraps=turns.verified_query.execute) as query:
         out = agent.answer(question, session_id=uuid4().hex)
     assert query.call_count == 1 and model.chat_json.call_count == 2
+    assert out["trace"]["task_contract"]["explicit_grant"] is True
     assert out["trace"]["action_authorized"] is True
     action, = out["actions"]
     assert action["type"] == action_plan.VIEW_ACTIONS[target]
@@ -848,3 +898,15 @@ def test_data_request_survives_incompatible_view_without_a_metric_keyword(datase
     out = actor.answer("只告诉我4月10日8点全网的读数，给一个数字，不要开图。", session_id=uuid4().hex)
     assert out["trace"]["query_executed"] and out["result"]["n_valid"] == 2402
     assert not out.get("actions") and "49.16" in out["answer"]
+
+
+@pytest.mark.parametrize("winner,reference", [("higher","faster"), ("lower","slower")])
+def test_verified_winner_can_bind_a_map_without_copying_an_id(winner, reference):
+    from engine.turn_plan import Request, Turn
+    proposal = dict(turn=dict(op="ui", source="displayed", ui=dict(mode="execute", target="map")))
+    bound = Request(task="data", winner=winner).bind(proposal, "Map the comparison winner.")
+    assert Turn.model_validate(bound["turn"]).source == reference
+    assert proposal["turn"]["source"] == "displayed"
+    with pytest.raises(ValueError):
+        Turn(op="ui", source=reference, ui=dict(mode="execute", target="map",
+                                                condition=dict(comparator="gt", mph=30)))

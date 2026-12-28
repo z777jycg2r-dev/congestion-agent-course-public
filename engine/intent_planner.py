@@ -2,6 +2,7 @@
 """Model-selected tasks. Pydantic binds the sparse request to one graph route."""
 import json
 from typing import Literal
+from langchain_core.messages import filter_messages
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from engine import day_constraints as dc, road_search, reply_state
 import re
@@ -56,8 +57,22 @@ def build_plan(llm, question, tool_catalog, data_profile="", error=None,
         reply_context = {k:v for k,v in reply_context.items() if k!="paired_observations"}
     _hist = (history or []) if reply_context is not None else reply_state.history_messages(history)
     structured = "compare_periods" in tool_catalog and "dashboard_stats" in tool_catalog
+    current = question
     if structured:
+        from engine.task_control import context_for_planner
         from engine.turn_plan import planner_prompt
+        if reply_context:
+            reply_context = dict(reply_context)
+            for key in ("road_week", "suspended_road"):
+                if reply_context.get(key):
+                    reply_context[key] = context_for_planner(reply_context[key])
+            if reply_context.get("road_week"):
+                # Share one read-only history projection across planning, binding
+                # and repair. A pending clarification still needs its original request.
+                answers = filter_messages(_hist[-6:], include_types=["ai"])
+                current = json.dumps({"previous_answers": [m.content for m in answers],
+                                      "current_request": question}, ensure_ascii=False)
+                _hist = _hist[-2:] if reply_context.get("road_unresolved") else []
         system = planner_prompt(data_profile or "", reply_context,
              _catalog_text({k:v for k,v in tool_catalog.items() if k!="compare_periods"}))
     else:
@@ -168,10 +183,7 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
         # tools and a date ranking have no sensor snapshot to reformat.
         prior=(reply_context or {}).get("last_substantive") or {}
         origin=prior.get("kind")
-        from engine.task_control import context_for_planner
-        weekly=context_for_planner((reply_context or {}).get("road_week"))
-        if (reply_context or {}).get("suspended_road"):
-            reply_context=dict(reply_context,suspended_road=context_for_planner(reply_context["suspended_road"]))
+        weekly=(reply_context or {}).get("road_week")
         # An active sample and the last query are different references. The latter
         # stays available for explicit resumption but cannot own an implicit edit.
         if origin=="field_sample" and weekly:
@@ -184,7 +196,9 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
         if (reply_context or {}).get("suspended_road") and not weekly:
             choices+="\n有暂停的道路榜，已有测点观测与周榜改变值的可比性或推论用 task=interpretation，不使用 relation。仅在用户明确回到该任务时用road_week follow。恢复最早多组用ranks，不能只复用单路选择。"+json.dumps(reply_context["suspended_road"],ensure_ascii=False)
         if weekly:
-            choices += "\n已核实的主榜，名次按names顺序从1开始。selected是目前关注的道路，不能改变主榜名次。"+json.dumps(weekly,ensure_ascii=False)
+            choices += "\nprevious_answers 仅为只读参考，任务和逐字引文只取自 current_request。上次成功的主榜，名次按 names 顺序从 1 开始，selected 只记录当时选中的道路。" + json.dumps(weekly,ensure_ascii=False)
+            if (reply_context or {}).get("road_unresolved"):
+                choices += "\n上次道路请求尚未解决。澄清中的筛选和选路均未执行，不得将旧选择当作新结果。参照当前答复和待澄清请求确认目标，不确定时继续澄清。"
         elif (reply_context or {}).get("active_metric"):
             choices += """
 当前有已验证的测点查询快照，指标为 """ + reply_context["active_metric"] + """。
@@ -216,10 +230,10 @@ revise 仅对上次非数据答复重新排版、精简或选择条目，可写 
                     "只在用户明确选定某名次时才填 ranks。将时段作为标签引用不修改统计窗口。"
                     "解释和分类的要求写 road.requirements，禁止用字段投影代替。逐路峰时读取各自的 hours 证据，不用 audit 查询整段。")
         if retry_semantic:
-            choices += "\n上次未得到合法 JSON。请根据原问题和上下文重新输出完整的 JSON 对象。"
+            choices += "\n" + error.get("syntax", "无效 JSON") + "。根据原问题和上下文重新输出完整 JSON 对象。"
         turns = [
             {"role":"system","content":choices},
-            *_hist[-6:],{"role":"user","content":"依据上下文理解最后一句的最终意图，输出最小 JSON。\n"+question}
+            *_hist[-6:],{"role":"user","content":"依据上下文理解最后一句的最终意图，输出最小 JSON。\n"+current}
         ]
         parsed = llm.chat_json(turns,temperature=0.0,max_tokens=480,timeout=15,retries=0)
         if isinstance(parsed,dict) and "request" in parsed:
@@ -266,7 +280,7 @@ revise 仅对上次非数据答复重新排版、精简或选择条目，可写 
     messages.extend(_hist)
     # Keep the response protocol next to the turn even after a long sequence
     # of natural-language assistant messages.
-    messages.append({"role": "user", "content": "用户这句：%s\n仅返回意图计划 JSON 对象，不要直接回答。" % (question or "")})
+    messages.append({"role": "user", "content": "用户这句：%s\n仅返回意图计划 JSON 对象，不要直接回答。" % (current or "")})
     if error and not retry_semantic:
         messages.append({"role": "user", "content":
                          "上一次计划未通过校验。结构化错误：%s。"
@@ -295,10 +309,9 @@ revise 仅对上次非数据答复重新排版、精简或选择条目，可写 
                 **({"_delivery":request} if request and request.task=="data" else {})}
     if out.get("intent_type") == "road_week":
         from engine.road_request import plan as plan_road
-        from engine.task_control import context_for_planner
         context = dict(reply_context or {},paired_observations=observations)
         return plan_road(llm,question,dict(task="road_week",road=out.get("road")),
-                         messages,context_for_planner(context.get("road_week")),context)
+                         messages,context.get("road_week"),context)
     presentation = reply_state.Presentation.model_validate(out)
     # A requested list is a projection, never a fallback for an unknown target.
     if presentation.list_requested:
@@ -360,13 +373,6 @@ def validate_plan(plan, tool_catalog, sig=None):
         return None, {"code": "invalid_plan", "message": "意图计划不是对象"}
     intent = plan.get("intent_type")
     if intent not in INTENT_TYPES:
-        # 2026-12-06：模型偶发把复合问句规划成 intent_type='composite'。
-        # composite 属规则层链，不该由模型规划；静默回退到规则层，不把
-        # "未知意图类型" / 内部回灌提示甩给用户。
-        if intent == "composite":
-            return None, {"code": "composite_rule_layer",
-                          "message": "复合问句由规则层处理",
-                          "silent_fallback": True}
         return None, {"code": "unknown_intent", "message": "未知意图类型 %r" % intent,
                       "allowed_intents": list(INTENT_TYPES)}
     try:
@@ -433,7 +439,7 @@ def validate_plan(plan, tool_catalog, sig=None):
         return None, {"code": "dated_map_required",
                       "message": "该工具仅展示周汇总，不能用于指定日期的观测。"}
     direction = dc.explicit_day_order(question)
-    needs_map = direction and (dc.requests_map(question) or (sig or {}).get("repeat_rank_map"))
+    needs_map = direction and (tool == "visualize_map" or dc.requests_map(question))
     if needs_map or (tool == "dashboard_stats" and "output" in params):
         bounds = (sig or {}).get("scope_bounds") or dc.parse_range(question)
         # The checkpoint profile carries the full dashboard range. Copying that
@@ -452,7 +458,7 @@ def validate_plan(plan, tool_catalog, sig=None):
                      "改用 dashboard_stats metric=top_lowest + date=YYYY-MM-DD，"
                      "不要 output=map、select_n 或 order；") if params.get("date") else ""
             return None, {"code": "rank_map_required",
-                          "message": "先 dashboard_stats metric=day_rank, select_n=1, order=asc/desc, output=map，"
+                          "message": "用 dashboard_stats metric=day_rank, order=asc/desc，仅当本轮要地图时指定 select_n=1 和 output=map，"
                                      "不指定结果日期。" + _hint +
                                      "排名地图的日期由排名算出，不能预先填日期。"}
         if (tool != "dashboard_stats" or (direction and spec.order != direction)

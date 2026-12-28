@@ -175,6 +175,7 @@ def planner_context(state):
         else None,
         "last_substantive": describe(last.get("anchor") or last),
         "road_week": (checkpoint.get("result") or {}).get("road_context"),
+        "road_unresolved": bool(checkpoint.get("road_unresolved")),
         "paired_observations": address_book(checkpoint.get("result")) if checkpoint.get("tool")=="weekly_diagnosis" else [],
         "suspended_road": ((checkpoint.get("suspended_road") or {}).get("result") or {}).get("road_context"),
         "consultation": checkpoint.get("consultation"),

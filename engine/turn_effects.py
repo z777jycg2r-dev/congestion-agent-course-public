@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 
-from engine import action_plan
+from engine import action_plan, view_goal
 
 
 def permitted(state, action, out):
@@ -37,14 +37,35 @@ def permitted(state, action, out):
     if decision.intent == "result_action" and command.get("action") != kind:
         return False
     confirmed = state.get("confirmed_action")
+    if isinstance(confirmed, view_goal.Selection):
+        # Compare the published coordinates to the frozen grant, including
+        # absent coordinates. JSON booleans and floats are not integer hours.
+        return (
+            kind == action_plan.VIEW_ACTIONS[view_goal._target(confirmed.product)]
+            and action.get("date") == confirmed.day.isoformat()
+            and type(action.get("hour")) is type(confirmed.hour)
+            and action.get("hour") == confirmed.hour
+            and action.get("sensor_id") == confirmed.sensor
+        )
     if confirmed and kind != "export_chat":
         return kind == confirmed
+    turn = state.get("turn")
+    source = getattr(turn, "source", None)
+    reference = source if source in ("faster", "slower") else None
+    if kind == "open_map" and getattr(turn, "op", None) == "ui":
+        winner = getattr(state.get("delivery_request"), "winner", None)
+        if winner:
+            direction = "faster" if winner == "higher" else "slower"
+            if reference and direction != reference:
+                return False
+            reference = direction
     return action_plan.authorized(
         state["agent"].llm,
         state["question"],
         kind,
         condition=trace.get("condition"),
         context=state.get("last"),
+        reference=reference,
         command=action,
         geographic=kind == "open_map" and bool(action.get("date")),
     )
@@ -102,12 +123,5 @@ def finalize(state, out):
                     "en": "No download started. To save this chat’s diagnostic JSON manually, choose Sources & export → Export diagnostics. Check attachment previews before sharing.",
                     "vi": "Chưa tải xuống. Để lưu JSON chẩn đoán của cuộc trò chuyện này, chọn Nguồn và xuất → Xuất chẩn đoán. Hãy kiểm tra bản xem trước tệp đính kèm trước khi chia sẻ.",
                 }[state["lang"]]
-            out["answer"] = (
-                body
-                or {
-                    "zh": "未执行界面操作。",
-                    "en": "No action taken.",
-                    "vi": "Không thực hiện thao tác.",
-                }[state["lang"]]
-            )
+            out["answer"] = body or action_plan.NO_ACTION[state["lang"]]
     trace["effect_count"] = len(out.get("actions") or [])

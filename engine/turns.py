@@ -5,8 +5,9 @@ from math import isfinite
 from uuid import uuid4
 
 from engine import query_scope, turn_state, turn_view, verified_query
-from engine.action_plan import VIEW_ACTIONS
-from engine.turn_plan import Query, Turn
+from engine.action_plan import VIEW_ACTIONS, _comparison_target
+from engine.time_utils import get_windows
+from engine.turn_plan import Query, Turn, UI
 from engine.turn_view import local
 
 
@@ -149,10 +150,8 @@ def bind_checkpoint(last, ds):
     )
 
 
-def context(last):
+def _snapshot_references(last):
     saved = last.get("snapshots", [])
-    if not saved and not last.get("pending_scope"):
-        return ""
     refs = [
         {
             "id": s["id"],
@@ -177,12 +176,33 @@ def context(last):
         }
         for i, s in enumerate(saved)
     ]
+    parents = (turn_state.displayed_comparison(last) or {}).get("parents")
+    # Keep the comparison read-only. Label its operands using the final
+    # action gate's lineage check, without granting an action.
+    if parents:
+        for ref, snap in zip(refs, saved):
+            if snap["id"] not in parents:
+                continue
+            try:
+                command = target(UI(target="map"), snap, snap["selected"])
+                reference = _comparison_target(last, dict(command, result_id=snap["id"]))
+            except (KeyError, IndexError, TypeError, AttributeError, ValueError, OverflowError):
+                continue
+            if reference:
+                ref["map_reference"] = reference
+    return refs, parents
+
+
+def context(last):
+    refs, parents = _snapshot_references(last)
+    if not refs and not last.get("pending_scope"):
+        return ""
     return (
         "可用查询引用（最后一个是active），只读："
         + json.dumps(
             {
                 "snapshots": refs,
-                "last_comparison": (turn_state.displayed_comparison(last) or {}).get("parents"),
+                "last_comparison": parents,
                 "pending": last.get("pending_scope"),
                 "pending_reason": last.get("pending_reason"),
                 "previous_comparison": last.get("linked_pair"),
@@ -278,7 +298,12 @@ def check_bindings(state, scope, excluded=None):
     ):
         raise ValueError("day")
     if raw.start and scope.metric != "speed":
-        raise ValueError("cannot substitute a weekly indicator for dated data")
+        # An explicit interval may identify an existing index window.
+        # Never coerce a different calendar or a single day into that week.
+        cutoff = getattr(state["agent"].ds, "cutoff", None)
+        windows = get_windows(cutoff) if cutoff else {}
+        if (raw.start, raw.end) != windows.get(f"{scope.metric.upper()}_dates"):
+            raise ValueError("cannot substitute a weekly indicator for dated data")
     if raw.issue == "time":
         raise ValueError("time:" + (raw.time_issue or "unparsed"))
     if not raw.hours and scope.hours and scope.hours in raw.quantity_ranges:
@@ -647,6 +672,15 @@ def process(state, plan: Turn):
                 if prior["id"] not in projection["parents"]:
                     raise ValueError("detached series")
                 selection = turn_state.series_scope(state, projection)
+            # A range endpoint is not a single-day filter. Keep the full
+            # user interval for exact window validation in check_bindings.
+            if (required is None and plan.change.metric in ("w0", "w1")
+                    and raw.start and raw.end and raw.start != raw.end
+                    and plan.change.day in (raw.start, raw.end)
+                    and plan.change.offset is None):
+                plan = plan.model_copy(update={
+                    "change": plan.change.model_copy(update={"day": None})
+                })
             base, query = (
                 ({}, required)
                 if required is not None
@@ -713,9 +747,13 @@ def process(state, plan: Turn):
         else:
             # The displayed projection can contain two distinct source cards.
             # Resolve its own lineage below. Explicit active means only the latest query.
-            snap = lookup(
-                state, "active" if plan.source == "displayed" else plan.source
-            )
+            source = plan.source
+            if plan.op == "ui" and plan.ui.target == "map" and source in ("faster", "slower"):
+                # Bind the same typed reference that was exposed to the planner.
+                # No fallback to the active query when the comparison is stale or tied.
+                refs, _ = _snapshot_references(last)
+                source, = [ref["id"] for ref in refs if ref.get("map_reference") == source]
+            snap = lookup(state, "active" if source == "displayed" else source)
             if (
                 last.get("pending_scope")
                 and plan.source == "active"

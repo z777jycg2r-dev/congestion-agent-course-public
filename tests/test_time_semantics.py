@@ -330,3 +330,17 @@ def test_invalid_display_extent_cannot_authorize_a_day_shift():
 def test_location_cardinal_and_clock_are_independent():
     assert query_scope.extract("明天那三点", bind_clock=True).hours is None
     assert query_scope.extract("明天那三点，下午四点钟", bind_clock=True).hours == (16,17)
+
+
+@pytest.mark.parametrize("period", ["5月7日至32日", "5月7日到2日", "5月7日至13日到15日",
+    "5月7日至13日，改成12日", "5月7日至13日，排除5月9日", "5月7日至99999999999999日",
+    "5月7日至5月13日，改成12日", "5月7日到13日，排除9号"])
+def test_abbreviated_range_cannot_silently_change_population(period):
+    assert query_scope.extract(period).issue == "date"
+
+
+def test_end_day_does_not_consume_a_clock_or_sensor():
+    scope = query_scope.extract("测点 716958 在 5 月 7 日 至 13 日早上 8 点到 9 点", bind_clock=True)
+    assert not scope.issue
+    assert (scope.start, scope.end) == (date(2012, 5, 7), date(2012, 5, 13))
+    assert scope.sensor == "716958" and tuple(scope.hours) == (8, 9)

@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from langgraph.types import Command
 from engine import control, intent_decision, task_control
 from engine.intent_decision import IntentDecision
+from engine.view_goal import Selection
 from engine import action_plan, dialogue, grounded, day_constraints, intent_planner, knowledge, query_scope, result_tools, task_graph, reply_state
 
 
@@ -39,6 +40,7 @@ class UnifiedState(TypedDict, total=False):
     lang_source: str
     lang_mode: str
     history: list
+    focus: list
     last: Dict[str, Any]
     profile: str
     ordinal_date: Any
@@ -58,7 +60,7 @@ class UnifiedState(TypedDict, total=False):
     groups: list
     pending: dict
     expected: dict
-    confirmed_action: str | None
+    confirmed_action: str | Selection | None
 
 
 def _checkpoint_profile(state: UnifiedState) -> str:
@@ -97,12 +99,10 @@ def _checkpoint_profile(state: UnifiedState) -> str:
     direction = day_constraints.explicit_day_order(state["question"])
     if direction:
         profile += ("\n\n当前句确定性日期排名约束：order=%s（asc=日均速最低=最拥堵；"
-                    "desc=日均速最高=最不拥堵/最畅通）；select_n=1；如要地图则 output=map。" % direction)
+                    "desc=日均速最高=最不拥堵/最畅通）。" % direction)
     profile += (
         "\n\n上下文使用规则：历史每轮都提供。仅当当前句确实指代上文时继承对象；"
         "新的日期、道路或排名方向覆盖旧值，不得把旧日期当新查询条件。"
-        "若上一句问最不拥堵一天，当前句问最拥堵那天呢，应重新按 order=asc 排名并 output=map，"
-        "不是追问具体日期，也不是复用上一日。"
         "若上一份结果的 road_search.phase=choose 且给出 candidates/choices，当前句是在选择道路时，"
         "必须继续 query_tool 道路流程，不得把道路编号或名称当成 chat。"
         "最堵/最不堵日期排名使用全量207路看板，不使用12路抽样。"
@@ -115,6 +115,7 @@ def load_context(state: UnifiedState) -> Dict[str, Any]:
     # Read one detached revision. An executor can mutate its local view
     # without changing the session that supplied the planning inputs.
     from engine.turns import bind_checkpoint, context
+    checkpoint = {}
     snapshot = getattr(agent, "session_snapshot", None)
     if callable(snapshot):
         checkpoint = snapshot()
@@ -200,9 +201,29 @@ def load_context(state: UnifiedState) -> Dict[str, Any]:
             if "predict_traffic" in catalog else [],
         "last_backtest": {k:card[k] for k in ("road_id", "horizon_min", "model_version")
                           if k in card} if last.get("tool")=="predict_traffic" else None,
-        "description": '产品说明：仅支持洛杉矶 METR-LA 历史数据。回测检验样本测点的拥堵指数预测误差，无实时交通、未来路线预报、实时导航或实际信号控制。可以依据交通证据与措施库给出疏导建议，不能单凭速度断定施工或事故。地图和看板可查207个测点的历史实测速度，单日地图灰色表示缺测。热力图使用内置历史数据，无需上传，按24小时聚合，仅支持heatmap_windows内两个固定周，可直接用默认周。回测需选定样本测点，时距和方法可选，未指定时沿用上轮或用forecast_defaults。界面语言用顶部 ZH/EN/VI 按钮切换。回答下方可展开导出菜单，选择诊断按钮保存整段对话 JSON（含工具记录和附件预览），单张结果可另存 JSON 或 CSV。界面上这两个控件的名称依次见 interface_controls。可仅说明位置和功能。若引用按钮名须原样保留，勿自行翻译。不要声称进行了查询、下载或跳转。不可编造地点、数字、菜单或步骤。' if getattr(getattr(agent,"ds",None),"source",None)=="METR-LA" else "",
+        "description": '产品说明：仅支持洛杉矶 METR-LA 历史数据。回测检验样本测点的拥堵指数预测误差，无实时交通、未来路线预报、实时导航或实际信号控制。可以依据交通证据与措施库给出疏导建议，不能单凭速度断定施工或事故。单日地图查询历史小时均速，灰色表示缺测。热力图使用内置历史数据，无需上传，按24小时聚合，仅支持heatmap_windows内两个固定周，可直接用默认周。回测需选定样本测点，时距和方法可选，未指定时沿用上轮或用forecast_defaults。界面语言用顶部 ZH/EN/VI 按钮切换。回答下方可展开导出菜单，选择诊断按钮保存整段对话 JSON（含工具记录和附件预览），单张结果可另存 JSON 或 CSV。界面上这两个控件的名称依次见 interface_controls。可仅说明位置和功能。若引用按钮名须原样保留，勿自行翻译。不要声称进行了查询、下载或跳转。不可编造地点、数字、菜单或步骤。' if getattr(getattr(agent,"ds",None),"source",None)=="METR-LA" else "",
     }
-    return {"product": product, "observation":observation, "revision":revision,"history": history, "previous_reply": previous, "last": last, "attempts": 0, "scope": scope, "views": views,
+    # Reuse the adapter's raw observations and sampled index metadata.
+    # They have different calendars. Planning, repair and review share both.
+    dataset = getattr(agent, "ds", None)
+    meta = getattr(dataset, "meta", None) or {}
+    if getattr(dataset, "source", None) == "METR-LA" and meta.get("raw_time_range"):
+        product["hourly_map"] = dict(
+            dates=[v[:10] for v in meta["raw_time_range"]],
+            sensors=(meta.get("sensor_selection") or {}).get("n_total"),
+            unit="mph", interval_minutes=60)
+        if getattr(agent, "_date_range", None):
+            product["sampled_index"] = dict(
+                dates=list(agent._date_range[:2]),
+                sensors=(meta.get("sensor_selection") or {}).get("n_used"),
+                records=len(dataset.records))
+        if card.get("kind") == "road_week" and not rejected:
+            product["road_week"] = {k: card[k] for k in (
+                "previous_start", "previous_end", "current_start", "current_end",
+                "start_hour", "end_hour", "total_sites") if k in card}
+            product["road_week"]["displayed"] = (card.get("road_context") or {}).get("displayed", [])
+    return {"product": product, "observation":observation, "revision":revision,"history": history,
+            "focus": [] if rejected else checkpoint.get("focus", []), "previous_reply": previous, "last": last, "attempts": 0, "scope": scope, "views": views,
             "profile": profile, "ordinal_date": merged.get("ordinal_date"), "rejected_reference": rejected}
 
 
@@ -243,8 +264,13 @@ def model_plan(state: UnifiedState) -> Dict[str, Any]:
         delivery = plan.pop("_delivery", None)
         return {"plan": plan, "delivery_request": delivery, "error": None,
                 "attempts": int(state.get("attempts") or 0) + 1}
-    except ValueError:
-        return {"error": {"code": "invalid_json", "message": "只返回合法的 JSON 对象"}, "attempts": 1}
+    except ValueError as exc:
+        issue = {"code": "invalid_json", "message": "只返回合法的 JSON 对象"}
+        if isinstance(exc, ValidationError):
+            reason = exc.errors(include_input=False, include_url=False)[0]
+            if reason["type"] == "json_invalid":
+                issue["syntax"] = reason["msg"]
+        return {"error": issue, "attempts": 1}
     except Exception as exc:
         return {"error": {"code": "planner_unavailable", "message": str(exc),
                           "fault_type": _fault_type(exc),
@@ -656,7 +682,7 @@ def _validate_candidate(state: UnifiedState, reasons: list[str]) -> Dict[str, An
                     raise ValueError("same result")
             except ValueError:
                 return {"error":{"code":"invalid_sources" if state["attempts"]<2 else "needs_user",
-                    "message":"同榜求差只给 positions 数组，前次选中行与榜首用其对应名次，不给other。只有不同查询才能用两个快照id，最近两次查询是active、previous。"}}
+                    "message":"只有不同查询才能用两个快照 ID。按计算对象修正：同榜两行用 positions；同一测点的配对周变化用 edit 和 change.metric=delta；都不填 other。缺少必要的比较对象时澄清。"}}
         if snapshots and turn.op in ("read","reformat") and turn.positions:
             from engine.turns import lookup
             try:
@@ -813,17 +839,9 @@ def _validate(state: UnifiedState, reasons: list[str]) -> Dict[str, Any]:
     signals["unified_graph"] = True
     if state.get("ordinal_date"):
         signals["ordinal_date"] = state["ordinal_date"]
-    # Presentation is context too. If the previous real result was a ranked-day
-    # map, a new opposite ranking continues that map unless the user explicitly
-    # asks for another representation. Only the presentation is inherited: the
-    # old date remains a read-only checkpoint and can never become a new filter.
     last = state.get("last") or {}
     last_result = last.get("result") if isinstance(last.get("result"), dict) else {}
     question = state["question"]
-    if (last_result.get("kind") == "daily_speed_map"
-            and (day_constraints.explicit_day_order(question) or state["scope"].rank_order)
-            and not any(word in question for word in ("表格", "文字", "曲线", "不要地图"))):
-        signals["repeat_rank_map"] = True
     road_state = last_result.get("road_search") or last.get("road_search") or {}
     signals["pending_road_date"] = road_state.get("phase") == "date"
     scope = state["scope"]

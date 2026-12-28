@@ -439,3 +439,59 @@ def test_previous_reply_matches_before_and_after_paragraph_layout():
     s = state("我只问功能。", answer="可导出单张卡。\n\n也可导出对话。")
     assert review("可导出单张卡。也可导出对话。", s, {"intent_type": "scope_answer"},
                   "auto", "") == "repeated"
+
+
+def test_map_and_index_use_distinct_source_calendars(monkeypatch):
+    from engine import unified_graph
+    s = state("查单日地图的历史测点有什么限制？")
+    agent = s["agent"]
+    agent.ds = SimpleNamespace(
+        city="LA", source="METR-LA", records=[], cutoff=None,
+        meta=dict(raw_time_range=["2015-03-01T00:00", "2015-06-05T23:55"],
+                  sensor_selection=dict(n_total=120, n_used=9)))
+    agent._date_range = ("2015-04-02", "2015-04-07", 6)
+    agent.session_snapshot = lambda: dict(history=[], previous_reply={}, last={
+        "tool": "weekly_diagnosis", "result": {
+            "kind": "road_week", "current_end": "2015-06-05", "start_hour": 7, "end_hour": 11,
+            "road_context": {"displayed": [{"name":"Lake Ave"}, {"name":"Palm Ave"}]}}})
+    agent._capability_overview_answer = Mock(side_effect=AssertionError("legacy selector"))
+    monkeypatch.setattr(unified_graph, "_checkpoint_profile", lambda state: "")
+    s.update(unified_graph.load_context(dict(s, signals={})))
+    agent.llm.chat_json.return_value = {"supported": True, "unstated_assumptions": []}
+    actual = respond(s, dict(intent_type="scope_answer", topic="capabilities",
+                            focus_tools=["visualize_map"], list_requested=False,
+                            response="单日地图可以回看 120 个测点的历史小时均速。"))
+    assert actual["trace"]["composition"] == "planner"
+    agent.llm.chat_json.assert_called_once()
+    evidence = json.loads(agent.llm.chat_json.call_args.args[0][-1]["content"])
+    assert evidence["facts"]["hourly_map"]["dates"] == ["2015-03-01", "2015-06-05"]
+    assert evidence["facts"]["hourly_map"]["sensors"] == 120
+    assert evidence["facts"]["road_week"]["current_end"] == "2015-06-05"
+    assert evidence["facts"]["sampled_index"]["dates"] == list(agent._date_range[:2])
+    assert evidence["sampled_index_datasets"][0]["roads"] == 9
+    assert "datasets" not in evidence
+    agent._capability_overview_answer.assert_not_called()
+
+    assert evidence["facts"]["road_week"]["displayed"][1]["name"] == "Palm Ave"
+
+
+def test_scope_repair_receives_rejection_only_as_feedback():
+    from engine.conversation import Repair
+    s = state("我想了解怎么查看上一条观测，不要跳转。")
+    s["product"] = {"description": "历史观测", "tools": ["visualize_map"],
+                    "hourly_map": {"sensors": 55}}
+    rejection = ["未经核实的时区说明"]
+    s["agent"].llm.chat_json.side_effect = [
+        {"supported": False, "unstated_assumptions": rejection},
+        {"answer": "地图上可以查看历史观测。"},
+        {"supported": True, "unstated_assumptions": []}]
+    out = respond(s, dict(intent_type="scope_answer", topic="capabilities", focus_tools=["visualize_map"],
+                          list_requested=False, response="已核实所有观测的时区。"))
+    initial, repair, final = s["agent"].llm.chat_json.call_args_list
+    payload = json.loads(repair.args[0][-1]["content"])
+    assert payload["issue"]["unstated_assumptions"] == rejection
+    assert payload["verified_facts"] == s["product"]
+    assert repair.kwargs["schema"] is Repair
+    assert rejection[0] not in str(out) and not out.get("actions")
+    assert out["trace"]["review_issue"] == "unverified_scope"
+    assert out["trace"]["composition"] == "repaired"

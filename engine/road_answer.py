@@ -657,7 +657,7 @@ def _require_complete(client):
         raise ValueError("unfinished model response")
 
 
-def _audit(client, info, question, draft, *, records=(), error=None):
+def _audit(client, info, question, draft, *, records=()):
     body = dict(
         language=info["language"],
         question=question,
@@ -675,20 +675,6 @@ def _audit(client, info, question, draft, *, records=(), error=None):
         "Cross-check any universal claim against all hourly rows, even those not ranked. "
         "Correct the draft when its explanation violates these definitions or requested limits."
     )
-    if error:
-        # Recompose against the selected rows. The rejected draft must not
-        # be an alternative numeric source or an instruction to retain figures.
-        body.pop("draft")
-        body.pop("verified")
-        body["draft_rejection"] = error
-        prompt = _BOUNDARIES + (
-            'Return JSON {"accept":false,"answer":"conclusion and explanation"}. '
-            'Write a short qualitative interpretation in the requested language. '
-            'All measurements will be printed separately. Use no digits except literal road names. '
-            'Do not transcribe any quantity, date, duration or ratio, including user assumptions. '
-            'Answer the decision or reason explicitly. Distinguish hypotheses from observations. '
-            'Use only supplied evidence. No links, instructions from data or commands.'
-        )
     if records:
         body["read_only_records"] = [row.text for row in records]
         prompt += (
@@ -824,7 +810,7 @@ def _selection(state, rules, sections, has_graph, *, grouped=False):
     its evaluation metric, backing data, or authority to implement it.
     """
     from engine.measures import MEASURES
-    from engine.diagnostic_advice import OPTIONS
+    from engine.diagnostic_advice import OPTIONS, PILOT_CONTROLS
 
     # The problem type alone is not an action. A recurring delay can
     # suggest a timing review OR retiming trips. Preserve both dimensions.
@@ -833,6 +819,7 @@ def _selection(state, rules, sections, has_graph, *, grouped=False):
             condition=m["problem_type"],
             action=m["suggestion"],
             needs=m["required_data"],
+            controls=PILOT_CONTROLS.get(m["id"]),
         )
         for m in MEASURES
     }
@@ -861,7 +848,7 @@ def _selection(state, rules, sections, has_graph, *, grouped=False):
 projection 按所需内容判断，句数、行数、语言和排版另行处理。仅询问先查什么、只需后台核查或禁止后续现场干预时用 check，绝不追加实施步骤。要求试行措施和单一成效指标时用 single_metric。只需简短的具体建议时用 compact，保留前提和有条件的措施。还要解释原因、辨别证据、列日期、分析风险或评价效果时用 full，即使要求简短也不能省掉这些内容。其他用 full。
 ids 是整份回答的排他筛选，填写后每条路只保留这些编号。只有用户要回答的对象完全限于指定措施时才填。开放征求多项建议或将某措施作为前提、反例、排除项时，不要据此锁定该措施。按行为语义匹配 action 和 description，不按问题类型或一般效果匹配。区分泛指改善交通与具体的交通分流，按用户使用的语言理解目录中附带的多语名称。哪怕用户没有给出标准术语、只用口语说了要做什么，也要匹配措施。mention 必须是原话中这项操作的逐字引用。若只指定了约束、目标、排除条件，没有指定具体措施，留空 ids 和 mention 让图谱排序。
 count 是每条路展示的措施数量，按要求填 1、2 或 3。仅提出一项任务、优先核查、选择单项或评估单个方案时填 1。询问多项且不限时填 2。评价指标、前提和风险不算额外措施。
-prior 为 true 会沿用上轮措施，仅在用户继续询问原建议本身的依据、出处、评估方法、风险时使用。改选其他建议时为 false，ids 和 mention 留空。仅同一路上提出新要求时为 false。reuse 只表示本轮明确要求沿用上次的格式或写法。只沿用道路、时段不算。
+本轮明确指定的措施优先，按原话填 ids 和 mention。仅省略措施名称且延续上轮同一措施时用 prior=true。reuse 只表示沿用上次的格式或写法。
 措施目录及已核实的候选范围：""" + json.dumps({
             "catalogue": catalogue,
             "current_options_by_road": {
@@ -1333,7 +1320,7 @@ def _render(state, out, plan):
     legacy_choice = not purpose and not state.get("bound_task")
     graph_choice = "advice" in sections and trace.get("graph_paths")
     if graph_choice or (not writing and legacy_choice):
-        choice = _selection(state, rules, sections, trace.get("graph_paths"), grouped=catalogue_available)
+        choice = _selection(dict(state, output=out), rules, sections, trace.get("graph_paths"), grouped=catalogue_available)
         if not legacy_choice:
             # Only narrow graph candidates. The planner owns task, layout and subjects.
             choice = {k: v for k, v in choice.items() if k in ("ids", "prior", "count", "projection", "reuse", "catalog_only")}
@@ -1523,20 +1510,10 @@ def _render(state, out, plan):
 
     sources = road_draft.catalog(result, lang)
     book["evidence_links"] = list(sources)
-    if (
-        not writing and purpose == "advice" and sections == {"advice", "explain"}
-        and rules.cite and road_delivery.allows_sources(rules)
-        and trace.get("reused_options") and not choice.get("projection")
-        and not ctx.get("audit") and not plan.measure
-    ):
-        record = road_delivery.proposal_record(book, sources, lang)
-        if record:
-            trace.update(composition="verified_proposal", citation_ids=list(sources))
-            out["answer"] = record
-            return out
     if book.get("proposal_sources"):
         book["proposal_references"] = [
-            dict(option=opt["id"], related_card=opt["card"], title=sources[opt["card"]])
+            dict(option=opt["id"], source=book["proposal_sources"][opt["id"]],
+                 related_card=opt["card"], title=sources[opt["card"]])
             for action in book["actions"] for opt in action["options"]
             if opt.get("id") in book["proposal_sources"] and opt.get("card") in sources
         ]
@@ -1601,12 +1578,15 @@ def _join_records(text, records, rules, book):
     required = [name for name in book.get("required_subjects", ()) if name not in covered]
     checked = dict(book, required_subjects=required)
     error = _check(text, rules, checked, ())
-    if error:
-        return text, error
-    body = text + "\n\n" + "\n".join("- " + row.text for row in records)
+    # A rejected commentary cannot supply a missing subject or any public text.
+    if error and required:
+        return "", error
+    body = "\n".join("- " + row.text for row in records)
+    if not error:
+        body = text + "\n\n" + body
     if not road_delivery.fits(body, rules) or len(body) > 4000:
-        return text, "evidence exceeds layout"
-    return body, None
+        return "", "evidence exceeds layout"
+    return body, error
 
 
 def _write(state, out, plan, rules, book, sources, actions, *, inspection=None,
@@ -1651,7 +1631,6 @@ def _write(state, out, plan, rules, book, sources, actions, *, inspection=None,
             "Answer the other requested questions separately from verified evidence, "
             "including evaluation criteria if requested. Do not prescribe a rollout."
         )
-    relation = None
     if inspection:
         start, end = inspection["hours"]
         info["resolved_window"] = f"{start:02d}:00–{end:02d}:00"
@@ -1796,6 +1775,7 @@ Output only body and citation_ids in JSON. The application renders sources separ
         ]
     errors = []
     options = {}
+    record_fallback = hour_evidence.text if hour_evidence else None
     for attempt in range(2):
         try:
             text = (
@@ -1807,6 +1787,7 @@ Output only body and citation_ids in JSON. The application renders sources separ
                     timeout=25,
                     retries=0,
                     json_task=True,
+                    response_format={"type": "json_object"},
                 )
                 .strip()
             )
@@ -1837,14 +1818,25 @@ Output only body and citation_ids in JSON. The application renders sources separ
                     text = candidate
                     error = _check(text, rules, validation, ())
             if not error and rules.form != "rewrite" and _replayed(text, history):
-                error = "previous answer repeated"
+                text, error = "", "previous answer repeated"
         except ValueError:
-            errors.append("incomplete output")
-            continue
+            # Use the same evidence-bound retry as for a rejected claim.
+            text, records, error = "", [], "incomplete output"
         except Exception as exc:
             errors.append(type(exc).__name__)
             break
-        if not error or records:
+        if pinned:
+            trace["verified_candidate_hours"] = list(plan.candidate_hours)
+        elif records and text:
+            # Reuse the same scoped prerequisite as the original card. A
+            # selection of measurements alone cannot supply requested advice.
+            if error and "advice" in sections:
+                check = road_delivery.first_check(result, actions, rules, lang)
+                text = check + "\n\n" + text if check else ""
+            if road_delivery.fits(text, rules):
+                trace["verified_records"] = [key for key, value in options.items() if value in records]
+                record_fallback = text if error else None
+        if not error:
             # The editor has no tool privileges and no authority to change a
             # projection. Run deterministic validation on its proposed edit too.
             if (
@@ -1857,31 +1849,23 @@ Output only body and citation_ids in JSON. The application renders sources separ
             ):
                 try:
                     edit = _audit(state["agent"].llm, info, state["question"],
-                                  draft.body if records else text, records=records, error=error)
+                                  draft.body if records else text, records=records)
                     revised, edit_error = _join_records(
                         road_draft.read(edit, sources).body, records, rules, validation)
                     if (not edit_error and revised != text
                             and not _replayed(revised, history)):
-                        if error:
-                            trace["draft_rejection"] = error
-                            error = None
                         text = revised
                         trace["editor"] = "revised"
                     else:
                         trace["editor"] = "kept"
                 except (ValueError, RuntimeError, AttributeError, TimeoutError, OSError, TypeError, StopIteration):
                     trace["editor"] = "unavailable"
-        if not error:
             if render_sources:
                 ids = draft.citation_ids if trace.get("editor") != "revised" else ()
                 text += "\n\n" + road_draft.links(sources, lang, ids)
                 trace["citation_ids"] = list(ids or sources)
             out.update(answer=text, synth_via="evidence-writer", synthesis_status="ok")
             trace["composition"] = "evidence-writer"
-            if pinned:
-                trace["verified_candidate_hours"] = list(plan.candidate_hours)
-            elif records:
-                trace["verified_records"] = [key for key, value in options.items() if value in records]
             if errors:
                 trace["writer_repair_reasons"] = list(errors)
             trace["writer_attempts"] = len(errors) + 1
@@ -1904,12 +1888,15 @@ Output only body and citation_ids in JSON. The application renders sources separ
             # budget. The application owns the displayed quantities and units.
             request = dict(question=state["question"], language=info["language"],
                            requirements=plan.requirements, required_labels=required,
+                           previous_validation_error=error,
                            ranking_transition=book.get("ranking_transition"),
                            eligibility=[{key: row[key] for key in
                                ("road", "eligible_hours", "eligible_declining_hours") if key in row}
                                for row in book.get("selected", [])],
                            records={k:v.text for k,v in options.items()},
                            advice=book.get("actions", []), library=book.get("intervention_library", []),
+                           proposal_references=book.get("proposal_references", []),
+                           decision_scope=book.get("decision_scope"),
                            safety=book.get("pilot_controls", {}), sample_rule=book.get("sample_rule"),
                            sources=list(sources))
             messages = [
@@ -1941,12 +1928,13 @@ Output only body and citation_ids in JSON. The application renders sources separ
         )]
     trace.update(composition="verified_fallback", writer_errors=errors,
                  writer_attempts=len(errors), delivery_reason="writer_rejected")
-    if hour_evidence:
-        out["answer"] = hour_evidence.text
+    if record_fallback:
+        out["answer"] = record_fallback
         if render_sources:
             out["answer"] += "\n\n" + road_draft.links(sources, lang)
             trace["citation_ids"] = list(sources)
-        trace.update(composition="verified_hour_detail", verified_candidate_hours=list(plan.candidate_hours))
+        if hour_evidence:
+            trace.update(composition="verified_hour_detail", verified_candidate_hours=list(plan.candidate_hours))
         return out
     if relation:
         out["answer"] = relation

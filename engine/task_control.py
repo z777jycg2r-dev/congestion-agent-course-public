@@ -412,6 +412,19 @@ def bind_date_predicate(llm, question, raw, parent):
     current = {k: parent[k] for k in WINDOW if k in parent}
     if inspecting:
         current.update({k: subset[k] for k in WINDOW if k in subset})
+        # An inspected day has no ranking of its own. If the same clock
+        # refers to both populations, resolve the calendar before binding
+        # the read. The model may choose a source, never supply new dates.
+        if (scope == "inspect" and isinstance(road.get("sections"), (list, tuple))
+                and "ranking" in road["sections"] and road.get("hours") and not any(k in road for k in (*keys, "weekdays"))
+                and _same_filter("hours", road["hours"], current.get("hours"))):
+            masks = [k for k in keys if current.get(k) and current[k] != parent.get(k)]
+            if len(masks) != 1 or current.get("weekdays") != parent.get("weekdays"):
+                raise ValueError("ambiguous inspection calendar")
+            populated = masks
+            scope = "audit"
+            road = dict(road, scope_intent=scope, **{masks[0]: current[masks[0]]})
+            raw = dict(raw, road=road)
     if not populated:
         # An interpretive read of a subset can require two evidence owners.
         # Bind this dimension once, before the operand lock. Neither choice

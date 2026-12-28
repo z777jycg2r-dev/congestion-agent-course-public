@@ -381,17 +381,71 @@ def test_method_sources_follow_requested_sections(base, with_advice):
                 assert f"/knowledge?lang=zh#{card}" in delivered["answer"]
 
 
-def test_numeric_rejection_does_not_feed_untrusted_text_back_as_evidence():
-    from engine.road_draft import EvidenceLine
-    llm = Mock()
-    llm.chat.return_value = json.dumps(dict(accept=False, answer="Check the observation."))
-    info = dict(language="English", shape={}, facts=["Duplicate"], evidence={"actions":[]})
-    result = road_answer._audit(llm, info, "What does this imply?", "Fake result 12345",
-                                records=[EvidenceLine(("Oak",), "Oak 2/7")], error="invalid ratio")
-    payload = json.loads(llm.chat.call_args.args[0][-1]["content"])
-    assert "draft" not in payload and "12345" not in json.dumps(payload)
-    assert payload["read_only_records"] == ["Oak 2/7"]
-    assert result == "Check the observation."
+@pytest.mark.parametrize("keys", [["r3", "r7"], ["r3"], ["r3", "invalid"]])
+def test_rejected_body_cannot_replace_selected_facts(base, keys):
+    state, out, llm = _decide_for_delivery(
+        base, "比较两路峰时", mode="follow", operation="inspect", purpose="explain",
+        sections=["hours", "explain"], requirements=["按各自合格小时比较"])
+    llm.chat.side_effect = [
+        "无依据的降幅 9999 mph", json.dumps(dict(body="错误的降幅 9999 mph", records=keys)),
+    ]
+    delivered = road_answer.compose(state, out)
+    assert llm.chat.call_count == 2 and not delivered["actions"]
+    menu = json.loads(llm.chat.call_args.args[0][-1]["content"])["records"]
+    assert "9999" not in delivered["answer"] and "editor" not in delivered["trace"]
+    assert delivered["trace"]["writer_errors"]
+    if set(keys) == {"r3", "r7"}:
+        assert delivered["answer"] == "\n".join("- " + menu[k] for k in keys)
+        assert delivered["trace"]["verified_records"] == keys
+    else:
+        assert "verified_records" not in delivered["trace"]
+
+
+def test_incomplete_advice_retry_uses_selected_sources_and_limits(base):
+    from engine.diagnostic_advice import PILOT_CONTROLS
+
+    state, out, llm = _decide_for_delivery(
+        base, "Đề xuất biện pháp và điều kiện áp dụng cho từng đường.",
+        mode="follow", operation="inspect", purpose="advice", sections=["advice", "explain"],
+        requirements=["Kiểm tra trước khi áp dụng"], delivery={"form": "text", "cite": True})
+    state["lang"] = "vi"
+    state["output"] = out = road_decision.decide(state)["output"]
+    llm.chat_json.return_value = dict(ids=[], count=2, projection="full")
+    llm.chat.side_effect = ['{"body":', "9999 mph"]
+    delivered = road_answer.compose(state, out)
+    assert llm.chat.call_count == 2
+    retry = json.loads(llm.chat.call_args_list[1].args[0][-1]["content"])
+    assert retry["records"] and retry["safety"]["M02"] == PILOT_CONTROLS["M02"]
+    assert retry["proposal_references"][0]["option"] == "shift"
+    assert all(m["id"] != "shift" for m in retry["library"])
+    assert "9999" not in delivered["answer"] and not delivered["actions"]
+    result = delivered["result"]
+    for case in result["advice"]:
+        assert case["road"] in delivered["answer"]
+        shown = result["road_context"]["presented_options"][case["road"]]
+        for opt in case["options"]:
+            assert (opt["text"] in delivered["answer"]) == (opt["id"] in shown)
+    assert "/knowledge?lang=vi#" in delivered["answer"]
+
+
+def test_current_selection_binds_its_own_stop_condition(base):
+    from engine.diagnostic_advice import PILOT_CONTROLS
+
+    state, out, llm = _decide_for_delivery(
+        base, "改试绕行时要监测什么？", mode="follow", operation="inspect", ranks=[1],
+        purpose="advice", sections=["advice", "explain"], requirements=["说明停止条件"])
+    previous = state["last"]["result"]["road_context"]
+    name = out["result"]["items"][0]["name"]
+    previous.update(offered_options=["shift"], presented_options={name: ["shift"]})
+    llm.chat_json.return_value = dict(ids=["M02"], count=1, mention="绕行", prior=True)
+    llm.chat.side_effect = [f"{name} 的支路通行恶化就立即暂停分流。"]
+    delivered = road_answer.compose(state, out)
+    selection = llm.chat_json.call_args.args[0][0]["content"]
+    assert PILOT_CONTROLS["M02"]["stop_if"] in selection
+    assert delivered["trace"]["reference_library"] == ["M02"]
+    info = json.JSONDecoder().raw_decode(llm.chat.call_args.args[0][-1]["content"])[0]
+    assert info["evidence"]["pilot_controls"] == {"M02": PILOT_CONTROLS["M02"]}
+    assert not info["evidence"]["proposal_sources"] and not delivered["actions"]
 
 
 @pytest.mark.parametrize("src,dst", [

@@ -186,3 +186,23 @@ def test_approved_snapshot_command_survives_decision(monkeypatch, action, argume
     assert state["confirmed_action"] == command["action"] == action
     assert arguments.items() <= command["arguments"].items()
     assert state["decision"].route == "execute"
+
+
+def test_old_map_does_not_force_output_on_new_ranking():
+    params = dict(metric="day_rank", order="desc", select_n=1)
+    q = "四月平均车速最高的是哪一天？"
+    state = state_for(dict(intent_type="query_tool", tool="dashboard_stats", params=params),
+                      scope=Scope(start="2012-04-01", end="2012-04-30", rank_order="desc"),
+                      signals={"question": q}, question=q, last={"result":{"kind":"daily_speed_map"}})
+    state["agent"].describe_data = Mock(return_value="full dataset")
+    assert "output=map" not in graph._checkpoint_profile(state)
+    decision = graph.validate(state)["decision"]
+    assert decision.tool == "dashboard_stats", decision.error
+    assert "output" not in decision.validated["params"]
+
+
+def test_unknown_compound_intent_gets_the_regular_schema_repair():
+    decision = graph.validate(state_for({"intent_type":"composite"}))["decision"]
+    assert decision.route == "repair_plan"
+    assert decision.error["code"] == "unknown_intent"
+    assert not decision.error.get("silent_fallback")

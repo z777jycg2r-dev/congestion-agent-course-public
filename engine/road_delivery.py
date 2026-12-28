@@ -3,7 +3,7 @@
 from functools import partial
 import re
 
-from engine import road_draft
+from engine import road_draft, road_priority
 from engine.road_state import Window
 from engine.turn_view import local
 
@@ -13,6 +13,9 @@ _HEADINGS = {
     "interval": ("时段", "Interval", "Khung giờ"),
     "date_pair": ("日期对", "Paired dates", "Cặp ngày"),
     "rank": ("名次", "Rank", "Hạng"),
+    "window_slower_days": ("整窗变慢天数", "Slower days (full window)", "Số ngày chậm hơn trong toàn khung giờ"),
+    "window_comparable_days": ("整窗可比天数", "Comparable days (full window)", "Số ngày so sánh trong toàn khung giờ"),
+    "window_recurrence": ("整窗变慢日/可比日", "Slower/comparable days (full window)", "Ngày chậm/ngày so sánh trong toàn khung giờ"),
     "window_drop": ("均速降幅", "Mean drop", "Mức giảm trung bình"),
     "period": ("比较周期", "Periods", "Các tuần"),
     "previous": ("前周均速", "Previous speed", "Tốc độ tuần trước"),
@@ -92,6 +95,23 @@ def grid(result, fields, lang):
             lang, "全时段均速降幅", "Mean drop over the full window", "Mức giảm trung bình toàn khung giờ")
         labels[fields.index("peak_drop")] = local(
             lang, "最大小时降幅", "Largest hourly drop", "Mức giảm lớn nhất trong một giờ")
+    # Reuse the verified recurrence projection. Join by road identity,
+    # never by the order of the recurrence ranking.
+    window_rows = {}
+    if {"window_slower_days", "window_comparable_days", "window_recurrence"}.intersection(fields):
+        projection = road_priority.compare(
+            result, road_priority.PrioritySpec(metric="window_recurrence", direction="max", scope="selected"),
+            subjects=[r["name"] for r in result["items"]],
+        )
+        window_rows = {row["name"]: row for row in projection["rows"]}
+    # Keep historical peak columns explicit even if the model omits peak_time.
+    # A read of audit dates has a separate calendar and its own labels.
+    if (window_rows or ("peak_time" not in fields and not result["road_context"].get("audit")
+                        and result.get("end_hour", 0) - result.get("start_hour", 0) > 1)):
+        for key in ("slower_days", "comparable_days", "recurrence"):
+            if key in fields:
+                i = fields.index(key)
+                labels[i] = local(lang, "峰时", "Peak hour · ", "Giờ giảm mạnh nhất · ") + labels[i]
     advice = {a["road"]: a for a in result.get("advice", [])}
     rows = []
     for r in result["items"]:
@@ -138,6 +158,12 @@ def grid(result, fields, lang):
         values["recurrence"] = (
             f"{values['slower_days']}/{values['comparable_days']}"
             if values["comparable_days"] not in ("—", "0") else "—"
+        )
+        window = window_rows.get(r["name"])
+        values.update(
+            window_slower_days=str(window["days_down"]) if window else "—",
+            window_comparable_days=str(window["days_total"]) if window else "—",
+            window_recurrence=f"{window['days_down']}/{window['days_total']}" if window else "—",
         )
         rows.append([values[k] for k in fields])
     return labels, rows
@@ -187,7 +213,10 @@ def project_fields(result, rules, lang):
         text = rows[0][0]
     else:
         # Numeric counts and speeds need a label when their bases could be confused.
-        labelled = {"slower_days", "comparable_days", "rank", "previous", "current"}
+        labelled = {"slower_days", "comparable_days", "rank", "previous", "current",
+                    "window_slower_days", "window_comparable_days", "window_recurrence"}
+        if "window_recurrence" in fields:
+            labelled.add("recurrence")
         if {"peak_drop", "window_drop"} <= set(fields):
             labelled.update(("peak_drop", "window_drop"))
         parts = [
@@ -412,9 +441,9 @@ def _advice_prose(result, actions, rules, lang):
         if "hours" in ctx["sections"]:
             loss = f"{peak['drop']:.2f} mph"
             days = f"{peak['days_down']}/{peak['days_total']}"
-            subject = local(lang, f"{name} 在 {span} 降速最多，平均下降 {loss}（{days} 天变慢）",
-                            f"{name} slowed most at {span}, down {loss} ({days} days slower)",
-                            f"{name} giảm mạnh nhất lúc {span}, giảm {loss} ({days} ngày chậm hơn)")
+            subject = local(lang, f"在覆盖率达标的时段中，{name} 在 {span} 降速最多，平均下降 {loss}（{days} 天变慢）",
+                            f"Among hours meeting the coverage threshold, {name} slowed most at {span}, down {loss} ({days} days slower)",
+                            f"Trong các giờ đủ độ phủ, {name} giảm mạnh nhất lúc {span}, giảm {loss} ({days} ngày chậm hơn)")
             if two_rows and ctx.get("advice_scope") == "compact" and not two_sentences:
                 subject = f"{name} · {span}"
             first, second = subject, boundary.join(filter(None, parts))
@@ -743,7 +772,9 @@ def recover(result, rules, lang, *, actions=(), reason=None, measure=None):
             # A failed explanation cannot be replaced by another intervention.
             # Keep the observed comparison and its limits, with sources only
             # from the options that survived the presentation selection.
-            summary = evidence_summary(result, rules.model_copy(update={"cite": False}), lang)
+            shape = rules.model_copy(update={"cite": False})
+            summary = evidence_summary(result, shape, lang) or project_fields(
+                result, shape.model_copy(update={"fields": ("road", "peak_time", "recurrence", "advice")}), lang)
             # Writer actions can contain library references instead of option
             # IDs. The original result binds IDs through presented_options.
             sources = road_draft.catalog(result, lang)
