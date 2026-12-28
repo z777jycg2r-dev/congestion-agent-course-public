@@ -17,10 +17,13 @@ import os
 import re
 import threading
 from contextlib import contextmanager
+from copy import deepcopy
 from functools import lru_cache
 from datetime import datetime, timezone, timedelta
 
 from engine.plan import split_subquestions
+from engine.session_state import HISTORY_LIMIT
+from engine.session_store import SessionStore
 from engine import hourly_speed, knowledge, road_search, action_plan
 from engine.speed_metrics import Metric, SpeedPlan
 from engine.tools import (analyze_time_slots_tool, capability_tool, compare_periods,
@@ -936,6 +939,8 @@ def _composite_ok(sig):
 
 
 class TrafficAgent:
+    _CHAT_HISTORY_MAX = HISTORY_LIMIT
+
     def __init__(self, dataset, llm=None):
         self.ds = dataset
         self.tool_catalog = TOOL_CATALOG.copy()
@@ -955,7 +960,6 @@ class TrafficAgent:
         self._local = threading.local()
         self._roads = self._list_roads()
         self._cmp_cache = None  # compare_periods 结果缓存（用于道路解析）
-        self._ctx_focus = {}    # session_id -> 上一轮结论关注的传感器 [(id, label), ...]
         _ds = sorted({str(r.timestamp)[:10] for r in dataset.records})
         self._date_range = (_ds[0], _ds[-1], len(_ds)) if _ds else (None, None, 0)
         self._years = sorted({d[:4] for d in _ds})
@@ -968,101 +972,68 @@ class TrafficAgent:
         # 由外壳注入真实运行状态（交互版 / 离线样张 / 大模型是否启用），
         # 供「现在是离线还是在线」这类元问题实算回答，不许大模型自由编造
         self.runtime = None
-        # 上一轮真实回答（追问「为什么 / 详细说说」时接得上，不假装记得没算过的东西）
-        # 按会话隔离：不同设备 / 标签页的「上一轮」不再互相串台。
-        self._last = {}
-        # 生成式对话的多轮记忆（只存对话文本，不存任何交通数字结论）。
-        # ThreadingHTTPServer 是多线程的，读写必须加锁。
-        self._chat_history = {}   # session_id -> [{"role","content"}, ...]
-        self._chat_lock = threading.Lock()
         self._DEFAULT_SESSION = "default"
-        # 2026-12-15 GPT 架构评审：会话状态落盘（标准库 sqlite3，零新依赖）。
-        # 默认从环境变量 SESSION_DB 取路径；未设则不启用，老测试行为逐字不变。
-        from engine.session_store import SessionStore
         self._session_store = SessionStore()
-        self._restored_sessions = set()
 
-    # ---------- 会话持久化 ----------
-    def _persist_session(self, sid=None):
-        """把某会话的 last/focus/history 落盘。DB 未启用时 no-op。"""
-        store = getattr(self, "_session_store", None)
-        if not store or not store.enabled or getattr(self._local, "in_turn", False):
-            return
-        sid = sid or self._sid()
-        try:
-            store.save(sid,
-                       self._last.get(sid),
-                       self._ctx_focus.get(sid),
-                       self._chat_history.get(sid))
-        except Exception:
-            pass
-
-    def _restore_session(self, sid):
-        """首次切到某会话时从 DB 恢复其状态（进程重启后仍接得上）。"""
-        store = getattr(self, "_session_store", None)
-        if not store or not store.enabled or not sid or sid in self._restored_sessions:
-            return
-        self._restored_sessions.add(sid)
-        try:
-            data = store.load(sid)
-        except Exception:
-            data = None
-        if not data:
-            return
-        with self._chat_lock:
-            if data.get("last") and sid not in self._last:
-                self._last[sid] = data["last"]
-            if data.get("history") and sid not in self._chat_history:
-                self._chat_history[sid] = data["history"]
-            if data.get("focus") and sid not in self._ctx_focus:
-                self._ctx_focus[sid] = data["focus"]
-
-    # ---------- 会话隔离访问器 ----------
-    # 会话 ID 由 Web 外壳注入到线程本地；命令行/测试不注入则用 default，
-    # 保证既有测试与老客户端行为逐字不变。所有共享状态的读写都走这里。
     def _sid(self):
         return getattr(self._local, "session_id", None) or self._DEFAULT_SESSION
 
+    def _session_key(self, session_id):
+        if session_id is None and getattr(self._local, "turn", None):
+            return self._local.turn.sid
+        return (str(session_id).strip() if session_id is not None else "") or self._DEFAULT_SESSION
+
     def _set_session(self, session_id):
-        self._local.session_id = (str(session_id).strip() or self._DEFAULT_SESSION
-                                  if session_id is not None else self._DEFAULT_SESSION)
-        self._restore_session(self._local.session_id)
+        sid = self._session_key(session_id)
+        turn = getattr(self._local, "turn", None)
+        if turn and turn.sid != sid:
+            raise ValueError("Cannot change sessions during a turn")
+        self._local.session_id = sid
+
+    def _state(self):
+        turn = getattr(self._local, "turn", None)
+        return turn.state if turn else self._session_store.current(self._sid())
+
+    def session_snapshot(self, session_id=None):
+        """Detached planning inputs from one revision, including reply metadata."""
+        sid = self._sid() if session_id is None else self._session_key(session_id)
+        turn = getattr(self._local, "turn", None)
+        if turn:
+            if turn.sid != sid:
+                raise ValueError("Cannot read another session during a turn")
+            return turn.state.snapshot()
+        with self._session_store.turn(sid):
+            return self._session_store.current(sid, refresh=True).snapshot()
+
+    @property
+    def _last(self):
+        """The web handler holds this pre-answer card through result rendering."""
+        turn = getattr(self._local, "turn", None)
+        if turn:
+            return {turn.sid: deepcopy(turn.state.last)}
+        return self._session_store.last_by_session()
 
     def _history(self):
-        sid = self._sid()
-        with self._chat_lock:
-            return list(self._chat_history.get(sid) or [])
+        return deepcopy(self._state().history)
 
     def _push_chat(self, question, reply, presentation=None):
-        sid = self._sid()
-        with self._chat_lock:
-            h = self._chat_history.setdefault(sid, [])
-            # One commit per completed turn, including repeated corrections.
-            h.append({"role": "user", "content": question})
-            h.append({"role": "assistant", "content": reply, "presentation": presentation or {}})
-            if len(h) > self._CHAT_HISTORY_MAX:
-                del h[:-self._CHAT_HISTORY_MAX]
-        self._persist_session(sid)
+        with self.session_turn(self._sid()):
+            self._state().append_reply(question, reply, presentation)
+            self._local.turn.changed = True
 
     def _last_get(self):
-        return self._last.get(self._sid()) or {}
+        return self._state().last
 
     def _last_set(self, value):
-        sid = self._sid()
-        self._last[sid] = value
-        self._persist_session(sid)
+        with self.session_turn(self._sid()):
+            self._state().last = deepcopy(value or {})
 
     def _focus_get(self):
-        return self._ctx_focus.get(self._sid()) or []
+        return self._state().focus
 
     def _focus_set(self, items):
-        sid = self._sid()
-        self._ctx_focus[sid] = items
-        self._persist_session(sid)
-
-    # ---------- 生成式对话层 ----------
-    # 最多保留 6 轮（12 条消息），防止提示词无限增长吃掉免费额度。
-    _CHAT_HISTORY_MAX = 12
+        with self.session_turn(self._sid()):
+            self._state().focus = deepcopy(items)
 
     def _llm_enabled(self):
         """是否真的可以调模型：客户端存在，且外壳没明确声明 llm=False。"""
@@ -4721,30 +4692,31 @@ class TrafficAgent:
 
     @contextmanager
     def session_turn(self, session_id):
-        """One owner for web context, query, result ID assignment and commit."""
-        if not hasattr(self, "_session_store") or getattr(self._local, "in_turn", False):
+        """Web context, answer and result ID share the same isolated draft."""
+        if not hasattr(self, "_session_store"):
             yield
             return
-        sid = str(session_id or "").strip() or self._DEFAULT_SESSION
-        store = self._session_store
-        with store.turn(sid):
-            if store.enabled:
-                data = store.load(sid)
-                if data:
-                    with self._chat_lock:
-                        for field, cache in (("last", self._last), ("focus", self._ctx_focus),
-                                             ("history", self._chat_history)):
-                            if data.get(field) is None:
-                                cache.pop(sid, None)
-                            else:
-                                cache[sid] = data[field]
-                    self._restored_sessions.add(sid)
-            self._local.in_turn = True
+        sid = self._session_key(session_id)
+        turn = getattr(self._local, "turn", None)
+        if turn:
+            if sid != turn.sid:
+                raise ValueError("Cannot nest a different session")
+            try:
+                yield
+            except BaseException:
+                # The HTTP handler can catch an answer error inside its guard.
+                turn.failed = True
+                raise
+            return
+        previous = getattr(self._local, "session_id", None)
+        with self._session_store.edit(sid) as turn:
+            self._local.turn = turn
+            self._local.session_id = sid
             try:
                 yield
             finally:
-                self._local.in_turn = False
-            self._persist_session(sid)
+                self._local.session_id = previous
+                del self._local.turn
 
     def _answer_locked(self, question, _composite=True, lang=None, fast=False, on_exec=None,
                session_id=None, road_context=None, action_context=None, action_executor=None,
@@ -4877,106 +4849,12 @@ class TrafficAgent:
                     setattr(self._local, key, value)
 
     def _remember_turn(self, question, out, _composite=True):
-        """2026-12-14 P0-2：轮次上下文（_last / 对话历史）的唯一落点。
-
-        线上 12 轮 T10→T11 的现象：用户明确给了 05-13~05-19，热力图请求由
-        前置规则直接 return（当时还硬编码 W1），于是 `_last` 停在更早的 T4；
-        下一轮追问读到的链接与传感器是 T4 的，看似有据、其实过期。
-        根因不是「结果没存」（result store 里有 T10 的 result_id），而是
-        「写上下文的代码在函数末尾，六条前置规则在中段就 return 了」。
-
-        因此写入上移到外层包装 _answer_once：前置规则、模型路径、复合路径
-        全部经过这里。语义与原实现保持一致：
-        - 只有 tool 不在 (general, capability) 时才覆盖「最近一次数据结果」；
-        - 对话历史照记（原实现也是对所有 tool 记）。
-        """
+        """Stage the final localized answer once, including early returns."""
         if not isinstance(out, dict) or not _composite:
             return
-        _tool = out.get("tool")
-        result = out.get("result") or {}
-        prior=self._last_get()
-        snapshots=out.pop("_snapshots",prior.get("snapshots",[]))
-        if result.get("kind") == "road_clarify" and prior.get("tool") == "weekly_diagnosis":
-            self._last_set(dict(prior, road_unresolved=True))
-        if "_pending_scope" in out:
-            self._last_set(dict(prior,pending_scope=out.pop("_pending_scope"),pending_reason=out.pop("_pending_reason",None)))
-        elif out.get("via")=="structured-turn" and _tool=="general":
-            # A comparison may start from an earlier snapshot. Its displayed
-            # handle is a read-only reference, not a change to the active query.
-            self._last_set(dict(prior, snapshots=snapshots, pending_scope=None, pending_reason=None,
-                                displayed_result_id=out.get("result_id"),
-                                projection=result if result.get("compared_scopes") else None,
-                                linked_pair=result["parents"] if result.get("compared_scopes") else prior.get("linked_pair")))
-        if _tool in ("general", "capability") and out.get("via") != "conversation":
-            previous = self._last_get()
-            if (result.get("kind") == "result_analysis" and result.get("view")
-                    and previous.get("result_id") == result.get("source_result_id")):
-                previous = dict(previous, last_read={k:result[k] for k in ("view","op","positions")})
-                previous.pop("hour_focus",None)
-                if result["view"]=="hours" and result["op"] in ("pick","min","max") and len(result.get("items") or [])==1:
-                    item = result["items"][0]
-                    hour = int(item["label"].split(":")[0])
-                    previous["hour_focus"] = dict(hour=hour,mean_mph=item["value"],n_valid=item["n_valid"])
-                self._last_set(previous)
-            if result.get("kind") == "knowledge":
-                previous = dict(previous, knowledge_sources=result.get("sources", []))
-                self._last_set(previous)
-            if result.get("kind") == "realtime_unavailable":
-                previous = dict(previous, realtime_unavailable=True)
-                self._last_set(previous)
-            if result.get("speed_draft") or previous.get("speed_draft"):
-                previous = dict(previous, speed_draft=result.get("speed_draft"))
-                self._last_set(previous)
-            draft = result.get("road_search")
-            pending_day = result.get("pending_day")
-            pending_map = result.get("pending_map") or (previous.get("pending_map") if result.get("kind")=="knowledge" else False)
-            if pending_map or previous.get("pending_map") or draft or pending_day or previous.get("road_search") or previous.get("pending_day"):
-                self._last_set(dict(previous, road_search=draft, pending_day=pending_day, pending_map=bool(pending_map)))
-        if (_tool == "weekly_diagnosis" and result.get("preview")
-                and prior.get("tool") == "weekly_diagnosis" and not result.get("needs_user")):
-            # The UI displays the temporary card. Keep the active card and its
-            # filters, answer, and source handle together across repeated previews.
-            active = prior.get("active_result_id") or prior.get("result_id")
-            self._last_set(dict(
-                prior, result_id=active, active_result_id=active,
-                displayed_result_id=out.get("result_id"),
-                displayed_effective_params=self._effective_params(out),
-            ))
-        elif _tool not in ("general", "capability") and not result.get("needs_user"):
-            ans = " ".join((out.get("answer") or "").split())
-            _res_scope = out.get("result") or {}
-            _rec = {"tool": _tool, "answer_head": ans[:160], "snapshots":snapshots,
-                    "linked_pair": prior.get("linked_pair") if snapshots else None,
-                    "result": _res_scope,
-                    "effective_params": self._effective_params(out)}
-            # 2026-12-19：把 scope 提到顶层，供"你有没有上下文"元问题实算报出。
-            # 只从本轮真实结果取，缺的留空，绝不编。
-            for _k in ("date", "date_from", "date_to", "road", "sensor_id", "hour", "kind"):
-                if _res_scope.get(_k) is not None:
-                    _rec[_k] = _res_scope[_k]
-            if _res_scope.get("kind") == "observed_speed":
-                last = self._last_get() or {}
-                prior = last.get("result") or {}
-                if prior.get("kind")=="observed_speed" and not last.get("realtime_unavailable"):
-                    _rec["prior_mean"] = {k:prior.get(k) for k in ("date","scope_label","mean_mph","n_valid")}
-                    _rec["prior_mean"]["result_id"] = last.get("result_id")
-                    focus = last.get("hour_focus")
-                    if focus and list(_res_scope.get("hours_filter") or [])==[focus["hour"],focus["hour"]+1]:
-                        label = prior["scope_label"].split(" · ")[0] + f" · {focus['hour']:02d}:00"
-                        _rec["prior_mean"].update(focus,scope_label=label)
-            if _res_scope.get("analysis"):
-                _rec["last_read"] = {k:_res_scope["analysis"][k] for k in ("view","op","positions")}
-            _rid = out.get("result_id")
-            if _rid:
-                _rec["result_id"] = _rid
-                if _tool == "weekly_diagnosis":
-                    _rec["active_result_id"] = _rid
-            self._last_set(_rec)
-        if self._llm_enabled() and not result.get("needs_user"):
-            from engine.reply_state import MAX_TEXT, descriptor
-            answer = str(out.get("answer") or "").strip()
-            if answer:
-                self._push_chat(question, answer[:MAX_TEXT], descriptor(out))
+        with self.session_turn(self._sid()):
+            self._state().remember(question, out, self._effective_params(out), self._llm_enabled())
+            self._local.turn.changed = True
 
     def _unified_trace(self, out, validated, execution="model-plan"):
         """Attach one planning record without hiding the actual execution path."""
@@ -5002,8 +4880,10 @@ class TrafficAgent:
         question = state["question"]
         lang = state.get("lang") or "zh"
         sig = state.get("signals") or {}
-        error = state.get("error") or {}
-        plan = state.get("plan")
+        decision = state.get("decision")
+        error = (decision.error if decision else state.get("error")) or {}
+        plan = decision.proposal if decision else state.get("plan")
+        validated = decision.validated if decision else state.get("validated")
         if error.get("code") == "planner_unavailable":
             fault = error.get("fault_type") or "model_error"
             # This is a post-failure fallback, never a pre-model semantic route.
@@ -5012,21 +4892,23 @@ class TrafficAgent:
             fallback = (self._chat_download(question, lang)
                         if knowledge.explicit_chat_export(question) else None)
             if knowledge.export_help(question):
-                fallback = self._unified_dispatch(dict(state, error=None, validated={"intent_type":"export_help"}))
+                fallback = self._unified_dispatch(dict(state, decision=None, error=None, validated={"intent_type":"export_help"}))
             if fallback is None and "incident" in knowledge.search(question):
                 try:
                     fallback = knowledge.answer(question, lang=lang,
                                                 last=self._last_get(), llm=self.llm)
                 except Exception:
                     fallback = None
+            # Legacy clients may offer a read-only result resolver for a malformed
+            # plan. Transport failures never authorize playback or a UI action.
             executor = getattr(self._local, "action_executor", None)
             context = getattr(self._local, "action_context", None)
-            # Stored-result operations are not new queries. They must be tried
-            # before direct_queries, whose map fallback would otherwise create
-            # a fresh W1 map and overwrite the very result being referenced.
-            if fallback is None and executor and context and state["scope"].can_replay() and action_plan.should_handle(question, context):
+            if (fault == "invalid_schema" and fallback is None and executor and context
+                    and state["scope"].can_replay() and action_plan.should_handle(question, context)):
                 try:
-                    fallback = executor(question, context)
+                    candidate = executor(question, context)
+                    if candidate and candidate.get("result_id") == context.get("result_id"):
+                        fallback = dict(candidate, actions=[])
                 except Exception:
                     fallback = None
             if fallback is None and sig.get("memory_ask"):
@@ -5051,19 +4933,8 @@ class TrafficAgent:
                     "result": {"kind": "region_unavailable", "query_executed": False},
                     "trace": {"query_executed": False, "scope": "METR-LA"},
                     "via": "scope-guard-fallback", "synth_via": "deterministic"}
-            # Only bounded state transitions and scope guards are safe after a failed
-            # model request. Never start a fresh default-window ranking or curve.
-            from engine import day_constraints
-            if fallback is None:
-                scope = state["scope"]
-                guarded = bool(day_constraints.explicit_day_order(question) or scope.hours
-                               or scope.problem({"tool": None}))
-                try:
-                    fallback = direct_queries.resolve(self, question, sig, lang,
-                                                      state.get("road_context"), safe_only=True,
-                                                      boundary_only=guarded)
-                except Exception:
-                    fallback = None
+            if fallback is None and hasattr(self, "_last_get"):
+                fallback = direct_queries.recover(self, question, sig, lang, state)
             if fallback:
                 fallback.setdefault("trace", {})["model_judged"] = False
                 fallback["trace"]["model_unavailable_fallback"] = fault
@@ -5075,14 +4946,13 @@ class TrafficAgent:
                 return fallback
             message = {"zh": "模型暂时无法完成问题理解，请稍后重试同一句。",
                        "en": "The language model is temporarily unavailable. Please retry the same question.",
-                       "vi": "Mô hình tạm thởi không khả dụng. Vui lòng thử lại câu hỏi."}
+                       "vi": "Mô hình tạm thời không khả dụng. Vui lòng thử lại câu hỏi."}
             return {"tool": "general", "answer": message.get(lang, message["zh"]),
                     "via": "model_unavailable", "result": {"kind": "model_unavailable"},
                     "trace": {"model_judged": False, "fault_type": fault,
                               "query_executed": False},
                     "planner_status": "failed", "tool_status": "not_run",
                     "synthesis_status": "not_run"}
-        validated = state.get("validated")
         if error or not validated:
             ans, res = self._intent_clarify_answer(question, error or {
                 "code": "invalid_plan", "message": "模型没有返回可执行的结构化计划"}, plan)
@@ -5137,8 +5007,6 @@ class TrafficAgent:
                 profile = scope.profile(self, question, lang)
                 if profile:
                     return self._unified_trace(profile, validated, "scoped-observations")
-            if scope.weekdays:
-                validated = dict(validated, params=dict(validated["params"], weekdays=scope.weekdays))
             if (validated.get("params") or {}).get("metric") == "day_rank" and scope.start:
                 return self._unified_execute_query(question, validated, sig, lang)
             out = direct_queries.resolve(self, question, sig, lang,
@@ -5147,8 +5015,7 @@ class TrafficAgent:
                 return self._unified_trace(out, validated, "typed-deterministic")
             if scope.mean and (scope.roads or sig.get("unsupported_condition")):
                 return self._unified_trace(query_scope.clarification("subject", lang), validated, "constraint-clarify")
-            return self._unified_execute_query(question, validated, sig, lang,
-                                               None if scope.start else state.get("ordinal_date"))
+            return self._unified_execute_query(question, validated, sig, lang)
         if intent == "export_help":
             text = {"zh":"打开回答下方的「证据溯源」，点「导出诊断」保存当前对话，或点「导出 JSON」只保存这张卡。",
                     "en":"Open the source panel and choose Export diagnostics for this chat or Export JSON for one card.",
@@ -5170,7 +5037,12 @@ class TrafficAgent:
                 from engine import query_scope
                 return self._unified_trace(query_scope.clarification("filter", lang), validated, "constraint-clarify")
             if executor and context:
-                out = executor(question, context, (state.get("plan") or {}).get("command"))
+                # A validated result_action with no UI operation grants a read
+                # of the bound card. A planner failure never reaches this branch.
+                command = validated.get("command")
+                if command is None:
+                    command = {"action": "answer_from_context", "arguments": {}}
+                out = executor(question, context, command)
                 return self._unified_trace(out, validated, "stored-result-action")
             ans, res = self._intent_clarify_answer(question, {
                 "code": "missing_context", "message": "没有可操作的上一份真实结果"}, validated)
@@ -5196,7 +5068,9 @@ class TrafficAgent:
             from engine.conversation import respond
             return respond(state, validated)
         if intent == "knowledge":
-            note = knowledge.answer(question, lang=lang, last=self._last_get(), llm=self.llm, contextual=True)
+            prior = {} if validated.get("content_source") == "quotation" else self._last_get()
+            note = knowledge.answer(question, lang=lang, last=prior, llm=self.llm, contextual=True,
+                                    **({"quotation":True} if validated.get("content_source")=="quotation" else {}))
             if not note and "incident" in knowledge.search(question):
                 record = knowledge.NOTES["incident"]
                 note = dict(tool="general", via="knowledge-search", synth_via="verified-facts",
@@ -5240,7 +5114,7 @@ class TrafficAgent:
             # missing observations, region, realtime) after model planning.
             from engine import direct_queries
             out = direct_queries.resolve(self, question, sig, lang,
-                                         state.get("road_context"), safe_only=True)
+                                         state.get("road_context"), safe_only=True, boundary_only=True)
             if out:
                 return self._unified_trace(out, validated, "typed-boundary-facts")
             if sig.get("year_out"):
@@ -5277,7 +5151,7 @@ class TrafficAgent:
         return {"tool": "general", "answer": ans, "result": res, "trace": res["_trace"],
                 "via": "intent-guard", "synth_via": "deterministic"}
 
-    def _unified_execute_query(self, question, validated, sig, lang, ordinal_date=None):
+    def _unified_execute_query(self, question, validated, sig, lang):
         tool = validated["tool"]
         params = dict(validated.get("params") or {})
         if tool == "dashboard_stats" and params.get("output") == "map":
@@ -5289,16 +5163,6 @@ class TrafficAgent:
                 "answer": "该范围没有可用于排名的有效日期。",
                 "trace": {"via": "rank-map-empty", "query_executed": True},
                 "via": "llm-intent", "synth_via": "deterministic"}, validated, "rank-map-empty")
-        if ordinal_date and params.get("date") != ordinal_date:
-            params["model_original_date"] = params.pop("date", None)
-            params["date"] = ordinal_date
-            params["date_from_ordinal"] = True
-        qnorm = re.sub(r"\s+", "", (question or "").lower())
-        if (ordinal_date and any(k in qnorm for k in ("几点", "小时", "逐时", "每小时", "日内"))
-                and "2012-03-01" <= ordinal_date <= "2012-06-27"):
-            tool = "dashboard_stats"
-            params = {"question": question, "metric": "hourly", "date": ordinal_date,
-                      "date_from_ordinal": True}
         route = {"tool": tool, "params": params, "road_hint": None,
                  "rationale": "统一模型计划经结构与边界校验后执行", "via": "llm-intent",
                  "intent_plan": validated}
@@ -5387,43 +5251,11 @@ class TrafficAgent:
         return eff
 
     def remember_result_id(self, rid, question=None, session_id=None):
-        """Web 外壳把同一份结果存进 result store 后回填编号。
-
-        外壳的 on_exec 回调在 answer() 返回之后才生成 result_id，agent 此刻
-        拿不到，故留这个回填入口：下一轮追问可按编号引用「同一份结果」，
-        不必重新选工具、不必重算。
-
-        2026-12-15 GPT 架构评审（我方实测坐实）：原实现用 `_last_get()`/`_last_set()`
-        走线程本地 sid，而 answer() 的 finally 已在返回前把 sid 恢复成 default，
-        外壳此时回填写进 default 桶（常为空 → `if not cur: return` 直接丢），
-        真实会话的 result_id 始终为 None。**修法：显式传 session_id，直接写对应桶，
-        不依赖易变的线程本地状态**；同时兼容老调用（不传则用当前 sid）。
-        """
-        if not rid:
-            return
-        try:
-            sid = (str(session_id).strip() if session_id is not None
-                   else None) or self._sid()
-            cur = dict(self._last.get(sid) or {})
-            if not cur:
-                # 外壳回填可能发生在 _remember_turn 之后但本轮无数据结果，
-                # 此时仍要留一个最小记录，避免 result_id 凭空丢失。
-                cur = {"tool": None, "answer_head": ""}
-            is_preview = (cur.get("tool")=="weekly_diagnosis" and cur.get("active_result_id")
-                          and cur.get("displayed_result_id"))
-            if is_preview:
-                cur["displayed_result_id"] = str(rid)
-                cur["result_id"] = cur["active_result_id"]
-            else:
-                cur["result_id"] = str(rid)
-            cur["recorded_at"] = datetime.now(timezone.utc).timestamp()
-            if question and not is_preview:
-                cur["question"] = question
-            self._last[sid] = cur
-            # 会话持久化：与内存同步落盘（无 DB 时是 no-op）
-            self._persist_session(sid)
-        except Exception:
-            pass
+        """Join the web turn or update the named session after a standalone answer."""
+        if rid:
+            sid = self._session_key(session_id) if session_id is not None else self._sid()
+            with self.session_turn(sid):
+                self._state().backfill(rid, question)
 
     def _split_for_fallback(self, question):
         """P0-3 用的保守拆分：只在句子边界切，切不出两段就认作单句。

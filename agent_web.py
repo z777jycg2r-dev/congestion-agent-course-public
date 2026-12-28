@@ -459,8 +459,8 @@ def _parse_rank_ordinal(question, n_total=None):
 def _action_response(question, context, command=None):
     """Consume the planner's decision exactly once. Never infer an action from text."""
     if command is None:
-        # Backwards compatible, read-only re-display when no command was granted.
-        command = {"action":"answer_from_context", "arguments":{}}
+        # A missing grant cannot authorize a replay of the last card.
+        return None
     validated, error = _action_plan.validate_action(command, context)
     if error:
         return _action_clarification(error, question, context)
@@ -738,42 +738,8 @@ def _code_build():
     """
     try:
         base = os.path.dirname(os.path.abspath(__file__))
-        h = hashlib.md5()
-        # 2026-11-22 22:2x：静态页/统计产物改动（如 Dashboard 三语）也要让
-        # 指纹变化，否则只改 .html/.json 时外部无法判断托管端是否换包。
-        for rel in ("agent_web.py", "engine/agent.py",
-                    "engine/intent_planner.py", "engine/unified_graph.py", "engine/query_scope.py", "engine/action_plan.py",
-                    "engine/dashboard_data.py", "engine/day_constraints.py",
-                    # 2026-12-15：map_query.py 决定芝加哥旁路的数字与正文口径
-                    # （日期/时段解析、当前条件、条数），原来不在指纹里，只改它
-                    # 时 code_build 不变，外部无法判断是否换包。
-                    "map_query.py", "condition_parser.py",
-                    "wsgi_app.py",
-                    "static/index.html", "static/dashboard.html", "static/site.css",
-                    "static/site-header.html", "static/data.html", "static/la_real_map.js",
-                    "static/la_demo.html", "data/dashboard_stats.json",
-                    "data/la_observed_speed_w1.json", "data/catalog.json",
-                    "data/dashboard_daily.json",
-                    # 2026-12-15 GPT 评审：threads.js（左栏历史）与本次架构整改
-                    # 新增的会话持久化/工具契约模块也要计入指纹，否则改了这些
-                    # 文件 code_build 不变，外部无法判断托管端是否换包。
-                    "static/threads.js", "engine/tools.py",
-                    "engine/session_store.py", "engine/upload_service.py", "engine/auxiliary.py", "engine/tool_contract.py",
-                    "engine/llm_client.py","engine/knowledge.py","engine/measures.py",
-                    "engine/road_search.py","engine/hourly_speed.py","engine/evidence.py",
-                    "static/vendor/maplibre-gl.js","static/vendor/maplibre-gl.css",
-                    "static/vendor/chart.umd.js","engine/observations.py",
-                    "engine/direct_queries.py","engine/i18n_answer.py","engine/road_flow.py","engine/speed_metrics.py", "engine/result_tools.py", "engine/dialogue.py", "engine/task_graph.py", "resources/cities.txt", "engine/weekly_diagnosis.py", "engine/road_decision.py", "engine/road_state.py", "engine/road_answer.py", "engine/knowledge_graph.py", "engine/diagnostic_advice.py", "engine/turn_plan.py", "engine/turn_state.py", "engine/turns.py", "engine/verified_query.py", "engine/turn_view.py", "engine/reply_state.py", "engine/conversation.py",
-                    "engine/grounded.py","engine/retrieval.py","engine/traffic_notes.py","data/topic_vectors.npz","requirements.txt",
-                    "i18n_vi.json","data/evidence.sqlite","data/metr_la_tsl/nearest_roads.json"):
-            p = os.path.join(base, rel)
-            if os.path.isfile(p):
-                with open(p, "rb") as stream:
-                    for chunk in iter(lambda: stream.read(131072), b""):
-                        h.update(chunk)
-            # 缺可选文件不再整批失败返回 unknown（GPT 指出的旧问题）：
-            # 核心文件仍计入指纹，缺的可选文件跳过。
-        return h.hexdigest()[:12]
+        from tools.codebuild_fingerprint import code_build
+        return code_build(base)[0]
     except Exception:
         return "unknown"
 
@@ -1206,7 +1172,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, body, ctype="application/json; charset=utf-8"):
         if isinstance(body, (dict, list)):
-            body = json.dumps(body, ensure_ascii=False, default=str)
+            body = json.dumps(body, ensure_ascii=False, default=str, separators=(",",":"))
         data = body.encode("utf-8") if isinstance(body, str) else body
         if ctype.startswith("text/html") and b"<!--site-header-->" in data:
             header = _read_static_binary(os.path.join(_HERE, "static", "site-header.html"))
@@ -1285,6 +1251,11 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/knowledge/source":
             excerpt = knowledge.source((parse_qs(u.query).get("id") or [""])[0])
             self._send(200 if excerpt else 404, excerpt or "未知资料", "text/plain; charset=utf-8")
+        elif u.path in ("/vendor/html-to-image-1.11.13.js","/viz/mount.js","/viz/weekly.js","/viz/roads.js","/viz/forecast.js","/viz/chart.css"):
+            body = _read_static_binary(os.path.join(_HERE,"static",u.path[1:]))
+            if body is None:
+                return self._send(404, {"error":"missing view"})
+            self._send(200, body, ("text/css" if u.path.endswith(".css") else "text/javascript")+"; charset=utf-8")
         elif u.path in ("/vendor/maplibre-gl.css", "/vendor/maplibre-gl.js", "/vendor/chart.umd.js"):
             mime = "text/css" if u.path.endswith(".css") else "text/javascript"
             self._send(200, _read_static_binary(os.path.join(_HERE,"static",u.path[1:])),mime)
@@ -1642,10 +1613,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         from contextlib import nullcontext
         guard = getattr(self.agent, "session_turn", None)
-        with guard(session_id) if guard else nullcontext():
-            self._serve_query(q, session_id, payload, lang, lang_mode, fast)
+        from engine.session_store import SessionBusy
+        try:
+            with guard(session_id) if guard else nullcontext():
+                self._serve_query(q, session_id, payload, lang, lang_mode, fast)
+        except SessionBusy:
+            self._send(409, {"error": "conversation_busy"})
 
     def _serve_query(self, q, session_id, payload, lang, lang_mode, fast):
+        if "inspect_view" in payload:
+            from engine.visualizations import drill
+            req = payload["inspect_view"]
+            try:
+                entry = _get_result(req.get("ref")) if isinstance(req,dict) else None
+                answer = drill(req,session_id,entry,self.agent.ds,lang)
+            except (TypeError, ValueError, KeyError, IndexError, OSError):
+                return self._send(410, {"error":"expired_or_unavailable"})
+            return self._send(200,answer)
         raw = payload.get("context")
         trusted_context = _resolve_session_context(q, session_id, raw)
         # A worker may have an older local card or no copy after a reload.
@@ -1709,7 +1693,7 @@ class Handler(BaseHTTPRequestHandler):
         new_query = _action_plan.explicit_day_order(q) or (road_search._DATE_IN_QUERY.search(q) and re.search(r"地图|map|bản đồ",q,re.I)) or knowledge.lookup_terms(q) is not None or self.agent.sensor_hour_date(q) or (
             self.agent.ds.source == "METR-LA" and (road_search.query_choices(q) or road_search.date_reply(q)))
         if not _unified and not new_query and _action_plan.should_handle(q, trusted_context):
-            self._send(200, _action_response(q, trusted_context))
+            self._send(200, _action_response(q, trusted_context, {"action":"answer_from_context", "arguments":{}}))
             return
         if (not _unified and not new_query and _action_plan.has_operation_intent(q) and
                 _action_plan.has_explicit_context(q) and not (trusted_context or {}).get("result_id")):
@@ -1814,6 +1798,17 @@ class Handler(BaseHTTPRequestHandler):
                 for entry in _RESULT_STORE.values():
                     if entry.get("session_id") == session_id:
                         entry["date_unresolved"] = True
+        if payload.get("result_id"):
+            from engine.visualizations import attach
+            attach(payload,out,self.agent.ds,last)
+            for chart in payload.get("visualizations",[]):
+                with _RESULT_STORE_LOCK:
+                    owner = _RESULT_STORE.get(payload["result_id"])
+                    if owner and owner.get("session_id")==session_id:
+                        subjects = chart["scope"].get("sensors") or [
+                            x["sensor"] for x in chart["datasets"].get("sensors",[])]
+                        owner["subjects"]=sorted(set(owner.get("subjects",())).union(subjects))
+                        owner["revision"]=chart["source"]["data_revision"]
         self._send(200, payload)
 
     def _handle_save_file(self):

@@ -1,0 +1,23 @@
+.tca-chart{--ink:#1a293b;--meta:#536579;max-width:100%;min-width:0;margin:14px 0 8px;border:1px solid #dae2ea;background:white;border-radius:14px;color:var(--ink);font:14px/1.55 system-ui,sans-serif;overflow-wrap:anywhere;isolation:isolate;font-variant-numeric:tabular-nums}
+.tca-chart *{box-sizing:border-box}
+.tca-chart h3{font:650 18px/1.35 system-ui,sans-serif;letter-spacing:-.025em;color:var(--ink);margin:0 0 5px}
+.tca-chart .tc-source{color:var(--meta);font-size:12px;margin:10px 0 0}
+.tc-sheet{padding:18px 20px 12px;min-width:0;background:white;border-radius:14px}
+.tc-range{font-size:13px;color:var(--meta);margin-bottom:14px}
+.tc-panel{min-width:0;overflow-x:auto}
+.tc-tools,.tc-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.tc-actions{padding:9px 18px;border-top:1px solid #e2e8f0;background:#f9fbfd;border-radius:0 0 14px 14px}
+.tc-tools{margin:8px 0}
+.tca-chart :is(button,select){border:1px solid #dbe2e9;border-radius:7px;background:white;padding:6px 10px;color:#263d56;font:500 13px/1.4 system-ui;cursor:pointer;max-width:100%;height:auto}
+.tca-chart button:hover,.tca-chart button[aria-pressed=true],.tca-chart .tc-active{background:#ecf3fa;color:#183658;border-color:#a1b8cd}
+.tca-chart :focus-visible{outline:2px solid #1567b1;outline-offset:1px}
+.tc-actions>button{background:transparent;border-color:transparent}
+.tc-expand{margin:0 16px 12px;color:#344a62;font-size:13px;overflow:auto}
+.tc-expand[hidden]{display:none}
+.tca-chart .tc-table{overflow:auto;max-height:335px;overscroll-behavior:contain;}
+.tc-table table{width:100%;white-space:nowrap;text-align:left;border-spacing:0;font-size:13px}
+.tc-table :is(th,td){padding:6px 10px;border-bottom:1px solid #eef1f4}
+.tc-table th{position:sticky;top:0;background:#eef4f8}
+.tca-chart .tc-next{margin:0 6px}
+.tc-badge{font-size:12px;font-weight:600;color:#086d70;margin-bottom:5px}
+@media(max-width:620px){.tc-sheet{padding:13px 10px}.tc-actions{padding:6px;gap:2px}.tca-chart h3{font-size:16px}.tca-chart :is(button,select){padding:7px;font-size:12px;min-height:34px}.tc-expand{margin:4px 8px}.tca-chart{margin:10px 0}.tc-range{font-size:12px}.tc-actions>button{padding:6px}}

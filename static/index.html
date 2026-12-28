@@ -447,6 +447,10 @@ html[lang="vi"] .ui-zh, html[lang="vi"] .ui-en,
 html[lang="zh-CN"] .ui-en, html[lang="zh-CN"] .ui-vi { display: none !important; }
 </style><link rel="stylesheet" href="/site.css"></head>
 <body class="assistant-app aside-collapsed"><script src="/vendor/chart.umd.js"></script><script src="/threads.js"></script>
+<link rel="stylesheet" href="/viz/chart.css">
+<script src="/vendor/html-to-image-1.11.13.js"></script>
+<script src="/viz/mount.js"></script><script src="/viz/weekly.js"></script>
+<script src="/viz/forecast.js"></script><script src="/viz/roads.js"></script>
 <header class="site-head" data-noi18n>
     <button type="button" class="vn-tools" id="asideToggle" aria-expanded="false">对话侧栏</button>
     <strong><span class="ui-zh">交通拥堵研判智能体</span><span class="ui-en">Traffic analysis agent</span><span class="ui-vi">Trợ lý phân tích giao thông</span></strong><nav><a href="/" aria-current="page"><span class="ui-zh">智能体问答</span><span class="ui-en">Agent Q&A</span><span class="ui-vi">Hỏi đáp</span></a><a href="/dashboard"><span class="ui-zh">分析看板</span><span class="ui-en">Dashboard</span><span class="ui-vi">Bảng phân tích</span></a><a href="/la-real-map"><span class="ui-zh">真实街道底图</span><span class="ui-en">Real street map</span><span class="ui-vi">Bản đồ đường phố</span></a><a href="/data"><span class="ui-zh">数据说明</span><span class="ui-en">Data guide</span><span class="ui-vi">Dữ liệu</span></a></nav><div id="langsw" class="langsw"><button type="button" data-lang="auto">Auto</button><button type="button" data-lang="zh">中</button><button type="button" data-lang="en">EN</button><button type="button" data-lang="vi">VI</button></div>
@@ -999,7 +1003,7 @@ function rich(s){
   }
   for(let i=0;i<lines.length;i++){
     const head=cells(lines[i]),rule=cells(lines[i+1]);
-    if(head.length>=2&&head.length===rule.length&&rule.every(x=>/^:?-{3,}:?$/.test(x))
+    if(head.length>=1&&head.length===rule.length&&rule.every(x=>/^:?-{3,}:?$/.test(x))
         &&cells(lines[i+2]).length===head.length){
       const rows=[];
       i++;
@@ -2120,6 +2124,13 @@ function addA(d){
   ac.innerHTML=body+'<div class="evd map-action">'+mapLinkHTML(d)+'</div>'+
     '<details class="answer-meta"><summary data-noi18n>'+esc(threadLabel('依据与导出','Sources & export','Nguồn và xuất'))+'</summary><div class="evd">'+
     evdTags(d)+expBtns+'</div>'+evidencePanel(d)+procPanel(d)+'</details>'+renderResult(d.tool,d.result)+follow;
+  if(d.visualizations?.length && window.TCAViz){
+    const holder=document.createElement('div');
+    holder.dataset.noi18n='';
+    ac.querySelector('.atext').after(holder);
+    try { TCAViz.mount(holder,d.visualizations[0],LANG_MODE==='auto'&&!REPLAY?(d.trace?.lang||LANG):LANG,SESSION_ID); }
+    catch { holder.remove(); }
+  }
   if(d.tool==='observed_speed' && window.Chart)drawHourlySpeed(ac,d.result);
   if(!REPLAY){
     const turn={q:PENDING_Q,dq:PENDING_DQ,d,lang:uiLang};
@@ -2245,6 +2256,7 @@ function setView(v,persist=true){
   document.body.appendChild(pre);
 })();
 function redrawConversation(){
+  window.TCAViz?.destroy(chatIn);
   if(window.Chart)chatIn.querySelectorAll('canvas').forEach(c=>Chart.getChart(c)?.destroy());
   syncViewControls();
   document.querySelectorAll('.gmap').forEach(map=>clearInterval(map.__timer));
@@ -2363,6 +2375,9 @@ async function ask(q){
       body:JSON.stringify({q,dataset_id:selectedDataset?.id,lang:LANG,lang_mode:LANG_MODE,session_id:SESSION_ID,context:currentResultContext(),road_search:roadDraft,
                            attachments:(attachedFiles||[]).map(function(f){return {name:f.name,size:f.size,preview:f.preview||''};})})
     });
+    if(response.status===409 && (await response.clone().json()).error==='conversation_busy'){
+      throw new Error({zh:'上一条消息仍在处理。已保留你的问题，请稍后重试。',en:'Your last message is still processing. Your question has been kept for retry.',vi:'Tin nhắn trước vẫn đang được xử lý. Câu hỏi đã được giữ lại để thử lại.'}[LANG]);
+    }
     if(!response.ok)throw new Error('HTTP '+response.status);
     const data=await response.json();
     if(requestSession!==SESSION_ID || switchingThread){pending.remove();return;}
@@ -2449,7 +2464,14 @@ async function boot(info){
   CURINFO=info;renderAside(info);renderScopeBar(info);applyStatic();redrawConversation();
   send.disabled=false;
   document.getElementById('newThread').onclick=()=>switchThread(null);
-  if(!matchMedia('(max-width:960px)').matches){
+  const compactLayout=matchMedia('(max-width:960px)');
+  compactLayout.addEventListener('change', event=>{
+    if(event.matches){
+      document.body.classList.add('aside-collapsed');
+      document.getElementById('asideToggle').setAttribute('aria-expanded','false');
+    }
+  });
+  if(!compactLayout.matches){
     document.body.classList.remove('aside-collapsed');
     document.getElementById('asideToggle').setAttribute('aria-expanded','true');
   }

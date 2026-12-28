@@ -3,6 +3,8 @@
 import json
 from collections import defaultdict
 from datetime import date, timedelta
+from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 
 import h5py
@@ -15,6 +17,7 @@ _PER_HOUR = 12  # METR-LA 每五分钟一条
 _PER_DAY = 24 * _PER_HOUR
 _MIN_SAMPLES = 10
 _MIN_COVERAGE = 0.60
+ROAD_ALGORITHM = "road_paired_hours_v1"
 
 
 def _window(clock):
@@ -144,19 +147,67 @@ def _sample_stats(samples, *, axis):
     return counts, totals
 
 
-def _paired_hours(start_hour, end_hour, weekdays, exclude_dates, include_dates):
-    """返回 (周, 所选日期, 小时, 测点) 的配对均速和有效读数。"""
+def _read_stats():
     first, ids, samples = _raw_hours()
-    selected, calendar = _calendar(first, weekdays, exclude_dates, include_dates)
-    samples = samples[:, :, start_hour:end_hour]
-    if len(selected) < 7:
-        samples = samples[:, selected]
     counts, totals = _sample_stats(samples, axis=3)
+    mapping = _road_mapping()
+    # A compact identity of the actual station-hour evidence and assignment.
+    labels = [(s, mapping["by_sensor"].get(s, {}).get("name")) for s in ids]
+    revision = sha256(json.dumps([first.isoformat(), labels]).encode())
+    for a in counts, totals:
+        a.setflags(write=False)
+        revision.update(a.tobytes())
+    return first, ids, counts, totals, mapping, revision.hexdigest()
+
+
+@lru_cache(maxsize=1)
+def _cached_stats(files):
+    return _read_stats()
+
+
+def _stats():
+    # Only the public raw aggregates are cached. No result, selection or
+    # calendar is shared, and in-memory streams are always read afresh.
+    if not all(isinstance(p, Path) for p in (_SPEEDS, _ROADS)):
+        return _read_stats()
+
+    def stamp(p):
+        s = p.stat()
+        return p, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+    return _cached_stats((stamp(_SPEEDS), stamp(_ROADS)))
+
+
+def _paired_hours(
+    start_hour, end_hour, weekdays, exclude_dates, include_dates, *, detail=False
+):
+    """Return paired means/counts, optionally with unmasked station statistics."""
+    _check_hours(start_hour, end_hour)
+    first, ids, counts, totals, mapping, revision = _stats()
+    selected, calendar = _calendar(first, weekdays, exclude_dates, include_dates)
+    counts = counts[:, selected, start_hour:end_hour]
+    totals = totals[:, selected, start_hour:end_hour]
     paired = (counts >= _MIN_SAMPLES).all(axis=0)
-    # 两侧同时去掉未配对的分子和分母。下游按有效测点小时等权，不按原始读数加权。
-    counts[:, ~paired] = 0
     means = np.divide(totals, counts, out=np.zeros_like(totals), where=paired)
-    return calendar, ids, means, counts
+    data = calendar, ids, means, np.where(paired, counts, 0)
+    if detail:
+        return (*data, counts, totals, mapping, revision)
+    return data
+
+
+def _station(counts, totals, in_scope=True):
+    before, after = map(int, counts)
+    previous = float(totals[0]) / before if before else None
+    current = float(totals[1]) / after if after else None
+    eligible = in_scope and min(before, after) >= _MIN_SAMPLES
+    return {
+        "previous_count": before,
+        "current_count": after,
+        "previous": previous,
+        "current": current,
+        "eligible": eligible,
+        "drop": previous - current if eligible else None,
+    }
 
 
 def audit_pairs(
@@ -181,12 +232,12 @@ def audit_pairs(
         if not isinstance(day, str) or type(hour) is not int or not 0 <= hour < 24:
             raise ValueError("day 应为日期字符串，hour 应为 0 至 23 的整数")
 
-    first, ids, samples = _raw_hours()
+    first, ids, counts, totals, mapping, _ = _stats()
     selected, _ = _calendar(first, weekdays, exclude_dates, include_dates)
     dates = [(first + timedelta(days=i)).isoformat() for i in range(14)]
     offsets = {day: i % 7 for i, day in enumerate(dates)}
     columns = {sid: i for i, sid in enumerate(ids)}
-    by_sensor = _road_mapping()["by_sensor"]
+    by_sensor = mapping["by_sensor"]
     rows = []
     for item in pairs:
         sid, day, hour = item["sensor"], item["day"], item["hour"]
@@ -198,16 +249,8 @@ def audit_pairs(
             )
         index = offsets[day]
         road = by_sensor.get(sid, {}).get("name") or None
-        counts, totals = _sample_stats(samples[:, index, hour, :, columns[sid]], axis=1)
-        before, after = map(int, counts)
-        previous = float(totals[0]) / before if before else None
-        current = float(totals[1]) / after if after else None
-        eligible = (
-            index in selected
-            and start_hour <= hour < end_hour
-            and bool(road)
-            and min(before, after) >= _MIN_SAMPLES
-        )
+        key = (slice(None), index, hour, columns[sid])
+        in_scope = index in selected and start_hour <= hour < end_hour and bool(road)
         rows.append(
             {
                 "sensor": sid,
@@ -215,12 +258,7 @@ def audit_pairs(
                 "previous_date": dates[index],
                 "current_date": dates[index + 7],
                 "hour": hour,
-                "previous_count": before,
-                "current_count": after,
-                "eligible": eligible,
-                "previous": previous,
-                "current": current,
-                "drop": previous - current if eligible else None,
+                **_station(counts[key], totals[key], in_scope),
             }
         )
     return rows
@@ -243,14 +281,22 @@ def _summary(means, counts):
     }
 
 
-def _daily(date_pairs, means, counts):
-    """对传入的整个时段按日合并测点小时，仅列出有配对的日期。"""
+def _daily(date_pairs, means, counts, *, include_empty=False):
+    """Keep the legacy comparable rows; only the detailed view is dense."""
     daily = []
     for day, (previous, current) in enumerate(date_pairs):
         row = _summary(means[:, day], counts[:, day])
-        if row["pairs"]:
+        if include_empty:
+            row["reason"] = None if row["pairs"] else "no_pair"
+        if include_empty or row["pairs"]:
             daily.append(dict(previous_date=previous, current_date=current, **row))
     return daily
+
+
+def _hourly(start, means, counts):
+    for index in range(means.shape[2]):
+        row = _summary(means[:, :, index], counts[:, :, index])
+        yield dict(hour=start + index, eligible=row["coverage"] >= _MIN_COVERAGE, **row)
 
 
 def _peak(hourly, date_pairs, means, counts):
@@ -264,6 +310,14 @@ def _peak(hourly, date_pairs, means, counts):
         days_total=len(daily),
         daily=daily,
     )
+
+
+def coverage_status(row, threshold):
+    if not row["pairs"]:
+        return "no_pair"
+    if row["coverage"] < threshold:
+        return "insufficient_coverage"
+    return None
 
 
 def _reversals(date_pairs, means, counts):
@@ -282,6 +336,9 @@ def _reversals(date_pairs, means, counts):
                     "excluded_previous": previous,
                     "drop": rest["drop"],
                     "pairs": rest["pairs"],
+                    "expected_pairs": rest["expected_pairs"],
+                    "coverage": rest["coverage"],
+                    "reason": coverage_status(rest, _MIN_COVERAGE),
                 }
             )
     return reversals
@@ -303,12 +360,10 @@ def weekly_diagnosis(
     列出整个时段和峰值小时有配对的日期，峰值 days_total 为可比日数，days_down
     为严格降速日数。reversals 只列出再剔除一对日期后有配对且不再降速的情形。
     """
-    _check_hours(start_hour, end_hour)
-    calendar, ids, means, counts = _paired_hours(
-        start_hour, end_hour, weekdays, exclude_dates, include_dates
+    calendar, ids, means, counts, raw_counts, _, mapping, revision = _paired_hours(
+        start_hour, end_hour, weekdays, exclude_dates, include_dates, detail=True
     )
     date_pairs = list(zip(calendar["previous_dates"], calendar["current_dates"]))
-    mapping = _road_mapping()
     by_sensor = mapping["by_sensor"]
     groups = defaultdict(list)
     unmapped = []
@@ -335,18 +390,38 @@ def weekly_diagnosis(
         if road["coverage"] < _MIN_COVERAGE:
             excluded.append(road)
             continue
-        hourly = []
-        for index, hour in enumerate(range(start_hour, end_hour)):
-            row = _summary(speeds[:, :, index], readings[:, :, index])
-            hourly.append(
-                dict(hour=hour, eligible=row["coverage"] >= _MIN_COVERAGE, **row)
-            )
+        hourly = list(_hourly(start_hour, speeds, readings))
         road["reversals"] = (
             _reversals(date_pairs, speeds, readings) if road["drop"] > 0 else []
         )
         road["hourly"] = hourly
         road["daily"] = _daily(date_pairs, speeds, readings)
+        # A whole-window list cannot establish membership on a particular
+        # date. Retain daily membership with the verified aggregates.
+        road["daily_sites"] = {
+            current: [ids[i] for i, active in zip(columns, valid) if active]
+            for (_, current), valid in zip(date_pairs, (readings[0] > 0).any(axis=1))
+        }
         road["peak"] = _peak(hourly, date_pairs, speeds, readings)
+        # Missing pair is not the same as missing observations on both sides.
+        h = road["peak"]["hour"] - start_hour
+        # The peak has a different participant set from the whole window.
+        # Keep zero-pair days explicit for read-only date/hour audits.
+        road["peak_daily_sites"] = {
+            current: [ids[i] for i, active in zip(columns, valid) if active]
+            for (_, current), valid in zip(date_pairs, readings[0, :, h] > 0)
+        }
+        station_counts = raw_counts[..., columns]
+        road["unpaired"] = {}
+        for key, valid, raw in (
+            ("window", readings, station_counts),
+            ("peak", readings[:, :, h], station_counts[:, :, h]),
+        ):
+            road["unpaired"][key] = [
+                dict(dates=list(pair), previous_readings=int(raw[0, i].sum()),
+                     current_readings=int(raw[1, i].sum()))
+                for i, pair in enumerate(date_pairs) if not valid[0, i].any()
+            ]
         roads.append(road)
 
     roads.sort(key=lambda r: (-r["drop"], r["name"]))
@@ -368,6 +443,8 @@ def weekly_diagnosis(
         "start_hour": start_hour,
         "end_hour": end_hour,
         "source": _SPEEDS.name,
+        "road_revision": revision,
+        "road_algorithm": ROAD_ALGORITHM,
         "unit": "mph",
         "total_sites": len(ids),
         "mapped_sites": mapped_sites,
@@ -388,4 +465,115 @@ def weekly_diagnosis(
         "missing_note": "零值、负值和非有限值按缺测处理。未配对的测点小时不参与均速，集中缺测可能影响排名。",
         "roads": roads,
         "excluded_roads": sorted(excluded, key=lambda r: r["name"]),
+    }
+
+
+def road_cohort(result):
+    """Read the analytical cohort, independent of top-K and presentation order."""
+    if not isinstance(result, dict) or result.get("road_algorithm") != ROAD_ALGORITHM:
+        raise ValueError("Expected a verified road comparison")
+    if (
+        result.get("coverage_threshold"),
+        result.get("min_samples_per_hour"),
+        result.get("expected_samples_per_hour"),
+        result.get("unit"),
+    ) != (_MIN_COVERAGE, _MIN_SAMPLES, _PER_HOUR, "mph"):
+        raise ValueError("Incompatible measurement")
+    if "roads" in result:
+        rows = result["roads"]
+    elif "ranking" in result and "other_roads" in result:
+        rows = result["ranking"] + result["other_roads"]
+    else:
+        raise ValueError("Incomplete road cohort")
+    rows = rows + result["excluded_roads"]
+    by_name = {r["name"]: r for r in rows}
+    if (
+        not rows
+        or len(by_name) != len(rows)
+        or sum(r["mapped_sites"] for r in rows) != result["mapped_sites"]
+    ):
+        raise ValueError("Missing or duplicate road")
+    return by_name
+
+
+def road_detail(result, road, *, sensor=None):
+    """Project the entire selected calendar for one group without reranking."""
+    row = road_cohort(result).get(road)
+    if not row:
+        raise ValueError("Unknown road group")
+    start, end = result["start_hour"], result["end_hour"]
+    calendar, ids, means, counts, raw, totals, mapping, revision = _paired_hours(
+        start,
+        end,
+        result["weekdays"],
+        result["exclude_dates"],
+        result["include_dates"],
+        detail=True,
+    )
+    if result.get("road_revision") != revision or any(
+        result[key] != values for key, values in calendar.items()
+    ):
+        raise ValueError("Road data or calendar changed")
+    members = {
+        sid: i
+        for i, sid in enumerate(ids)
+        if mapping["by_sensor"].get(sid, {}).get("name") == road
+    }
+    if (
+        len(members) != row["mapped_sites"]
+        or sensor is not None
+        and sensor not in members
+    ):
+        raise ValueError("Station outside road group")
+    cols = list(members.values())
+    speeds, paired = means[..., cols], counts[..., cols]
+    if any(row[k] != value for k, value in _summary(speeds, paired).items()):
+        raise ValueError("Road evidence disagrees with the supplied scope")
+    dates = list(zip(calendar["previous_dates"], calendar["current_dates"]))
+    cells, stations, hourly = [], [], []
+    for d, (before, after) in enumerate(dates):
+        for j, hour in enumerate(range(start, end)):
+            keys = {"previous_date": before, "current_date": after, "hour": hour}
+            cell = _summary(speeds[:, d, j], paired[:, d, j])
+            qualified = (raw[:, d, j, :][:, cols] >= _MIN_SAMPLES).sum(axis=1)
+            cells.append(
+                dict(
+                    **keys,
+                    **cell,
+                    previous_qualified=int(qualified[0]),
+                    current_qualified=int(qualified[1]),
+                    reason=None if cell["pairs"] else "no_pair",
+                )
+            )
+            if sensor is not None:
+                key = (slice(None), d, j, members[sensor])
+                sample = _station(raw[key], totals[key])
+                stations.append(
+                    dict(
+                        **keys,
+                        sensor=sensor,
+                        **sample,
+                        reason=None if sample["eligible"] else "insufficient_samples",
+                    )
+                )
+    for j, item in enumerate(_hourly(start, speeds, paired)):
+        days = cells[j :: end - start]
+        hourly.append(
+            dict(
+                **item,
+                days_total=sum(c["pairs"] > 0 for c in days),
+                days_down=sum(c["pairs"] > 0 and c["drop"] > 0 for c in days),
+                reason="no_pair"
+                if not item["pairs"]
+                else None
+                if item["eligible"]
+                else "insufficient_coverage",
+            )
+        )
+    return {
+        "cells": cells,
+        "hourly": hourly,
+        "daily": _daily(dates, speeds, paired, include_empty=True),
+        "sensors": [{"sensor": s} for s in members],
+        "stations": stations,
     }

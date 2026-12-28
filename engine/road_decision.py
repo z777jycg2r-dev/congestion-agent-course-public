@@ -8,9 +8,9 @@ from pathlib import Path
 from datetime import date
 from uuid import uuid4
 
-from engine import dialogue, hourly_speed, road_state
+from engine import dialogue, hourly_speed, road_state, road_delivery, road_priority
 from engine.diagnostic_advice import diagnostic_advice
-from engine.turn_plan import RoadPlan
+from engine.turn_plan import RoadPlan, quoted_text
 from engine.turn_view import local
 
 
@@ -39,28 +39,8 @@ def _ranking(result, t):
     ctx = result["road_context"]
     sections = ctx["sections"]
     lines = []
-    label = t(
-        "洛杉矶历史数据",
-        "Historical Los Angeles observations",
-        "Dữ liệu lịch sử Los Angeles",
-    )
-    period = f"{result['previous_start']} – {result['previous_end']} → {result['current_start']} – {result['current_end']}"
-    span = time_span(*ctx["hours"])
-    if ctx["style"] != "brief":
-        if ctx.get("weekdays"):
-            labels = t(
-                ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
-                ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
-                ["T2", "T3", "T4", "T5", "T6", "T7", "CN"],
-            )
-            weekdays = ctx["weekdays"]
-            days = (
-                t("工作日", "Weekdays", "Ngày trong tuần")
-                if weekdays == list(range(5))
-                else ", ".join(labels[i] for i in weekdays)
-            )
-            span += " · " + days
-        lines.append(f"{label} · {period} · {span}")
+    if ctx["style"] != "brief" and (not result["items"] or set(sections) - {"explain"}):
+        lines.append(road_delivery.heading(result, t))
     if not result["items"]:
         if not result["eligible"]:
             lines.append(
@@ -99,55 +79,12 @@ def _ranking(result, t):
                     )
                 )
     if set(sections) & {"ranking", "hours"}:
-        columns = [t("邻近道路", "Nearby road", "Đường gần nhất")]
-        if "ranking" in sections:
-            if ctx["style"] != "brief":
-                columns += [
-                    t(
-                        "前周 → 本周 (mph)",
-                        "Previous → recent (mph)",
-                        "Tuần trước → tuần sau (mph)",
-                    ),
-                    t("配对覆盖", "Pair coverage", "Độ phủ"),
-                ]
-            columns.append(t("下降 (mph)", "Loss (mph)", "Giảm (mph)"))
-        if "hours" in sections:
-            columns += [
-                t("降幅最大小时", "Largest hourly loss", "Giờ giảm nhiều nhất"),
-                t("小时降幅 (mph)", "Loss at that hour (mph)", "Mức giảm giờ đó (mph)"),
-                t("降速日/可比日", "Slower/paired days", "Ngày giảm/có cặp"),
-            ]
+        columns, rows = road_delivery.stats_grid(result, t)
         table = ctx["style"] == "table" or (
             ctx["style"] == "normal" and len(columns) > 3
         )
-        rows = []
-        for item in result["items"]:
-            row = [f"{item['rank']}. {item['name']}"]
-            if "ranking" in sections:
-                if ctx["style"] != "brief":
-                    row += [
-                        f"{item['previous']:.2f} → {item['current']:.2f}",
-                        f"{item['pairs']}/{item['expected_pairs']} ({item['coverage']:.1%})",
-                    ]
-                row.append(f"{item['drop']:.2f}")
-            if "hours" in sections:
-                p = item["peak"]
-                if p["drop"] > 0:
-                    row += [
-                        time_span(p["hour"], p["hour"] + 1),
-                        f"{p['drop']:.2f}",
-                        f"{p['days_down']}/{p['days_total']}",
-                    ]
-                else:
-                    row += ["—", "—", "—"]
-            rows.append(row)
         if table:
-            lines.append(
-                "\n".join(
-                    "| " + " | ".join(row) + " |"
-                    for row in [columns, ["---"] * len(columns)] + rows
-                )
-            )
+            lines.append(road_delivery.table(columns, rows))
         elif ctx["style"] == "brief" and "hours" not in sections:
             lines.append(" · ".join(f"{r[0]} ↓{r[1]} mph" for r in rows))
         else:
@@ -187,7 +124,16 @@ def _ranking(result, t):
     if ctx["style"] != "brief" and "ranking" in sections:
         for item in result["items"]:
             if item["reversals"]:
-                day = item["reversals"][0]["excluded_date"]
+                omission = item["reversals"][0]
+                day = omission["excluded_date"]
+                if omission.get("reason") == "insufficient_coverage":
+                    sample = f"{omission['pairs']}/{omission['expected_pairs']} ({omission['coverage']:.2%})"
+                    lines.append(item["name"] + " · " + t(
+                        f"剔除 {day} 与前周对应日后，剩余样本均速不再下降，但配对覆盖率仅 {sample}，低于 {pct} 入榜门槛，不能据此判断路况改善。",
+                        f"After removing {day} and its matched day, the remaining sample shows no decline. Paired coverage is {sample}, below the {pct} ranking threshold. This cannot establish improvement.",
+                        f"Sau khi bỏ {day} và ngày ghép cặp, mẫu còn lại không còn giảm tốc. Độ phủ {sample} dưới ngưỡng xếp hạng {pct}, chưa đủ để kết luận giao thông cải thiện.",
+                    ))
+                    continue
                 lines.append(
                     item["name"]
                     + " · "
@@ -234,7 +180,6 @@ def _ranking(result, t):
 
 
 def _advice(result, plan, lang, t):
-    groups = {}
     excluded = []
     items = result["items"] if plan.mode != "scenario" else [None]
     for row in items:
@@ -254,65 +199,16 @@ def _advice(result, plan, lang, t):
         case = diagnostic_advice(row, lang, max(2, plan.options or 2))
         if row:
             peak = row["peak"]
-            when = time_span(peak["hour"], peak["hour"] + 1)
-            label = f"{row['name']} · {when} ({peak['days_down']}/{peak['days_total']})"
             case.update(road=row["name"], hour=peak["hour"])
-        else:
-            label = t(
-                "假设高峰反复拥堵",
-                "Recurring peak congestion scenario",
-                "Giả định ùn tắc giờ cao điểm lặp lại",
-            )
         result["advice"].append(case)
-        for opt, citation in zip(case["options"], case["citations"]):
-            groups.setdefault(opt["id"], (opt, []))[1].append(label)
+        for citation in case["citations"]:
             if citation["id"] not in result["sources"]:
                 result["citations"].append(citation)
                 result["sources"].append(citation["id"])
-    if not groups:
-        if not result["advice"]:
-            return excluded
-        return excluded + [
-            t(
-                "图谱没有可核验的措施依据。",
-                "No verified guidance is available from the graph.",
-                "Không có biện pháp đã đối chiếu từ đồ thị.",
-            )
-        ]
-    lines = [
-        t(
-            "候选措施需现场核实。括号内为该小时降速日数与可比日数。速度无法单独证明成因。",
-            "Verify before acting. Parentheses show slower days versus comparable days at that hour. Speed alone cannot establish cause.",
-            "Cần kiểm tra thực địa. Trong ngoặc là số ngày giảm tốc trên số ngày so sánh được vào giờ đó. Tốc độ chưa đủ xác định nguyên nhân.",
-        )
-        if items[0]
-        else t(
-            "假设高峰反复拥堵，以下措施需核实。",
-            "Options for recurring congestion, subject to verification.",
-            "Phương án cho ùn tắc lặp lại, cần kiểm chứng.",
-        )
-    ]
-    if plan.options and len(groups) > plan.options:
-        # Allocate one highest-priority intervention per road before extras.
-        ordered = dict.fromkeys(
-            opt["id"]
-            for stage in range(plan.options)
-            for case in result["advice"]
-            for opt in case["options"][stage : stage + 1]
-        )
-        groups = {key: groups[key] for key in list(ordered)[: plan.options]}
-    for i, (opt, labels) in enumerate(groups.values(), 1):
-        prefix = " / ".join(labels) + " · " if items[0] else ""
-        lines.append(f"{i}. {prefix}{opt['text']}")
-    lines.append(
-        t("依据", "Sources", "Nguồn")
-        + " · "
-        + " · ".join(
-            f"[{c['title']}](/knowledge?lang={lang}#{c['id']})"
-            for c in result["citations"]
-        )
-    )
-    return lines + excluded
+    # A road result is evidence only. The composer owns the option budget.
+    if plan.mode == "scenario":
+        return road_delivery.advice_lines(result, lang, scenario_limit=plan.options)
+    return excluded
 
 
 def _sample_evidence(state, plan, t, trace):
@@ -320,9 +216,16 @@ def _sample_evidence(state, plan, t, trace):
     from engine.weekly_diagnosis import audit_pairs, _MIN_SAMPLES, _PER_HOUR
 
     prior = state["last"] if plan.mode == "follow" else {}
-    reference = (prior.get("result") or {}).get("road_context", {})
+    parent = prior.get("result") or {}
+    reference = parent.get("road_context") or {}
+    active = prior.get("active_result_id") or prior.get("result_id")
+    ctx = getattr(getattr(state["agent"], "_local", None), "action_context", None) or {}
     if plan.mode == "follow" and (
         not reference or prior.get("tool") != "weekly_diagnosis"
+        or not active or parent.get("kind") != "road_week"
+        or parent.get("version") != state["agent"].ds.version
+        or ctx.get("invalid_reference")
+        or ctx.get("result_id") not in (None, active, prior.get("displayed_result_id"))
     ):
         raise road_state.Unavailable("missing_parent")
     explicit = set(re.findall(r"(?<![0-9])[0-9]{6}(?![0-9])", state["question"]))
@@ -337,6 +240,13 @@ def _sample_evidence(state, plan, t, trace):
         end_hour=end,
         **args,
     )
+    # Names qualify the samples. The measured mapping is authoritative,
+    # including for stations with too few observations to enter the ranking.
+    if plan.names:
+        catalog = hourly_speed.road_groups()
+        requested = {road_state._name(name, catalog) for name in plan.names}
+        if requested != {record["road"] for record in records}:
+            raise road_state.Unavailable("name")
     # Either date is a legal reference to the same pair. An expanded plan
     # may mention both sides, but a measurement gets exactly one vote.
     records = list(
@@ -386,8 +296,8 @@ def _sample_evidence(state, plan, t, trace):
         query_executed=True,
         tools=["audit_pairs"],
         tool="audit_pairs",
-        composition="verified_sample_audit",
-        source_result_id=prior.get("result_id"),
+        composition="verified_sample_audit", delivery_form=plan.delivery.form,
+        source_result_id=active,
     )
     state["agent"]._fire_exec(result, "audit_pairs", state["question"])
     return {
@@ -407,12 +317,16 @@ def _sample_evidence(state, plan, t, trace):
 
 
 def _presentation_scope(state, plan, trace):
-    """Separate the number of output units from the number of subjects.
+    """Legacy standalone proposal helper. Never called by the executor.
+
+    Separate the number of output units from the number of subjects.
 
     A narrowed checkpoint can refer to one row while a recap addresses
     several. Only the already verified ranking is available for selection.
     The resolver cannot change filters, measurements, tools or actions.
     """
+    if state.get("bound_task") or state.get("validated") or plan.purpose is not None:
+        return plan
     last = (state["last"].get("result") or {}).get("road_context") or {}
     names = last.get("names") or []
     subjects = last.get("selected") or []
@@ -494,12 +408,35 @@ def decide(state):
     lang = state["lang"]
     t = partial(local, lang)
     agent = state["agent"]
-    plan = RoadPlan.model_validate(state["validated"]["road"])
+    # The executor owns observations only. Layout normalization belongs to
+    # the presenter. Never replace a committed request with a later proposal.
+    binding = state.get("bound_task")
+    plan = binding.road if binding else RoadPlan.model_validate(state["validated"]["road"])
     last = state["last"]
-    trace = {"intent_plan": state["validated"], "query_executed": False, "tools": []}
+    if plan.mode=="follow" and last.get("suspended_road") and last.get("tool")!="weekly_diagnosis":
+        anchor=last["suspended_road"]
+        ctx=getattr(agent._local,"action_context",None) or {}
+        if (not ctx.get("invalid_reference") and anchor.get("result",{}).get("version")==agent.ds.version
+                and ctx.get("result_id") in (None,last.get("result_id"))):
+            # A restored subject is data context only. Keep the live UI reference unchanged.
+            last=dict(anchor,displayed_result_id=ctx.get("result_id"))
+            state=dict(state,last=last)
+    intent = dict(state["validated"], road=plan.model_dump(mode="json", exclude_defaults=True))
+    trace = {"intent_plan": intent, "query_executed": False, "tools": []}
 
-    def unavailable(reason):
+    def unavailable(reason, excluded_coverage=()):
+        trace.update(composition="road_clarify", delivery_form=plan.delivery.form, delivery_reason=reason)
         limits = {
+            "priority_window": (
+                "比较时段不明确。请确认沿用原时段，还是指定新的起止整点重新比较。",
+                "Please confirm the original window or give new whole-hour bounds for this comparison.",
+                "Hãy xác nhận khung giờ cũ hoặc chọn giờ bắt đầu và kết thúc mới để so sánh.",
+            ),
+            "criterion": (
+                "请说明比较指标和方向，例如比较降速日占比、均速降幅或配对覆盖率的高低。",
+                "Specify the criterion and direction, such as higher or lower slower-day share, speed loss or coverage.",
+                "Hãy chọn chỉ số và chiều so sánh, ví dụ tỷ lệ ngày chậm, mức giảm tốc độ hoặc độ phủ.",
+            ),
             "missing_parent": (
                 "没有可引用的道路榜，请先查询周排名。",
                 "Please request the weekly road ranking first.",
@@ -535,6 +472,16 @@ def decide(state):
                 "Use whole hours within one day. Partial hours cannot be rounded.",
                 "Chỉ hỗ trợ giờ tròn trong một ngày, không tự làm tròn.",
             ),
+            "calendar_binding": (
+                "请分别确认星期范围和需要保留或剔除的日期对。",
+                "Please confirm the weekday filter separately from the date pairs.",
+                "Hãy xác nhận riêng các thứ và các cặp ngày cần giữ hoặc bỏ.",
+            ),
+            "snapshot": (
+                "已有结果没有该范围的可复用明细，未重新计算。",
+                "The saved result lacks matching detail. No recalculation was performed.",
+                "Kết quả đã lưu không đủ chi tiết phù hợp. Chưa tính lại.",
+            ),
             "calendar": (
                 "所选日期无法在最后两周形成有效配对。",
                 "No paired dates in the final weeks.",
@@ -549,7 +496,9 @@ def decide(state):
         return {
             "output": {
                 "tool": "general",
-                "answer": t(*limits[reason]),
+                "answer": road_delivery.message(
+                    " · ".join((t(*limits[reason]), *excluded_coverage)), plan.delivery, lang
+                ),
                 "via": "road-decision",
                 "actions": [],
                 "result": {
@@ -567,21 +516,60 @@ def decide(state):
     # parser does not get a second vote on road ranks, clocks or cancellations.
     normalized = unicodedata.normalize("NFKC", state["question"]).casefold()
     try:
-        plan, location = road_state.bind_road_mentions(
-            plan, normalized, hourly_speed.road_groups(), last.get("result") or {}
+        bound = road_state.bind_calendar(plan, state["question"])
+        if plan.weekdays != bound.weekdays:
+            trace["calendar_binding"] = "date_pair_only"
+        resolved, location = road_state.bind_road_mentions(
+            bound, normalized, hourly_speed.road_groups(), last.get("result") or {}
         )
+        if binding and bound != plan:
+            return unavailable("calendar_binding")
+        # An unresolved literal can identify a row in a saved table. It
+        # cannot displace an already selected road, ordinal or cohort.
+        if resolved != bound and (plan.purpose or plan.names or plan.ranks
+                                  or plan.limit or plan.focus != "auto"):
+            return unavailable("invalid")
+        plan = resolved
     except road_state.Unavailable as error:
         return unavailable(str(error))
+    if plan.operation == "audit" and not plan.samples:
+        from engine.evidence_scope import audit
+        parent = last.get("result") or {}
+        active = last.get("active_result_id") or last.get("result_id")
+        ctx = getattr(agent._local, "action_context", None) or {}
+        if (plan.mode != "follow" or parent.get("version") != agent.ds.version
+                or parent.get("kind") != "road_week" or not active
+                or last.get("tool") != "weekly_diagnosis" or ctx.get("invalid_reference")
+                or ctx.get("result_id") not in (None, active, last.get("displayed_result_id"))):
+            return unavailable("missing_parent")
+        try:
+            data, answer = audit(parent, plan, lang)
+        except road_state.Unavailable as error:
+            return unavailable(str(error))
+        except (KeyError, ValueError, IndexError):
+            return unavailable("calendar")
+        except OSError:
+            return unavailable("storage")
+        measured = data["origin"] == "measurement"
+        tool = "audit_pairs" if measured else "analyze_result"
+        trace.update(composition="verified_audit", delivery_form=plan.delivery.form,
+                     delivery_fields=list(plan.delivery.fields),
+                     tools=[tool], source_result_id=active, query_executed=measured,
+                     effective_params=data["scope"],tool=tool)
+        return {"output":dict(answer=answer,result=data,via="road-decision",tool="general",
+                              actions=[],trace=trace,synth_via="verified-facts",tool_status="ok")}
     if plan.mode == "unsupported":
         return unavailable(
-            {"date": "calendar", "time": "time", "invalid": "invalid"}.get(
+            {"date": "calendar", "time": "time", "invalid": "invalid", "criterion": "criterion"}.get(
                 plan.reason, "scope"
             )
         )
     if (
         agent.ds.source != "METR-LA"
         or (not plan.samples and (state["scope"].sensor or state["scope"].sensors))
-        or any(state["signals"].get(k) for k in dialogue.BLOCK)
+        # Only actual data boundaries can invalidate an accepted road
+        # operation. A lexical hint about referring to memory is not one.
+        or any(state["signals"].get(k) for k in dialogue.READ_BLOCK)
         or _unbound_region(location)
     ):
         return unavailable("scope")
@@ -601,28 +589,33 @@ def decide(state):
             return unavailable("invalid")
         except OSError:
             return unavailable("storage")
-    if (
-        plan.mode == "follow"
-        and (plan.ranks or (plan.names and plan.selection_quote))
-        and scope.hours
-        and not plan.hours
-    ):
-        # Bind a named past window to that cohort; an ordinal on its own
-        # continues to resolve against the active cohort.
-        prior = last.get("result") or {}
-        matches = [
-            x for x in prior.get("road_history", []) if tuple(x["hours"]) == scope.hours
-        ]
-        if matches and scope.hours != tuple(
-            prior.get("road_context", {}).get("hours", ())
-        ):
-            plan = plan.model_copy(
-                update={
-                    "operation": "calculate",
-                    "hours": scope.hours,
-                    "rank_source": "new",
-                }
-            )
+    # Scope and projection are distinct. A historical match for a quoted
+    # clock cannot promote an inspection to a fresh calculation or change rank.
+    detail = checkpoint = None
+    quoted_read = (plan.purpose in ("explain", "members") and plan.names
+                   and plan.names == (plan.selection_quote,) == tuple(quoted_text(state["question"]))
+                   and not (plan.ranks or plan.limit)
+                   and plan.focus == "auto" and "hours" not in plan.sections)
+    if ((plan.purpose is None or quoted_read) and not plan.priority
+            and plan.mode=="follow" and plan.operation=="inspect" and plan.reference=="active"):
+        current=(last.get("result") or {}).get("road_context") or {}
+        bounds=current.get("hours")
+        interval=plan.hours or scope.hours
+        if bounds and interval and tuple(bounds)!=tuple(interval):
+            # A literal row label can identify a specific archived table.
+            # An ordinal alone cannot identify that table.
+            historical = [i for i,c in enumerate(last["result"].get("road_history", []))
+                          if tuple(c["hours"]) == tuple(interval)
+                          and set(plan.names).issubset(c["names"])]
+            if (plan.names and plan.selection_quote and plan.selection_quote in state["question"]
+                    and len(historical)==1 and "hours" not in plan.sections):
+                checkpoint=historical[0]
+                trace["history_index"]=checkpoint
+            elif quoted_read:
+                return unavailable("missing_parent")
+            elif (bounds[0] <= interval[0] < interval[1] <= bounds[1]
+                    and set(plan.sections) & {"hours","explain"}):
+                detail=tuple(interval)
     if plan.mode != "scenario" and plan.operation not in ("inspect", "preview"):
         # Only explicit full dates can be checked here. Ratios are not dates.
         for y, m, d in re.findall(
@@ -632,21 +625,10 @@ def decide(state):
                 requested = date(int(y), int(m), int(d))
             except ValueError:
                 return unavailable("calendar")
-            if not date(2012, 6, 14) <= requested <= date(2012, 6, 27):
-                return unavailable("calendar")
-        if (
-            not plan.hours
-            and scope.hours
-            and ("ranking" in plan.sections or plan.ranks)
-        ):
-            plan = plan.model_copy(update={"hours": scope.hours})
-        if (
-            scope.weekdays
-            and plan.weekdays is None
-            and not (plan.exclude_dates or plan.include_dates)
-            and "ranking" in plan.sections
-        ):
-            plan = plan.model_copy(update={"weekdays": scope.weekdays})
+            try:
+                road_state.paired_calendar(include_dates=(requested.isoformat(),))
+            except road_state.Unavailable as issue:
+                return unavailable(str(issue))
     scenario = plan.mode == "scenario"
     result = dict(
         kind="traffic_guidance" if scenario else "road_week",
@@ -659,25 +641,32 @@ def decide(state):
     sections = list(plan.sections)
     if not scenario:
         try:
-            plan = _presentation_scope(state, plan, trace)
-            data, fresh = road_state.resolve(state, plan)
+            data, fresh = road_state.resolve(state, plan, checkpoint=checkpoint)
         except road_state.Unavailable as error:
-            return unavailable(str(error))
+            return unavailable(str(error), error.excluded_coverage)
         result.update(data)
-        result["preview"] = bool(
+        # An inspection of a historical ranking or member list is a read.
+        # Preserve the current ranking for the next unqualified ordinal.
+        historical_read = (
+            plan.mode == "follow" and plan.purpose is not None
+            and ((plan.operation == "inspect" and (plan.reference != "active" or checkpoint is not None))
+                 or plan.purpose == "members")
+        )
+        result["preview"] = historical_read or bool(
             plan.mode == "follow"
             and (
                 plan.preview
                 if plan.preview is not None
                 else (
                     plan.operation == "preview"
+                    or (plan.purpose is None and road_state.sensitivity_preview(plan, data["road_context"]))
                     or (
-                        plan.include_dates
+                        plan.purpose is None and plan.include_dates
                         and "explain" in sections
                         and "ranking" not in sections
                     )
                     or (
-                        plan.operation != "calculate"
+                        plan.purpose is None and plan.operation != "calculate"
                         and (plan.exclude_dates or plan.include_dates)
                     )
                 )
@@ -693,8 +682,19 @@ def decide(state):
             effective_params=result["road_context"],
         )
         sections = result["road_context"]["sections"]
-        lines += _ranking(result, t)
-    if scenario or (set(sections) & {"advice", "explain"} and result["items"]):
+        if detail is not None and not fresh:
+            trace["detail_hours"]=list(detail)
+        if plan.priority:
+            trace["tools"].append("road_priority")
+            trace["composition"] = "verified_priority"
+            lines.append(road_priority.render(result["priority"], lang, plan.delivery))
+        else:
+            lines += _ranking(result, t)
+    # A method explanation gets its source from the computation above.
+    # Requests that also ask for measures still need the advice graph.
+    method_only = "method" in sections and set(sections) <= {"method", "explain"}
+    if scenario or (not plan.priority and not method_only
+                    and set(sections) & {"advice", "explain"} and result["items"]):
         recommendations = _advice(result, plan, lang, t)
         if scenario or "advice" in sections:
             lines += recommendations
@@ -705,7 +705,7 @@ def decide(state):
     trace["tool"] = "knowledge_graph" if scenario else tool
     out = {
         "tool": tool,
-        "via": "road-decision",
+        "via": "road-priority" if plan.priority else "road-decision",
         "answer": "\n\n".join(lines),
         "actions": [],
         "result": result,
@@ -715,6 +715,11 @@ def decide(state):
         "tool_status": "ok",
     }
     if not scenario:
+        # present() must never pick up an unrelated summary when an explanation
+        # has no default statistics. Keep only this turn's verified selection.
+        if not plan.priority and "advice" not in sections and (not out["answer"] or plan.delivery.form == "table"):
+            out["answer"] = road_delivery.recover(result, plan.delivery, lang, measure=plan.measure)
+        trace["delivery_form"] = plan.delivery.form
         out.update(result_id=uuid4().hex[:16], _snapshots=[])
         agent._fire_exec(result, tool, state["question"])
     return {"output": out}

@@ -1,4 +1,4 @@
-"""②层调度层：OpenAI 兼容大模型客户端（stdlib urllib，零第三方依赖）。
+"""OpenAI 兼容大模型客户端，使用官方 SDK、LangChain 和 Pydantic。
 
 只负责「跟模型说话」，不碰任何交通分析逻辑。
 - 默认（LLM_PROVIDER 未设或 =sjtu）：交大 API，读 SJTU_API_KEY / SJTU_BASE_URL / SJTU_MODEL。
@@ -11,6 +11,7 @@
 """
 
 import json
+from pydantic import TypeAdapter
 from contextvars import ContextVar
 import os
 import urllib.error
@@ -75,38 +76,22 @@ def provider_config():
         env.get("SJTU_MODEL") or "deepseek-chat")
 
 
-def _extract_json(text: str):
-    """从模型输出里抠出 JSON：先去 ```json 围栏，再尝试整段与子串解析。"""
-    if text is None:
-        raise ValueError("empty JSON response")
-    s = text.strip()
-    if s.startswith("```"):
-        # 去掉首行围栏与尾行围栏
-        lines = s.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip().startswith("```"):
-            lines = lines[:-1]
-        s = "\n".join(lines).strip()
-    # 整段解析
-    try:
-        return json.loads(s)
-    except ValueError:
-        pass
-    # 找第一个 { 到最后一个 } 的子串
-    a, b = s.find("{"), s.rfind("}")
-    if a != -1 and b != -1 and b > a:
-        try:
-            return json.loads(s[a:b + 1])
-        except ValueError:
-            pass
-    # Repair syntax only for bounded, complete object envelopes.
-    if s.startswith("{") and s.endswith("}") and len(s) <= 16000:
-        from json_repair import repair_json
-        fixed = repair_json(s, return_objects=True)
-        if isinstance(fixed, dict) and fixed:
-            return fixed
-    raise ValueError("invalid JSON response")
+_JSON_OBJECT = TypeAdapter(dict[str, object])
+
+
+def _extract_json(text, schema=None):
+    """Accept one complete object, never repair partial commands."""
+    if isinstance(text, str):
+        text = text.strip()
+        if text.startswith(("```json\n", "```\n")) and text.endswith("\n```"):
+            text = text.partition("\n")[2][:-4]
+    value = _JSON_OBJECT.validate_json(text, strict=True, experimental_allow_partial=False)
+    # Untyped JSON values can include NaN or overflow to infinity (e.g. 1e999).
+    # Check before a schema can discard fields or coerce their values.
+    json.dumps(value, allow_nan=False)
+    if schema is not None:
+        return schema.model_validate(value, strict=True).model_dump(mode="json")
+    return value
 
 
 class SJTUClient:
@@ -134,6 +119,20 @@ class SJTUClient:
         self._sdk = (OpenAI(api_key=self.api_key, base_url=self.base_url,
                             timeout=60, max_retries=0) if OpenAI is not None else None)
 
+        self._typed = None
+        if (self._sdk is not None and provider == "deepseek"
+                and self.base_url in ("https://api.deepseek.com", "https://api.deepseek.com/v1")
+                and self.model in ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro")):
+            from langchain_deepseek import ChatDeepSeek
+            # Share the existing SDK pool, including request telemetry. Only
+            # small, total schemas go to the official strict endpoint.
+            beta = "https://api.deepseek.com/beta"
+            self._typed = ChatDeepSeek(
+                model=self.model, api_key=self.api_key, api_base=beta,
+                client=self._sdk.with_options(base_url=beta, max_retries=0).chat.completions,
+                max_retries=0, extra_body={"thinking": {"type": "disabled"}},
+            )
+
     @staticmethod
     def active_provider():
         """当前生效后端名，供 /api/info 实算上报，不暴露任何密钥。"""
@@ -156,13 +155,17 @@ class SJTUClient:
             return json.loads(resp.read().decode("utf-8"))
 
     def chat(self, messages, *, temperature=0.2, max_tokens=1024,
-             timeout=60, response_format=None, retries=1, json_task=False):
+             timeout=60, response_format=None, retries=1, json_task=False, schema=None):
         self.last_finish_reason = None
+        require_stop = json_task or response_format is not None or schema is not None
         if self._sdk is None:
-            return self._chat_urllib(messages, temperature=temperature,
-                                     max_tokens=max_tokens, timeout=timeout,
-                                     response_format=response_format,
-                                     retries=retries, json_task=json_task)
+            content = self._chat_urllib(messages, temperature=temperature,
+                                        max_tokens=max_tokens, timeout=timeout,
+                                        response_format=response_format,
+                                        retries=retries, json_task=json_task)
+            if require_stop and self.last_finish_reason != "stop":
+                raise ValueError("incomplete model response")
+            return content
         # The official SDK implements bounded exponential backoff with jitter for
         # 429, 5xx and connection failures. Authentication and schema errors are
         # not retried. One default retry absorbs transient 429/5xx failures
@@ -178,12 +181,30 @@ class SJTUClient:
                 and self.model in ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro")):
             extra_body = {"thinking": {"type": "disabled"}}
         try:
+            if schema is not None and self._typed is not None:
+                result = self._typed.with_structured_output(
+                    schema, method="function_calling", strict=True, include_raw=True,
+                    max_tokens=max_tokens, temperature=temperature, timeout=timeout,
+                ).invoke(messages)
+                raw = result["raw"]
+                self.last_finish_reason = raw.response_metadata.get("finish_reason")
+                if (self.last_finish_reason != "tool_calls" or len(raw.tool_calls) != 1
+                        or raw.invalid_tool_calls or result.get("parsing_error") is not None
+                        or result["parsed"] is None):
+                    raise ValueError("incomplete structured selection")
+                # model_dump_json would silently encode non-finite floats as null.
+                return json.dumps(result["parsed"].model_dump(mode="json"), allow_nan=False,
+                                  ensure_ascii=False, separators=(",", ":"))
             response = self._sdk.with_options(
                 timeout=timeout, max_retries=http_retries).chat.completions.create(
                     **payload, extra_body=extra_body)
+            if not response.choices or not response.choices[0].message:
+                raise ValueError("empty provider response")
             choice = response.choices[0]
             finish_reason = getattr(choice, "finish_reason", None)
             self.last_finish_reason = finish_reason if isinstance(finish_reason, str) else None
+            if require_stop and self.last_finish_reason != "stop":
+                raise ValueError("incomplete model response")
             return choice.message.content
         except AuthenticationError:
             kind, status = "auth_failed", 401
@@ -261,42 +282,29 @@ class SJTUClient:
         raise RuntimeError(f"SJTU API 请求失败：{type(last_err).__name__} {last_err}")
 
     def chat_json(self, messages, *, temperature=0.0, max_tokens=512,
-                  timeout=60, retries=1):
-        """强制 JSON 输出：优先 response_format，网关不支持则去参数重发（fallback）。
-
-        2026-12-13 R2/2.1：openai 兼容网关对 response_format 的反应有三种——
-        忽略 / 400参数错误 / 200但非JSON。第二种会让全站规划器失败，所以
-        捕获 400/422 后去掉该参数重发；LLM_STRICT_JSON=0 可整体关闭。
-        strict_json_fallback 记入实例属性供 trace 标注。
-        """
-        import os
-        strict = os.environ.get("LLM_STRICT_JSON", "1").strip() != "0"
+                  timeout=60, retries=1, schema=None):
+        """Network retries belong to the SDK. Semantic repair belongs to the graph."""
         self.strict_json_fallback = False
-        last_err = None
-        for attempt in range(retries + 1):
-            used_strict = strict and attempt == 0
-            try:
-                content = self.chat(messages, temperature=temperature,
-                                    max_tokens=max_tokens, timeout=timeout, json_task=True, retries=0,
-                                    response_format=({"type": "json_object"}
-                                                     if used_strict else None))
-                return _extract_json(content)
-            except (ValueError, RuntimeError) as e:
-                last_err = e
-                msg = str(e)
-                # 网关明确拒绝 response_format（400/422）→ 记 fallback，本轮立即去参数重发。
-                if used_strict and ("HTTP 400" in msg or "HTTP 422" in msg):
-                    self.strict_json_fallback = True
-                    try:
-                        content = self.chat(messages, temperature=temperature,
-                                            max_tokens=max_tokens, timeout=timeout, json_task=True, retries=0)
-                        return _extract_json(content)
-                    except (ValueError, RuntimeError) as e2:
-                        last_err = e2
-                # 解析失败追加强约束再试
-                messages = messages + [{
-                    "role": "user",
-                    "content": "上一次未返回合法 JSON。请只输出一个 JSON 对象，"
-                               "不要任何解释或代码围栏。",
-                }]
-        raise last_err
+        strict = os.environ.get("LLM_STRICT_JSON", "1").strip() != "0"
+        if strict and not any(m.get("role") == "system" and "json" in str(m.get("content", "")).casefold()
+                              for m in messages):
+            messages = [{"role":"system", "content":"Return only a JSON object."}, *messages]
+        args = dict(temperature=temperature, max_tokens=max_tokens,
+                    timeout=timeout, json_task=True, retries=retries)
+        allowed = ("stop", "tool_calls") if schema is not None else ("stop",)
+        try:
+            content = self.chat(messages, **args, schema=schema,
+                                response_format={"type":"json_object"} if strict else None)
+        except RuntimeError as exc:
+            if not strict or not any(code in str(exc) for code in ("HTTP 400", "HTTP 422")):
+                raise
+            self.strict_json_fallback = True
+            allowed = ("stop",)
+            content = self.chat(messages, **args)
+        # Replay replaces chat() and publishes the recorded finish separately.
+        # An explicit null is a failed completion, even with a complete object.
+        finish = self._finish_reason.get(...)
+        if finish is not ... and finish not in allowed:
+            raise ValueError("incomplete model response")
+        # Only the wire format may fall back. Keep the caller's local contract.
+        return _extract_json(content, schema=schema)

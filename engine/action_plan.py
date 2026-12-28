@@ -310,7 +310,7 @@ def _comparison_target(context, command):
 
 
 def authorized(llm, question, action, *, geographic=False, condition=None, page_only=False,
-               context=None, command=None):
+               context=None, command=None, consultation=None):
     """An independent semantic decision may veto, never invent a command."""
     if not isinstance(action, str) or not ACTIONS.get(action, {}).get("ui"):
         return False
@@ -347,6 +347,12 @@ def authorized(llm, question, action, *, geographic=False, condition=None, page_
         )
     else:
         binding+="没有已验证的条件。凡带条件的命令均为none。没有比较依据时不能按比较结果选择目标。"
+    if consultation is not None:
+        # A consultation is a reference, never a pending command. Approve
+        # only exact reuse, not edits the binder did not account for.
+        binding += ("上轮咨询过的视图参数：" + json.dumps(consultation,ensure_ascii=False)
+                    + "。请独立核对原话是否明确要求立即原样打开这份视图。"
+                      "只有明确沿用全部参数才额外返回字段 reuse=true。修改、移除、平移任何条件或范围不明时返回none。")
     scope_rule = (
         "只核准无筛选的页面导航。open_map 只打开街道地图首页，open_dashboard 只打开全网分析看板首页。"
         "要求应用日期、时段、测点、道路、名次、沿用结果、定位、标图或计算数据时必须返回none。"
@@ -367,6 +373,10 @@ def authorized(llm, question, action, *, geographic=False, condition=None, page_
     except Exception:
         return False
     expected={"grant":action}
+    if consultation is not None:
+        if not isinstance(verdict,dict) or verdict.get("reuse") is not True:
+            return False
+        expected["reuse"] = True
     if condition is not None:
         expected.update(comparator=condition["comparator"],mph=condition["mph"])
     elif comparison:

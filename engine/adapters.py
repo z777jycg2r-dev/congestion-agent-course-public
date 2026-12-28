@@ -362,6 +362,28 @@ def _tz_note(source, first_ts):
             + local + "当地时钟解读。")
 
 
+class _ScoreSamples:
+    """Source-clock samples for the chosen slice only. Never serialize in public meta."""
+
+    def __init__(self, times, sensors, speeds, valid, step):
+        self.columns = {sensor: j for j, sensor in enumerate(sensors)}
+        self.rows = {(t.date(), t.hour * 60 + t.minute): i for i, t in enumerate(times)}
+        self.speeds = speeds
+        self.speeds[~valid] = math.nan
+        self.speeds.setflags(write=False)
+        self.step = step
+
+    def readings(self, sensor, day, slot, minutes):
+        column = self.columns[sensor]
+        start = slot * minutes
+        values = []
+        for minute in range(start, start + minutes, self.step):
+            row = self.rows.get((day, minute))
+            value = float(self.speeds[row, column]) if row is not None else math.nan
+            values.append(value if math.isfinite(value) and value > 0 else None)
+        return values
+
+
 def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
                  version="v1", cutoff=None, slot_minutes=15,
                  v_free=None, v_jam=None, index_mode="linear",
@@ -529,7 +551,7 @@ def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
     auto_jam = float(np.percentile(good, 5))
     vf = float(v_free) if v_free is not None else auto_free
     vj = float(v_jam) if v_jam is not None else auto_jam
-    if vf <= vj:
+    if not (math.isfinite(vf) and math.isfinite(vj) and vf > vj):
         raise ValueError(f"v_free({vf}) 必须大于 v_jam({vj})")
 
     def to_index(v):
@@ -606,6 +628,7 @@ def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
                     "note": "0/NaN 为缺失哨兵，按 §4 不插值、直接剔除"},
         "index_proxy": {
             "mode": index_mode,
+            "v_free_exact": vf, "v_jam_exact": vj, "valid_readings": int(good.size),
             "v_free": round(vf, 3), "v_jam": round(vj, 3),
             "v_free_auto_p95": round(auto_free, 3), "v_jam_auto_p5": round(auto_jam, 3),
             "formula": ("clip(1+9*(v_free-v)/(v_free-v_jam),1,10)" if index_mode == "linear"
@@ -620,8 +643,14 @@ def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
                    else "美国加州洛杉矶" if source.upper().startswith("METR")
                    else city),
     }
-    return Dataset(city=city, source=source, version=version, cutoff=cutoff,
-                   slot_minutes=slot_minutes, records=recs, meta=meta)
+    ds = Dataset(city=city, source=source, version=version, cutoff=cutoff,
+                 slot_minutes=slot_minutes, records=recs, meta=meta)
+    if source == "METR-LA" and zero_as_missing and index_mode == "linear":
+        # Keep the sampled slice, not the whole HDF5 matrix or a path to reopen per hover.
+        ds._score_samples = _ScoreSamples(
+            [raw_times[i] for i in keep_t], meta["sensor_selection"]["ids"],
+            sub.astype(float, copy=False), valid, raw_step_minutes)
+    return ds
 
 
 def from_pems_bay(path="data/PEMS-BAY.h5", **kwargs):

@@ -315,6 +315,8 @@ def review(text, state, plan, fmt, source):
 def repair(state, plan, fmt, source, issue):
     """At most one bounded retry. The second call cannot plan a tool."""
     agent = state["agent"]
+    if getattr(agent, "llm", None) is None:
+        return ""
     facts = {
         "question": state["question"],
         "answer_language": state["lang"],
@@ -380,7 +382,7 @@ def language_answer(state):
 
 
 def runtime_identity(state):
-    model = getattr(state["agent"].llm, "model", None)
+    model = getattr(getattr(state["agent"], "llm", None), "model", None)
     if (
         isinstance(model, str)
         and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,80}", model)
@@ -431,7 +433,7 @@ def grounded_answer(state, topic):
 
 def respond(state, validated):
     """Provide a single auditable output; the caller owns conversation state."""
-    from engine.agent import language_switch
+    from engine.agent import _answer_text_language, language_switch
     lang = state["lang"]
     q = state["question"]
     switch = language_switch(q)
@@ -459,7 +461,14 @@ def respond(state, validated):
         if style not in FORMATS:
             style = "numbered" if capabilities else "auto"
     source = anchor.get("answer", "") if revision else prior.get("answer", "")
+    # Stored language is the requested language. An older failure may actually
+    # have been rendered in a different one, even when that tag is present.
+    reusable = (
+        revision and source and anchor.get("lang", lang) == lang
+        and _answer_text_language(source) in (None, lang)
+    )
     trace = {
+        "lang": lang,
         "conversation": True,
         "tool": "general",
         "query_executed": False,
@@ -500,9 +509,7 @@ def respond(state, validated):
         )
         method = "fallback"
     elif (
-        revision
-        and source
-        and anchor.get("lang", lang) == lang
+        reusable
         and style in FORMATS
         and anchor.get("kind")
         not in ("system_runtime", "conversation", "reply_revision")
@@ -534,7 +541,7 @@ def respond(state, validated):
         if issue:
             trace["final_issue"] = issue
             method = "fallback"
-            if revision and source and anchor.get("lang", lang) == lang:
+            if reusable:
                 text = source
             elif revision and source:
                 text = local(

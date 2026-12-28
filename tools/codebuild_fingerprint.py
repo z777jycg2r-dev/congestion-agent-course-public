@@ -7,6 +7,11 @@ import os
 import sys
 
 RELS = (
+    "tools/codebuild_fingerprint.py", "engine/adapters.py", "engine/forecast.py",
+    "engine/visualizations/__init__.py", "engine/visualizations/schema.py",
+    "engine/visualizations/weekly.py","engine/visualizations/forecast.py","engine/visualizations/roads.py",
+    "static/vendor/html-to-image-1.11.13.js","static/viz/mount.js","static/viz/chart.css","static/viz/weekly.js","static/viz/roads.js","static/viz/forecast.js",
+    "engine/window_comparison.py", "engine/road_delivery.py", "engine/sample_evidence.py", "engine/paragraphs.py", "engine/evidence_scope.py",
     "agent_web.py", "engine/agent.py",
     "engine/intent_planner.py", "engine/unified_graph.py", "engine/query_scope.py", "engine/action_plan.py",
     "engine/dashboard_data.py", "engine/day_constraints.py",
@@ -18,6 +23,8 @@ RELS = (
     "data/la_observed_speed_w1.json", "data/catalog.json",
     "data/dashboard_daily.json",
     "static/threads.js", "engine/tools.py",
+    "engine/session_state.py", "engine/intent_decision.py", "engine/task_control.py", "engine/control.py", "engine/road_request.py", "engine/view_goal.py",
+    "engine/road_priority.py", "engine/road_draft.py", "engine/turn_explanation.py", "engine/turn_effects.py",
     "engine/session_store.py", "engine/upload_service.py", "engine/auxiliary.py", "engine/tool_contract.py",
     "engine/llm_client.py", "engine/knowledge.py", "engine/measures.py",
     "engine/road_search.py", "engine/hourly_speed.py", "engine/evidence.py",

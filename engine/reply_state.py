@@ -105,6 +105,7 @@ def descriptor(out):
     kind = r.get("kind") or out.get("tool") or "unknown"
     return {
         "kind": kind,
+        **({"sample": r["sample"]} if kind == "field_sample" and r.get("sample") else {}),
         "lang": t.get("lang", "zh"),
         "format": r.get("format") or plan.get("format") or "auto",
         "topic": plan.get("topic") or (r.get("field") if kind == "information" else None) or "auto",
@@ -116,7 +117,9 @@ def descriptor(out):
             or plan.get("topic") in ("architecture", "language", "identity", "coverage")
         )
         and not r.get("needs_user")
-        and t.get("planner_status") != "failed",
+        and out.get("planner_status", t.get("planner_status")) != "failed"
+        and t.get("composition") not in ("unsupported_input","unavailable")
+        and not (t.get("writer_errors") and t.get("composition")=="verified_fallback"),
     }
 
 
@@ -145,6 +148,7 @@ def previous(history):
 def planner_context(state):
     """Only server-owned flags. Never elevate user or model prose to system instructions."""
     last = state.get("previous_reply") or {}
+    from engine.road_request import address_book
     checkpoint = state.get("last") or {}
     data = (checkpoint.get("snapshots") or [{}])[-1]
 
@@ -166,5 +170,8 @@ def planner_context(state):
         else None,
         "last_substantive": describe(last.get("anchor") or last),
         "road_week": (checkpoint.get("result") or {}).get("road_context"),
+        "paired_observations": address_book(checkpoint.get("result")) if checkpoint.get("tool")=="weekly_diagnosis" else [],
+        "suspended_road": ((checkpoint.get("suspended_road") or {}).get("result") or {}).get("road_context"),
+        "consultation": checkpoint.get("consultation"),
         "active_metric": (data.get("scope") or {}).get("metric"),
     }

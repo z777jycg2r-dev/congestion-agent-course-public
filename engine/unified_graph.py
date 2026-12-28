@@ -2,6 +2,7 @@
 """LangGraph conversation pipeline: full context, one planner, validated execution."""
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import re
 import threading
@@ -14,11 +15,15 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 from pydantic import ValidationError
 
+from langgraph.types import Command
+from engine import control, intent_decision, task_control
+from engine.intent_decision import IntentDecision
 from engine import action_plan, dialogue, grounded, day_constraints, intent_planner, knowledge, query_scope, result_tools, task_graph, reply_state
 
 
 class UnifiedState(TypedDict, total=False):
     agent: Any
+    frame: control.TurnFrame
     question: str
     lang: str
     road_context: Any
@@ -26,6 +31,7 @@ class UnifiedState(TypedDict, total=False):
     turn: Any
     scope: query_scope.Scope
     previous_reply: dict
+    rejected_reference: bool
     ui_lang: str
     lang_source: str
     lang_mode: str
@@ -34,8 +40,11 @@ class UnifiedState(TypedDict, total=False):
     profile: str
     ordinal_date: Any
     plan: Dict[str, Any]
-    validated: Dict[str, Any]
-    error: Dict[str, Any]
+    revision: int
+    bound_task: task_control.BoundTask
+    decision: IntentDecision
+    validated: Dict[str, Any] | None
+    error: Dict[str, Any] | None
     attempts: int
     output: Dict[str, Any]
     views: dict
@@ -46,7 +55,7 @@ class UnifiedState(TypedDict, total=False):
     groups: list
     pending: dict
     expected: dict
-    confirmed_action: str
+    confirmed_action: str | None
 
 
 def _checkpoint_profile(state: UnifiedState) -> str:
@@ -100,21 +109,33 @@ def _checkpoint_profile(state: UnifiedState) -> str:
 
 def load_context(state: UnifiedState) -> Dict[str, Any]:
     agent = state["agent"]
-    # Up to six complete user/assistant turns. Selection is by recency, never by wording.
-    saved = list(agent._history() or [])[-12:]
-    previous = reply_state.previous(saved)
-    history = reply_state.history_messages(saved)
+    # Read one detached revision. An executor can mutate its local view
+    # without changing the session that supplied the planning inputs.
     from engine.turns import bind_checkpoint, context
-    last = bind_checkpoint(dict(agent._last_get() or {}), getattr(agent, "ds", None))
+    snapshot = getattr(agent, "session_snapshot", None)
+    if callable(snapshot):
+        checkpoint = snapshot()
+        revision = checkpoint.get("revision", 0)
+        saved = checkpoint["history"]
+        previous = checkpoint["previous_reply"]
+        parent = checkpoint["last"]
+    else:
+        revision = 0
+        # Minimal stateless CLI/test adapters.
+        saved = list(agent._history() or [])[-12:]
+        previous = reply_state.previous(saved)
+        parent = dict(agent._last_get() or {})
+    history = reply_state.history_messages(saved)
+    last = bind_checkpoint(parent, getattr(agent, "ds", None))
     if last.get("tool")=="weekly_diagnosis" and last.get("active_result_id"):
         last=dict(last,result_id=last["active_result_id"])
     ctx = getattr(getattr(agent, "_local", None), "action_context", None)
     # An explicitly rejected reference cannot silently bind to another active
     # snapshot through the structured planner, a legacy tool or an explanation.
     # Hide this turn's data context without deleting the session's valid card.
-    if last.get("tool") == "verified_query" and ctx and (
-        ctx.get("invalid_reference") or ctx.get("result_id") != last.get("result_id")
-    ):
+    rejected = bool(ctx and (ctx.get("invalid_reference") or
+                    last.get("tool") == "verified_query" and ctx.get("result_id") != last.get("result_id")))
+    if last.get("tool") == "verified_query" and rejected:
         last, history, previous = {}, [], {}
     next_state = {"history": history, "last": last, "attempts": 0}
     merged = dict(state)
@@ -126,7 +147,8 @@ def load_context(state: UnifiedState) -> Dict[str, Any]:
                    "看板只能在用户明确请求分析看板时打开。询问是否支持、否定和引用不能执行。\n" + profile)
     if state["signals"].get("realtime"):
         profile = "数据能力约束：只有历史数据。实时请求使用refuse_out_of_scope，不能假定今天是任何历史日期。\n" + profile
-    scope = query_scope.extract(state["question"]).follow(state["question"], last.get("result"))
+    scope = query_scope.extract(state["question"]).bind_population(state["question"], last, ctx, saved)
+    scope = scope.follow(state["question"], last.get("result"))
     profile = "本轮解析约束（优先于历史，空值表示未知）：" + scope.model_dump_json(exclude_none=True) + "\n" + profile
     # Only the current session's verified checkpoint can back a read. Never
     # mix a stale browser card ID with another query's numbers.
@@ -138,8 +160,8 @@ def load_context(state: UnifiedState) -> Dict[str, Any]:
         views.update(result_tools.recent_means(last))
     if views:
         profile = result_tools.describe(views) + "\n" + profile
-    return {"history": history, "previous_reply": previous, "last": last, "attempts": 0, "scope": scope, "views": views,
-            "profile": profile, "ordinal_date": merged.get("ordinal_date")}
+    return {"revision":revision,"history": history, "previous_reply": previous, "last": last, "attempts": 0, "scope": scope, "views": views,
+            "profile": profile, "ordinal_date": merged.get("ordinal_date"), "rejected_reference": rejected}
 
 
 def _road_choice_reply(question, road_state):
@@ -186,11 +208,14 @@ def model_plan(state: UnifiedState) -> Dict[str, Any]:
                 "attempts": int(state.get("attempts") or 0) + 1}
 
 
+# An anchored projection has its own source of truth. The memory hint
+# still protects unbound conversation and new queries.
+_READ_BLOCK = dialogue.READ_BLOCK
+
+
 def validate_read(state, proposed, signals):
     q = state["question"]
-    blocked = ("year_out", "region_out", "realtime", "chicago_word", "hard_refusal",
-               "unsupported_metric", "unsupported_condition", "memory_ask")
-    forbidden = (any(signals.get(k) for k in blocked) or not state["scope"].can_replay()
+    forbidden = (any(signals.get(k) for k in _READ_BLOCK) or not state["scope"].can_replay()
                  or knowledge.explicit_chat_export(q) or day_constraints.requests_map(q)
                  or day_constraints.explicit_day_order(q) or "incident" in knowledge.search(q)
                  or any(word in q for word in action_plan._EXPORT_WORDS))
@@ -223,7 +248,7 @@ def revision_conflict(state):
         or source.get("truncated")
         or state.get("task_required")
         or state["plan"].get("tasks")
-        or any(sig.get(k) for k in dialogue.BLOCK)
+        or any(sig.get(k) for k in _READ_BLOCK)
         or knowledge.explicit_chat_export(q)
         or "incident" in knowledge.search(q)
         or action_plan.card_download(q)
@@ -257,10 +282,49 @@ def revision_conflict(state):
 
 
 def validate(state: UnifiedState) -> Dict[str, Any]:
-    if state.get("error") or not state.get("plan"):
-        return {}
-    # Do not allow an edit to replay an old answer under a new query scope.
+    """Finish all lowering and validation before choosing one graph edge."""
+    proposal = state.get("plan") or {}
+    reasons = []
+    if state.get("error") or not proposal:
+        result = {"error": state.get("error") or {"code": "invalid_plan"}}
+    else:
+        # Legacy validators normalize some parameter dictionaries in place.
+        result = _validate_candidate(dict(state, plan=deepcopy(proposal)), reasons)
+        if result.get("validated") and not result.get("error"):
+            from engine.view_goal import validate_grain
+            conflict = validate_grain(state,result["validated"])
+            if conflict:
+                result = {"error":conflict}
+                reasons.append("incompatible_grain")
+    decision = intent_decision.decide(proposal, result, state.get("attempts") or 0, reasons)
+    # A repair replaces the prior attempt's execution and authorization inputs.
+    for key, empty in (("messages", []), ("confirmed_action", None)):
+        if state.get(key):
+            result.setdefault(key, empty)
+    return dict(result, decision=decision, validated=deepcopy(decision.validated))
+
+
+def _validate_candidate(state: UnifiedState, reasons: list[str]) -> Dict[str, Any]:
+    def rebind(plan, reason):
+        reasons.append(reason)
+        return _validate_candidate(dict(state, plan=plan), reasons)
+
     candidate = state["plan"]
+    last = state.get("last") or {}
+    scope = state.get("scope")
+    if candidate.get("intent_type") == "field_sample":
+        # The semantic classifier can request the capability, never set facts or actions.
+        return {"validated":{"intent_type":"field_sample"},"error":None}
+    if candidate.get("intent_type") == "knowledge" and candidate.get("content_source") == "quotation":
+        from engine.turn_plan import quoted_text
+        if not quoted_text(state["question"]):
+            return {"error": {"code": "needs_user", "message": "Quotation unavailable."}}
+        reasons.append("quoted_material")
+        return {"validated": {"intent_type":"knowledge","content_source":"quotation"}, "error":None}
+    from engine.view_goal import bind as bind_view
+    view = bind_view(state, candidate, reasons)
+    if view is not None:
+        return view
     if candidate.get("intent_type") == "navigate":
         target = candidate.get("target")
         if (not isinstance(target, str) or target not in action_plan.VIEW_ACTIONS
@@ -269,31 +333,16 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
             return {"error": {"code": "needs_user", "message": "Invalid page."}}
         action = action_plan.VIEW_ACTIONS[target]
         needs_binding = action_plan.requires_view_binding(state["question"], state["scope"], state["signals"])
-        if needs_binding and target == "map":
-            # A model-selected view may have an explicit selection. Lower an
-            # unambiguous calendar slice to the same typed query used by the
-            # data planner. No permission carries over from the page plan.
-            ctx = getattr(getattr(state["agent"], "_local", None), "action_context", None) or {}
-            raw = query_scope.extract(state["question"], bind_clock=True)
-            extra = raw.model_dump(exclude_defaults=True, exclude={"start", "end", "hours"})
-            if (not ctx.get("invalid_reference") and not extra and raw.start
-                    and raw.start == raw.end and raw.hours and raw.hours[1] == raw.hours[0]+1
-                    and not any(state["signals"].get(k) for k in dialogue.BLOCK)
-                    and not result_tools.positions_in(state["question"])):
-                day = raw.start.isoformat()
-                turn = dict(op="query", change=dict(metric="speed", day=day, group="network",
-                                                    hours=list(raw.hours)),
-                            ui=dict(mode="execute", target=target, day=day))
-                return validate(dict(state, plan=dict(intent_type="structured_turn", turn=turn)))
         if needs_binding or not action_plan.authorized(
             state["agent"].llm, state["question"], action, page_only=True
         ):
+            reasons.append("view_declined")
             out = action_plan.declined_view(state["lang"], candidate, needs_binding=needs_binding)
             return {"output": out, "error": None}
         out = action_plan.open_view(target, state["lang"])
         out["trace"]["intent_plan"] = candidate
         return {"output": out, "validated": candidate, "confirmed_action": action, "error": None}
-    snapshots = state["last"].get("snapshots")
+    snapshots = last.get("snapshots")
     if candidate.get("intent_type") == "result_action" and (
         getattr(getattr(state["agent"], "_local", None), "action_context", None) or {}
     ).get("invalid_reference"):
@@ -304,40 +353,81 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
                 or ctx.get("result_id") != state["last"].get("result_id")):
             return {"error":{"code":"needs_user","message":"无法绑定当前道路周分析结果。"}}
     if candidate.get("intent_type") == "road_week":
-        return {"validated": candidate, "error": None}
+        from engine import road_state
+        from engine.turn_plan import RoadPlan
+        try:
+            road = RoadPlan.model_validate(candidate.get("road"))
+            # Commit the resolved calendar so the executor only verifies it.
+            bound = road_state.bind_calendar(road, state.get("question", ""))
+        except road_state.Unavailable as exc:
+            reasons.append(str(exc))
+            return {"error": {"code": "needs_user", "message": str(exc)}}
+        except ValueError:
+            return {"error":{"code":"needs_user","message":"Invalid road objective."}}
+        if bound != road:
+            reasons.append("date_pair_only")
+        return {"validated":dict(candidate, road=bound.model_dump(mode="json",exclude_defaults=True)), "error": None}
     if candidate.get("intent_type") == "knowledge":
         if (state["last"].get("tool") == "weekly_diagnosis"
                 and knowledge.references_weekly_method(state["question"])):
             # Use the actual analytical method behind this result. A similar
             # weekly-index definition would cite the wrong measure and cohort.
+            reasons.append("weekly_method")
             return {"validated":{"intent_type":"road_week","road":{"mode":"follow","sections":["method"]}},
                     "error":None}
         # Definitions and source requests have no sensor/date slots to fill.
-        return _validate(state)
+        return _validate(state, reasons)
+    # A measurement requires a subject. This is a slot constraint on the
+    # measurement capability, never a route for a weekly or knowledge request.
+    if (candidate.get("intent_type") in ("query_tool", "structured_turn")
+            and getattr(scope, "sensor_reference", False) and not scope.sensor
+            and getattr(getattr(state["agent"], "ds", None), "source", None) == "METR-LA"
+            and not any(state["signals"].get(k) for k in dialogue.READ_BLOCK)):
+        reasons.append("unbound_sensor")
+        return {"output": query_scope.sensor_clarification(scope, state["lang"]), "error": None}
     if getattr(getattr(state["agent"], "ds", None), "source", None) == "METR-LA":
         from engine import auxiliary, road_search
-        last = state["last"]
         draft = last.get("road_search")
         if draft or (candidate.get("intent_type") in ("query_tool","clarify") and
                      road_search.query_choices(state["question"])):
             out = road_search.respond(state["agent"],state["question"],draft,state["lang"])
             if out:
+                reasons.append("road_search")
                 if out["trace"].get("query_executed"):
                     state["agent"]._fire_exec(out["result"],out["tool"],state["question"])
                 return {"output":out,"error":None}
         if candidate.get("intent_type")=="query_tool" and candidate.get("tool")=="predict_traffic":
             try:
-                return {"output":auxiliary.forecast(state,candidate.get("params",{})),"error":None}
+                out = auxiliary.forecast(state, candidate.get("params", {}))
+                if out["trace"].get("constraint_error"):
+                    reasons.append("forecast_constraint")
+                    return {"output": out, "error": None}
+                return {"output": out, "validated": candidate, "error": None}
             except ValueError as exc:
                 return {"error":{"code":"needs_user","message":str(exc)}}
-    if snapshots and candidate.get("intent_type") == "query_tool":
-        from engine.turn_state import observation_turn
-        bound = observation_turn(state)
+    if candidate.get("intent_type") == "query_tool":
+        from engine.turn_state import observation_turn, peak_turn
+        params = candidate.get("params") or {}
+        legacy_peak = candidate.get("tool") == "analyze_time_slots"
+        dashboard_hour = candidate.get("tool") == "dashboard_stats" and params.get("metric") == "hourly"
+        # A missing or rejected reference is different from an explicitly
+        # unfiltered request. Only the latter can use a whole-history tool.
+        needs_card = snapshots or state.get("rejected_reference")
+        if legacy_peak and scope:
+            needs_card = needs_card or scope.start or scope.hours or scope.weekdays or scope.issue
+        if (legacy_peak or dashboard_hour) and needs_card:
+            try:
+                bound = peak_turn(state)
+            except ValueError as exc:
+                from engine.turns import fail
+                return {"output": fail(state, str(exc)), "error": None}
+            return rebind({"intent_type": "structured_turn", "turn": bound}, "hourly_snapshot")
+        bound = observation_turn(state) if snapshots else None
         if bound:
             if (candidate.get("params") or {}).get("output") in ("map", "dashboard"):
                 return {"error": {"code": "unbound_view" if state["attempts"] < 2 else "needs_user",
                         "message": "请用结构化 turn 绑定当前查询快照，区分读取数据和实际执行界面操作。"}}
-            return validate(dict(state, plan={"intent_type": "structured_turn", "turn": bound}))
+            return rebind({"intent_type": "structured_turn", "turn": bound}, "observation_snapshot")
     # Bind a planned comparison to the session-owned ranked view before
     # attempting to interpret it as a new query. The view is provided only
     # for an unchanged scope and matching card ID.
@@ -365,10 +455,18 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
                 return {"output":fail(state,"unbound stored result"),"error":None}
             # A bound action is terminal. Date/sensor attributes qualify its card,
             # and cannot become parameters of a different operation.
-            return {"validated":candidate,"confirmed_action":command_name,"error":None}
-        if not isinstance(command,dict) or command.get("action") not in ("export_result","switch_view"):
-            return {"error":{"code":"unbound_action" if state["attempts"]<2 else "needs_user",
+            approved, error = action_plan.validate_action(command, ctx)
+            if error:
+                return {"error": error}
+            return {"validated": dict(candidate, command=approved),
+                    "confirmed_action": command_name, "error": None}
+        return {"error":{"code":"unbound_action" if state["attempts"]<2 else "needs_user",
                 "message":"当前卡是已验证快照。重读用turn.op=read，界面操作用turn.op=ui并填写ui.mode与ui.target。"}}
+    if candidate.get("intent_type") == "revise_reply" and state.get("previous_reply"):
+        from engine.turn_state import interpretation_revision
+        explanation = interpretation_revision(state)
+        if explanation:
+            return rebind(explanation, "interpretation_revision")
     # The conversational writer has no access to the original rows. Ask the
     # planner to bind data-dependent revisions to their actual sources.
     if snapshots and (
@@ -386,9 +484,9 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
         from engine.auxiliary import ranking_edit
         ranked = ranking_edit(state, candidate.get("turn"))
         if ranked is not None:
-            return validate(dict(state, plan=ranked))
+            return rebind(ranked, "ranking_edit")
         try:
-            turn=Turn.model_validate(candidate["turn"])
+            turn = Turn.model_validate(candidate.get("turn"))
         except ValidationError as exc:
             if state["attempts"] < 2:
                 return {"error":{"code":"invalid_turn","fields":[[list(e["loc"]),e["msg"][:120]] for e in exc.errors()[:5]]}}
@@ -399,7 +497,7 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
             from engine.turn_state import revision_plan
             proposal=revision_plan(state,turn)
             if proposal:
-                return validate(dict(state,plan=proposal))
+                return rebind(proposal, "reply_reformat")
         if not snapshots and turn.op in ("gap","read") and state["views"]:
             selection=result_tools.rank_selection(state["question"],state["views"],last,candidate)
             if selection:
@@ -408,7 +506,7 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
             # An observation card already carries validated filters, so the
             # existing observation executor can interpret its own edits.
             candidate=dict(intent_type="query_tool",tool="observed_speed",act="edit_speed",params={},confidence=0.98)
-            return validate(dict(state,plan=candidate))
+            return rebind(candidate, "observation_edit")
         if turn.op=="info":
             return {"turn":turn,"validated":candidate,"error":None}
         if (turn.op=="ui" and turn.ui.mode=="execute" and turn.ui.target=="dashboard"
@@ -423,16 +521,13 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
             ctx = getattr(local,"action_context",None)
             executor = getattr(local,"action_executor",None)
             if (ctx and executor and ctx.get("result_id")==state["last"].get("result_id")
-                    and state["scope"].can_replay() and not turn.ui.position):
-                response = executor(state["question"],ctx,{"action":"open_map","arguments":{}})
-                for action in response.get("actions",[]):
-                    if ((turn.ui.day and action.get("date")!=turn.ui.day.isoformat()) or
-                            (turn.ui.sensor and action.get("sensor_id")!=turn.ui.sensor)):
-                        return {"output":fail(state,"target conflict"),"error":None}
-                return {"output":response,"error":None}
+                    and state["scope"].can_replay() and control.replays_card(turn)):
+                reasons.append("bound_map_action")
+                return {"turn":turn,"validated":candidate,"error":None}
         if (not snapshots and turn.op not in ("query","ui") and turn.source!="pending"
                 and state["attempts"]<2 and (state["last"].get("tool") or turn.op=="edit")):
             return {"error":{"code":"no_snapshot","message":"没有turn快照。单句话内自我更正请以最终日期和时段生成完整query，全网均速用group=network。有旧工具时沿用最近工具和参数，使用query_tool修改，日期排名用dashboard_stats，预测用predict_traffic。"}}
+        original_turn = turn
         if turn.op=="compare" and turn.other and not state["scope"].start and turn.layout.style=="sentence":
             from engine.turn_state import linked_sources
             turn=linked_sources(state,turn)
@@ -491,6 +586,9 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
             out=fail(state,"missing_operand")
             out["answer"]={"zh":"想和哪一名比较？","en":"Compare with which rank?","vi":"So với hạng nào?"}[state["lang"]]
             return {"output":out,"error":None}
+        if turn != original_turn:
+            reasons.append("snapshot_binding")
+            candidate = dict(candidate, turn=turn.model_dump(mode="json", exclude_defaults=True))
         return {"turn":turn, "validated":candidate,"error":None}
     if candidate.get("intent_type") == "revise_reply" or (
         candidate.get("intent_type") == "query_tool"
@@ -526,20 +624,30 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
             state["agent"].tool_catalog,
             dict(state["signals"], question=state["question"]),
         )
+        if proposal and not error:
+            proposal = _presentation(state, proposal, reasons)
         return {"validated": proposal, "error": error}
     state = task_graph.normalize_ranking(state)
+    if state["plan"] != candidate:
+        reasons.append("single_ranking")
     branch = task_graph.validate(state)
     if branch is not None:
+        reasons.append("task_binding")
+        if branch.get("validated") and not branch.get("jobs"):
+            branch["validated"] = _bind_query(dict(state, scope=branch["scope"]), branch["validated"], reasons)
         return branch
     plan = state["plan"]
     scope = state["scope"]
     blocked = any(state["signals"].get(k) for k in dialogue.BLOCK)
     if scope.issue=="subject" and scope.mean and not any(
             state["signals"].get(k) for k in dialogue.BLOCK if k!="unsupported_condition"):
+        reasons.append("missing_speed_slot")
         return {"scope":scope,"validated":{"intent_type":"missing_speed_slot"},"error":None}
-    if not blocked and getattr(getattr(state["agent"],"ds",None),"source",None)=="METR-LA":
-        if scope.relative and re.search(r"今年|去年|明年|this year", state["question"],re.I):
-            return {"scope":scope,"validated":{"intent_type":"clarify","reason":"date"},"error":None}
+    local_data = getattr(getattr(state["agent"], "ds", None), "source", None) == "METR-LA"
+    if local_data and not blocked and scope.relative and re.search(r"今年|去年|明年|this year", state["question"], re.I):
+        reasons.append("relative_date")
+        return {"scope":scope,"validated":{"intent_type":"clarify","reason":"date"},"error":None}
+    if local_data and not any(state["signals"].get(k) for k in _READ_BLOCK):
         extreme = dialogue.hour_extreme(state)
         if extreme:
             read = dict(plan,intent_type="query_tool",tool="analyze_result",params=dict(view="hours",op=extreme))
@@ -548,25 +656,40 @@ def validate(state: UnifiedState) -> Dict[str, Any]:
             recent = dict(plan,intent_type="query_tool",tool="analyze_result",
                           params=dict(view="recent",op="gap",positions=[1,2],detail=plan.get("detail","normal")))
             return validate_read(state, recent, state["signals"])
+    if local_data and not blocked:
         scope = dialogue.resolve(state)
+        if scope != state["scope"]:
+            reasons.append("dialogue_scope")
         if scope.issue and not scope.roads and not scope.relative and not dialogue.EXCLUDE.search(state["question"]) and not scope.mean:
+            reasons.append("scope_conflict")
             return {"scope":scope,"validated":{"intent_type":"clarify","reason":scope.issue},"error":None}
         if scope.mean and scope.issue in ("time","date","subject") and not scope.relative and not scope.roads:
+            reasons.append("missing_speed_slot")
             return {"scope":scope,"validated":{"intent_type":"missing_speed_slot"},"error":None}
-        if ((scope.mean and scope.start and scope.start == scope.end and not scope.roads) or scope.rank_count or scope.site_count) and not scope.issue and not scope.relative:
-            if plan.get("intent_type") in ("query_tool","clarify","result_action","refuse_out_of_scope","chat","system_meta"):
-                plan = dict(plan,intent_type="query_tool",tool="dashboard_stats")
-    updated = _validate(dict(state,scope=scope,plan=plan))
-    if updated.get("error") and state["attempts"]<2:
+    updated = _validate(dict(state, scope=scope), reasons)
+    if updated.get("error") and state["attempts"] < 2:
         return updated
-    if state.get("confirmed_action") and not updated.get("error"):
-        updated["confirmed_action"] = state["confirmed_action"]
-    return dict(updated,scope=scope)
+    return dict(updated, scope=scope)
 
 
-def _validate(state: UnifiedState) -> Dict[str, Any]:
-    if (state.get("error") or {}).get("code") in ("planner_unavailable", "invalid_json"):
-        return {}
+def _presentation(state, validated, reasons):
+    from engine.agent import language_switch
+
+    plan = state["plan"]
+    spec = reply_state.Presentation.model_validate(plan)
+    validated = dict(validated, **spec.model_dump(), detail=plan.get("detail", "normal"))
+    if language_switch(state["question"]):
+        reasons.append("language_switch")
+        validated.update(intent_type="system_meta", topic="language", format="auto")
+    elif validated["topic"] == "language" and validated["intent_type"] in ("memory", "chat"):
+        reasons.append("language_topic")
+        validated["intent_type"] = "system_meta"
+    elif validated["intent_type"] == "revise_reply":
+        validated["format"] = reply_state.resolve_format(validated)
+    return validated
+
+
+def _validate(state: UnifiedState, reasons: list[str]) -> Dict[str, Any]:
     signals = dict(state.get("signals") or {})
     signals["question"] = state["question"]
     signals["unified_graph"] = True
@@ -592,6 +715,7 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
         signals["question"] = scope.start.isoformat()
     proposed = state.get("plan") or {}
     if knowledge.export_help(question):
+        reasons.append("export_help")
         return {"validated": {"intent_type": "export_help"}, "error":None}
     # compare_periods has no parameters and exactly one fixed pair of windows.
     # Reuse its materialized card when the requested second step can run there.
@@ -609,8 +733,9 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
             and action_plan.explains_metric(question) and not knowledge.search(question)):
         active = (last.get("last_read") or {}).get("view")
         if active in state["views"] or len(state["views"]) == 1:
-            proposed = dict(proposed, intent_type="query_tool", tool="analyze_result",
-                            params=dict(view=active if active in state["views"] else next(iter(state["views"])),op="basis"))
+            read = dict(intent_type="query_tool", tool="analyze_result",
+                        params=dict(view=active if active in state["views"] else next(iter(state["views"])), op="basis"))
+            return validate_read(state, read, signals)
     if (proposed.get("intent_type") == "knowledge" and (state["views"] or last.get("snapshots"))
             # The scope of a verified observation is also a grounding source.
             # Absence of lexical card matches must not overwrite a semantic
@@ -632,10 +757,12 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
         days = state["views"]["days"]
         if not 1 <= positions[0] <= len(days):
             return {"validated":None,"error":{"code":"needs_user","message":"日期排名超出原卡范围"}}
+        reasons.append("ranked_date")
         return {"validated":{"intent_type":"map_ranked_date","date":days[positions[0]-1]["label"]},"error":None}
     if getattr(getattr(state["agent"], "ds", None), "source", None) == "METR-LA":
         if signals.get("year_out") or (signals.get("chicago_word") and
                                       "chicago_query" not in state["agent"].tool_catalog):
+            reasons.append("dataset_boundary")
             proposed = dict(proposed, intent_type="refuse_out_of_scope", tool=None, params={})
         else:
             # Use the same eligibility checks as execution. A dated map or site
@@ -644,11 +771,25 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
                 from engine.direct_queries import dated_site_match
                 signals["dated_observation"] = bool(
                     state["agent"]._map_date_params(question) or dated_site_match(question))
-            proposed = scope.resolve_plan(proposed, question, signals)
-    proposed = scope.bind(proposed)
+            # Only a fully resolved measurement may override a non-query.
+            # Never switch tools speculatively and inherit unrelated arguments.
+            source = proposed
+            if (proposed.get("intent_type") in ("result_action", "refuse_out_of_scope", "chat", "system_meta")
+                    and (scope.mean or scope.rank_count or scope.site_count)
+                    and not any(signals.get(k) for k in dialogue.BLOCK)):
+                source = dict(proposed, intent_type="clarify", params={})
+            resolved = scope.resolve_plan(source, question, signals)
+            if resolved != source:
+                proposed = resolved
+                reasons.append("measurement_scope")
+    bound = scope.bind(proposed)
+    if bound != proposed:
+        reasons.append("calendar_scope")
+    proposed = bound
     validated, error = intent_planner.validate_plan(
         proposed, state["agent"].tool_catalog, signals)
     if error and error.get("code")=="hard_guard" and signals.get("realtime"):
+        reasons.append("realtime_boundary")
         return {"validated":{"intent_type":"refuse_out_of_scope", "reason":"realtime_unavailable",
                              "proposed_intent": proposed.get("intent_type")},"error":None}
     # A low speed is not incident evidence. The curated incident note is the
@@ -674,6 +815,7 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
             chat_export or knowledge.is_chat_export(question)):
         validated = None
         error = {"code":"missing_export_request","message":"结果卡导出使用intent_type=result_action,command={action:export_result,arguments:{format:csv或json}}"}
+    bound_read = False
     if not error and validated and action_context and not chat_export:
         should_use_stored = scope.can_replay() and action_plan.should_handle(question, action_context)
         if (validated.get("intent_type") == "query_tool" and should_use_stored
@@ -688,18 +830,18 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
             error = {"code": "stored_result_action_not_applicable",
                      "message": "该句包含新的计算/知识请求，不是对上一份结果的纯操作",
                      "expected_intent": "query_tool 或 knowledge"}
-    # Asking what the system actually remembers is different from asking
-    # whether it can understand language. The positive memory signal comes
-    # from the existing session-facts guard, not from confidence thresholds.
-    if (not error and validated and proposed.get("topic") == "language"
-            and validated["intent_type"] in ("memory","system_meta","chat")):
-        validated = dict(validated, intent_type="system_meta")
-    elif not error and validated and signals.get("memory_ask") \
-            and validated.get("intent_type") != "memory":
-        validated = None
-        error = {"code": "memory_facts_required",
-                 "message": "用户在索取当前会话真实记忆，应返回 memory 而非系统能力说明",
-                 "expected_intent": "memory"}
+        elif validated["intent_type"] == "result_action":
+            command = proposed.get("command")
+            if command is None:
+                command = {"action": "answer_from_context", "arguments": {}}
+            command, error = action_plan.validate_action(command, action_context)
+            if not error:
+                validated["command"] = command
+                bound_read = (command["action"] == "answer_from_context"
+                              and action_context.get("result_id") == last.get("result_id"))
+    if not error and validated and (validated["intent_type"] in reply_state.INTENTS
+                                    or (validated["intent_type"] == "memory" and proposed.get("topic") == "language")):
+        validated = _presentation(state, validated, reasons)
     if not error and validated and road_state.get("choices") \
             and validated.get("intent_type") != "query_tool" \
             and _road_choice_reply(question, road_state):
@@ -719,17 +861,6 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
         error = {"code": "numeric_context_required",
                  "message": "纯数字输入需要结合上下文解析，不得当成寒暄",
                  "expected_intent": "query_tool 或 clarify"}
-    # A second malformed/non-executable model plan is a model/protocol failure,
-    # not proof that the user's wording was unclear. Preserve the validation
-    # evidence and allow only the explicitly labelled post-failure fallback.
-    if error and int(state.get("attempts") or 0) >= 2 and error.get("code") not in (
-            "rank_map_conflict", "rank_order_conflict", "range_overflow", "dated_map_required",
-            "rank_map_required", "day_count_mismatch", "single_day_conflict",
-            "stored_result_action_not_applicable", "stored_result_action_required"):
-        error = {"code": "planner_unavailable", "fault_type": "invalid_schema",
-                 "message": "model plan failed validation after one repair",
-                 "validation_error": error}
-        validated = None
     # Bind intervention retrieval to the analytical product that owns the
     # active evidence. Never pass model-authored "known_evidence" as observed
     # data, or let the legacy index sample replace a paired speed cohort.
@@ -741,16 +872,68 @@ def _validate(state: UnifiedState) -> Dict[str, Any]:
         elif validated.get("intent_type") == "knowledge":
             sections = knowledge.weekly_binding(state["agent"].llm, question, last["result"].get("road_context") or {})
         if sections:
+            reasons.append("weekly_evidence")
             validated = dict(intent_type="road_week",
                              proposed_tool=validated.get("tool") or validated["intent_type"],
                              road=dict(mode="follow", operation="inspect", sections=sections))
-    if validated and proposed != state.get("plan"):
+    if (not error and validated and signals.get("memory_ask") and not bound_read
+            and validated["intent_type"] not in ("memory", "road_week")
+            and not (validated["intent_type"] == "system_meta" and validated.get("topic") == "language")):
+        validated = None
+        error = {"code": "memory_facts_required",
+                 "message": "用户在索取当前会话真实记忆，应返回 memory 而非系统能力说明",
+                 "expected_intent": "memory"}
+    # A second malformed/non-executable model plan is a model/protocol failure,
+    # not proof that the user's wording was unclear. Preserve the validation
+    # evidence and allow only the explicitly labelled post-failure fallback.
+    if error and int(state.get("attempts") or 0) >= 2 and error.get("code") not in (
+            "rank_map_conflict", "rank_order_conflict", "range_overflow", "dated_map_required",
+            "rank_map_required", "day_count_mismatch", "single_day_conflict",
+            "stored_result_action_not_applicable", "stored_result_action_required"):
+        error = {"code": "planner_unavailable", "fault_type": "invalid_schema",
+                 "message": "model plan failed validation after one repair",
+                 "validation_error": error}
+        validated = None
+    if validated and not error and proposed != state.get("plan"):
         validated["scope_adjusted"] = True
         validated["proposed_tool"] = (state.get("plan") or {}).get("tool")
         validated["proposed_intent"] = (state.get("plan") or {}).get("intent_type")
-    if validated:
+    if validated and not error:
         validated["detail"] = proposed.get("detail","normal")
+        if validated["intent_type"] == "query_tool":
+            validated = _bind_query(state, validated, reasons)
     return {"validated": validated, "error": error}
+
+
+def _bind_query(state, validated, reasons):
+    """Apply server-owned filters once, including single rankings from task edits."""
+    params = validated["params"]
+    scope = state["scope"]
+    if params.get("metric") == "day_rank" and scope.weekdays:
+        params["weekdays"] = scope.weekdays
+        reasons.append("weekday_filter")
+    day = state.get("ordinal_date")
+    if (day and not scope.start and params.get("metric") != "day_rank"
+            and not any(state["signals"].get(k) for k in dialogue.BLOCK)):
+        qnorm = re.sub(r"\s+", "", state["question"].lower())
+        if ("dashboard_stats" in state["agent"].tool_catalog and "2012-03-01" <= day <= "2012-06-27"
+                and any(k in qnorm for k in ("几点", "小时", "逐时", "每小时", "日内"))):
+            validated = dict(validated, tool="dashboard_stats",
+                             params=dict(metric="hourly", date=day, date_from_ordinal=True))
+            reasons.append("ordinal_hourly")
+        elif params.get("date") != day:
+            params["model_original_date"] = params.pop("date", None)
+            params.update(date=day, date_from_ordinal=True)
+            reasons.append("ordinal_date")
+    analysis = state["plan"].get("analysis")
+    if analysis:
+        try:
+            validated["analysis"] = result_tools.Analysis.model_validate(analysis).model_dump()
+        except ValidationError:
+            # A malformed optional step cannot invalidate the primary query.
+            reasons.append("invalid_analysis")
+            validated["analysis_invalid"] = True
+    return validated
 
 
 def repair_plan(state: UnifiedState) -> Dict[str, Any]:
@@ -761,62 +944,45 @@ def repair_plan(state: UnifiedState) -> Dict[str, Any]:
             history=state.get("history") or [],reply_context=reply_state.planner_context(state))
         return {"plan": plan, "error": None, "attempts": int(state.get("attempts") or 0) + 1}
     except Exception as exc:
-        return {"error": {"code": "planner_unavailable", "message": str(exc),
+        return {"plan": {}, "error": {"code": "planner_unavailable", "message": str(exc),
                           "fault_type": _fault_type(exc),
                           "exception_type": type(exc).__name__},
                 "attempts": int(state.get("attempts") or 0) + 1}
 
 
 def route_after_validate(state: UnifiedState) -> str:
-    error = state.get("error") or {}
-    repairable = error.get("code") not in ("planner_unavailable", "low_confidence", "needs_user")
-    if error and repairable and int(state.get("attempts") or 0) < 2:
-        return "repair_plan"
-    if not error and state.get("output"):
-        return "present"
-    if not error and (state.get("validated") or {}).get("intent_type") == "road_week":
-        return "road_decision"
-    if not error and state.get("turn"):
-        return "structured_turn"
-    if not error and state.get("jobs"):
-        return "execute_task"
-    if not error and state.get("messages"):
-        return "read_result"
-    if not error and (state.get("validated") or {}).get("intent_type") in reply_state.INTENTS:
-        return "conversation"
-    return "execute"
+    return (state.get("bound_task") or state["decision"]).route
 
 
 def handle_conversation(state: UnifiedState) -> Dict[str, Any]:
     """A read-only branch. Editing a reply must not run the data pipeline."""
-    proposal = state.get("plan") or {}
-    spec = reply_state.Presentation.model_validate(proposal)
-    validated = dict(state["validated"], **spec.model_dump(), detail=proposal.get("detail","normal"))
-    if validated["intent_type"] == "revise_reply":
-        validated["format"] = reply_state.resolve_format(validated)
-    out = state["agent"]._unified_dispatch(dict(state, validated=validated))
+    validated = state["decision"].validated
+    out = state["agent"]._unified_dispatch(state)
     trace = out.setdefault("trace", {})
     trace.setdefault("intent_plan",validated)
     trace.setdefault("query_executed",False)
     trace["reply_context_supplied"] = bool(state.get("previous_reply"))
-    return {"output":out, "validated":validated}
+    return {"output":out}
 
 
 def execute(state: UnifiedState) -> Dict[str, Any]:
     output = state["agent"]._unified_dispatch(state)
     result = {"output": output}
-    analysis = (state.get("plan") or {}).get("analysis")
-    if output.get("tool")=="observed_speed" and re.search(r"最快|最高时速|fastest|best time",state["question"],re.I) and not re.search(r"最慢|最低|slowest",state["question"],re.I):
-        analysis = dict(view="hours",op="max")
-    if ((state.get("validated") or {}).get("intent_type") == "query_tool"
+    decision = state.get("decision")
+    validated = (decision.validated if decision else state.get("validated")) or {}
+    if (validated.get("intent_type") == "query_tool"
             and (output.get("trace") or {}).get("query_executed")
             and output.get("tool") in ("compare_periods", "dashboard_stats", "observed_speed")):
         # Bind against the *new* materialized result. Old views must never
         # fill a missing column or a missing row on the new card.
         views = result_tools.project(output)
         previous = (state["last"].get("result") or {}).get("analysis")
+        # Direct node callers may supply a draft without a graph decision.
+        analysis = (validated if decision else state.get("plan") or {}).get("analysis")
         analysis = result_tools.derive_request(analysis, views, state["question"], previous)
         if not analysis:
+            if validated.get("analysis_invalid"):
+                output["trace"]["analysis_status"] = "unavailable"
             return result
         try:
             spec = result_tools.bind(analysis, views, state["question"])
@@ -834,6 +1000,8 @@ def analysis_note(lang):
 
 
 def present(state):
+    decision = state.get("decision")
+    validated = (decision.validated if decision else state.get("validated")) or {}
     if state.get("messages"):
         msg = state["messages"][-1]
         if "output" in state:
@@ -859,16 +1027,27 @@ def present(state):
                    result=result, result_id=rid, synth_via="verified-facts", planner_status="ok",
                    tool_status="ok" if ok else "failed",
                    trace=dict(tool="analyze_result", source_result_id=rid, query_executed=False,
-                              intent_plan=state["validated"], tool_status=msg.status))
+                              intent_plan=validated, tool_status=msg.status))
     else:
         out = state["output"]
-        detail = (state.get("plan") or {}).get("detail")
+        detail = validated.get("detail")
         text = None if out.get("answer") else result_tools.summary(out, state["lang"], detail, state["question"])
         if text and not out.get("answer"):
             out = dict(out, answer=text, synth_via="verified-facts")
     if (out.get("result") or {}).get("kind")=="road_week" and out.get("via")=="road-decision":
         from engine.road_answer import compose
-        out = compose(state,out)
+        from engine.window_comparison import project
+        out = project(state,out) or compose(state,out)
+        delivery=(validated.get("road") or {}).get("delivery") or {}
+        if delivery.get("form","normal") in ("normal","text") and not any(
+            delivery.get(k) for k in ("chars","sentences","lines","fields")):
+            from engine.paragraphs import paragraphs
+            out["answer"]=paragraphs(out["answer"],state["lang"])
+    elif (out.get("via") in ("conversation","knowledge","result-analysis")
+          and validated.get("format", "auto") == "auto"
+          and validated.get("intent_type") != "revise_reply" and out.get("answer")):
+        from engine.paragraphs import paragraphs
+        out["answer"]=paragraphs(out["answer"],state["lang"])
     if (out.get("trace") or {}).get("analysis_status") == "unavailable":
         out["answer"] += "\n\n" + analysis_note(state["lang"])
     if state.get("views") and (out.get("result") or {}).get("kind") == "intent_clarify":
@@ -883,16 +1062,24 @@ def measured(node_name, fn):
     # Keep only timing and machine-readable codes. No prompts, responses or credentials.
     def invoke(state):
         start = monotonic()
-        result = fn(state)
+        result = control.invoke(state, node_name, fn)
         event = dict(node=node_name, ms=round((monotonic()-start)*1000))
         error = result.get("error") or {}
         if error:
             detail = error.get("validation_error")
             event["error"] = (detail if isinstance(detail,dict) else error).get("code")
         if result.get("plan"):
-            name = result["plan"].get("tool")
-            if isinstance(name, str) and (name in intent_planner.TOOL_PARAMS or name == "analyze_result"):
-                event["proposed_tool"] = name
+            event.update(intent_decision.labels(result["plan"], "proposed"))
+        if result.get("decision"):
+            event.update(result["decision"].trace())
+        emitted=result.get("output") or {}
+        if emitted:
+            record=emitted.get("trace") or {}
+            event["recomputed"]=bool(record.get("query_executed"))
+            event["actions_proposed"]=len(emitted.get("actions") or [])
+            if node_name=="present":
+                event["writer_rejections"]=len(record.get("writer_errors") or [])
+                event["has_answer"]=bool((emitted.get("answer") or "").strip())
         return dict(result, events=state.get("events", []) + [event])
     return invoke
 
@@ -902,26 +1089,49 @@ def after_task(state):
         return "repair_plan"
     if state.get("output"):
         return "present"
-    if len(state["groups"]) < len(state["jobs"]):
+    frame = state.get("frame")
+    if len(state["groups"]) < (len(frame._jobs) if frame else len(state["jobs"])):
         return "execute_task"
     return "merge_results"
 
 
 def structured_turn(state):
     from engine.turns import process
-    return {"output":process(state,state["turn"])}
+    turn = state["turn"]
+    if "bound_map_action" in state["decision"].reasons:
+        from engine.turns import fail
+        local = state["agent"]._local
+        ctx = local.action_context
+        if (not ctx or ctx.get("invalid_reference") or
+                ctx.get("result_id") != state["last"].get("result_id")):
+            return {"output":fail(state,"target conflict")}
+        response = local.action_executor(state["question"],ctx,{"action":"open_map","arguments":{}})
+        for action in response.get("actions",[]):
+            if ((turn.ui.day and action.get("date")!=turn.ui.day.isoformat()) or
+                    (turn.ui.sensor and action.get("sensor_id")!=turn.ui.sensor)):
+                return {"output":fail(state,"target conflict")}
+        return {"output":response}
+    return {"output":process(state,turn)}
 
 
 def _compile():
-    from engine.road_decision import decide
+    from engine import sample_evidence
     graph = StateGraph(UnifiedState)
-    graph.add_node("road_decision", measured("road_decision", decide))
+    graph.add_node("sample_evidence",measured("sample_evidence",sample_evidence.execute))
+    graph.add_edge("sample_evidence","present")
+    graph.add_node("road_decision", measured("road_decision", task_control.execute_road))
     graph.add_edge("road_decision", "present")
     graph.add_node("structured_turn", measured("structured_turn", structured_turn))
     graph.add_edge("structured_turn", "present")
     graph.add_node("load_context", measured("load_context", load_context))
     graph.add_node("model_plan", measured("model_plan", model_plan))
-    graph.add_node("validate", measured("validate", validate))
+    validation = measured("validate", validate)
+
+    def commit(state):
+        update = control.commit_update(state, validation(state))
+        return Command(update=update, goto=update["frame"].task.route)
+
+    graph.add_node("validate", commit, destinations=tuple(intent_decision.ROUTES))
     graph.add_node("repair_plan", measured("repair_plan", repair_plan))
     graph.add_node("conversation", measured("conversation", handle_conversation))
     graph.add_node("execute", measured("execute", execute))
@@ -936,8 +1146,6 @@ def _compile():
     graph.add_edge(START, "load_context")
     graph.add_edge("load_context", "model_plan")
     graph.add_edge("model_plan", "validate")
-    graph.add_conditional_edges("validate", route_after_validate,
-                                ["repair_plan", "execute", "read_result", "execute_task", "conversation", "present","structured_turn","road_decision"])
     graph.add_edge("conversation", "present")
     graph.add_edge("repair_plan", "validate")
     graph.add_conditional_edges("execute", lambda s: "read_result" if s.get("messages") else "present",
@@ -966,29 +1174,15 @@ def run_unified(agent, question, lang="zh", road_context=None):
         "road_context": road_context, "signals": agent._signals(question),
     }
     state = _COMPILED.invoke(initial,config={"recursion_limit":32})
+    state = state["frame"].inputs(state, "publish")
     out = state["output"]
     trace = out.setdefault("trace", {})
-    actions = out.get("actions") or []
-    body = out.pop("_data_answer", "")
+    from engine.turn_effects import finalize
+    finalize(state, out)
+    if state.get("bound_task"):
+        trace["task_contract"] = state["frame"].trace()
     result = out.get("result") or {}
-    if (not actions and out.get("via")=="day-map" and result.get("kind")=="daily_speed_map"
-            and result.get("date") and result.get("available") and result.get("show_map")):
-        from uuid import uuid4
-        rid = out.setdefault("result_id",uuid4().hex[:16])
-        body = out["answer"]
-        out["actions"] = actions = [dict(type="open_map", tool="daily_slowest_sensor",
-                                        date=result["date"],result_id=rid,action_id=uuid4().hex)]
-    if actions:
-        approved = len(actions)==1 and (actions[0]["type"]==state.get("confirmed_action") or action_plan.authorized(
-            agent.llm, question, actions[0]["type"], condition=trace.get("condition"),
-            context=state.get("last"), command=actions[0],
-            geographic=actions[0]["type"]=="open_map" and bool(actions[0].get("date"))))
-        trace["action_authorized"] = approved
-        if not approved:
-            out["actions"] = []
-            out.pop("action_plan", None)
-            out["answer"] = body or {"zh":"未执行界面操作。","en":"No action taken.","vi":"Không thực hiện thao tác."}[state["lang"]]
-    act = (state.get("plan") or {}).get("act")
+    act = state["decision"].proposal.get("act")
     if act in dialogue.ACTS:
         trace["dialogue_act"] = act
     if result.get("kind")=="road_week":

@@ -19,7 +19,10 @@ class Scope(BaseModel):
     end: date | None = None
     weekdays: tuple[int, ...] = ()
     hours: tuple[int, int] | None = None
+    whole_window: bool = False
+    quantity_ranges: tuple[tuple[int, int], ...] = ()
     sensor: str | None = None
+    sensor_reference: bool = False
     sensors: tuple[str,...] = ()
     roads: tuple[str, ...] = ()
     mean: bool = False
@@ -29,6 +32,9 @@ class Scope(BaseModel):
     follow_road: str | None = None
     relative: bool = False
     issue: Literal["date", "time", "subject", "filter"] | None = None
+    # Preserve the legacy slot name while distinguishing missing precision,
+    # incompatible evidence and time expressions outside the supported grammar.
+    time_issue: Literal["ambiguous", "contradictory", "unparsed"] | None = None
 
     @property
     def bounds(self):
@@ -46,6 +52,40 @@ class Scope(BaseModel):
             or self.sensors
             or self.roads
         )
+
+    def bind_population(self, question, last, context=None, history=()):
+        """A single road selection cannot implicitly become a network mean."""
+        if (not self.start or self.start != self.end or not self.mean or self.issue
+                or self.sensor or self.sensors or self.site_count
+                or self.roads or self.follow_road or observations.NETWORK.search(question)
+                or last.get("tool") != "weekly_diagnosis"):
+            return self
+        result = last.get("result") or {}
+        selected = (result.get("road_context") or {}).get("selected") or []
+        if len(selected) != 1:
+            return self
+        unresolved = self.model_copy(update={"sensor_reference": True, "issue": "subject"})
+        context = context or {}
+        rid = last.get("result_id")
+        rows = [r for r in result.get("items", []) if r.get("name") == selected[0]]
+        if (len(rows) != 1 or context.get("invalid_reference")
+                or context.get("result_id") not in (None, rid)
+                or last.get("displayed_result_id") not in (None, rid)
+                or last.get("road_unresolved") or last.get("pending_scope")):
+            return unresolved
+        # Only the current card's displayed answer can select a member. Never
+        # take a number from the question history, a model plan or a hidden row.
+        head = last.get("answer_head") or ""
+        message = history[-1] if history else {}
+        text = message.get("content") or ""
+        meta = message.get("presentation") or {}
+        if (not head or message.get("role") != "assistant" or meta.get("truncated")
+                or meta.get("kind") != "road_week" or " ".join(text.split())[:160] != head):
+            return unresolved
+        ids = set(observations.SENSOR.findall(text))
+        if len(ids) != 1 or not ids.issubset(rows[0].get("site_ids") or []):
+            return unresolved
+        return self.model_copy(update={"sensor": ids.pop(), "sensor_reference": True})
 
     def follow(self, question, previous):
         """Only a filter-only reply can inherit a verified calculation."""
@@ -210,6 +250,8 @@ class Scope(BaseModel):
         return None
 
     def profile(self, agent, question, lang):
+        if self.sensor_reference and not self.sensor:
+            return sensor_clarification(self, lang)
         if not self.mean or not self.start or self.start != self.end or self.roads:
             return None
         previous = (agent._last_get() or {}).get("result") or {}
@@ -246,6 +288,17 @@ class Scope(BaseModel):
         return out
 
 
+def sensor_clarification(scope, lang):
+    from engine.dialogue import ask_for_slot
+
+    out = ask_for_slot(scope, lang)
+    out["answer"] = {
+        "en": "Which sensor do you mean? Please provide its six-digit ID.",
+        "vi": "Bạn muốn tra cứu cảm biến nào? Vui lòng cung cấp mã gồm sáu chữ số.",
+    }.get(lang, "请提供要查询的六位测点编号。")
+    return out
+
+
 def clarification(reason, lang):
     prompts = {
         "date": "请指定 METR-LA 覆盖期内的日期或起止日期（2012-03-01 至 06-27）。相对日期需要明确参照。",
@@ -275,6 +328,110 @@ _HOUR_UNIT = r"(?:点(?!位|号)|时(?!段|间))"
 _CLOCK = re.compile(rf"(?<!\d)(?<!\d[.:])(\d{{1,2}})(?:{_HOUR_UNIT}|:(\d\d))(?!\d)")
 _CLOCK_LINK = r"\s*(?:到|至|[-~–—]|to|đến)\s*(?:凌晨|早上|上午|下午|晚上|中午|傍晚|晚间)?\s*"
 
+_HOUR_WORDS = "zero one two three four five six seven eight nine ten eleven twelve".split()
+_NAMED_HOURS = {"noon": 12, "midnight": 0}
+_NUMBER = r"(?:\d{1,2}|noon|midnight|" + "|".join(_HOUR_WORDS) + r")"
+_PART = r"(?:morning|afternoon|evening)"
+_MERIDIEM = r"[ap]\.?\s?m\b\.?"
+
+
+# A number takes its dimension from its unit, even with intervening
+# modifiers. An unmarked quantity must not be promoted to a clock interval.
+_QUANTITY_UNIT = re.compile(
+    r"\s*(?:[a-z-]+\s+){0,3}(?:mph|km/h|miles?|kilometers?|seconds?|minutes?|hours?|"
+    r"days?|weeks?|months?|years?|readings?|samples?|vehicles?|observations?|"
+    r"sensors?|stations?|sites?|points?|roads?|groups?|pairs?|records?)\b"
+)
+_WINDOW_UNIT = re.compile(
+    r"\b(?:whole|full|entire|combined|overall)\s+(?:(?:\d+|[a-z]+)[ -]hours?\s+)?"
+    r"(?:period|interval|window|span|duration|range|day)\b"
+    r"|(?:整个|全部|完整|合并)(?:时段|区间|窗口)|\b(?:cả|toàn bộ)\s+khung giờ\b"
+)
+
+
+def _endpoint(key):
+    return (
+        rf"(?P<h{key}>{_NUMBER})(?::(?P<m{key}>\d\d))?"
+        rf"(?:\s*(?P<p{key}>{_MERIDIEM}))?(?![a-z0-9]|\.\d|:\d)"
+    )
+
+
+# Tokenize a clock interval as a unit. A shared day part can precede or
+# follow the endpoints, whereas two explicit meridiems apply independently.
+_EN_CLOCK = re.compile(
+    rf"(?<![a-z0-9:])(?<!\d[./-])"
+    rf"(?:(?P<before>{_PART})\b[, ]+)?"
+    rf"(?:(?P<intro>between|from|at)\s+)?{_endpoint(0)}"
+    rf"(?:\s*(?P<link>to|until|and|or|[-–—])\s*{_endpoint(1)})?"
+    rf"(?:\s+(?:in\s+)?(?:the\s+)?(?P<after>{_PART})\b)?"
+)
+
+
+def _english_clocks(text):
+    """Normalize exact clocks only. Unqualified numbers are not time evidence."""
+    issue = None
+    quantities = []
+
+    def normalize(m):
+        nonlocal issue
+        intro, link = m["intro"], m["link"]
+        parts = {v for v in (m["before"], m["after"]) if v}
+        indexes = range(2 if link else 1)
+        values = [m[f"h{i}"] for i in indexes]
+        named = any(v in _NAMED_HOURS for v in values)
+        marked = m["p0"] or m["p1"] or parts or named
+        if not marked and intro != "at" and not (
+                link in ("and", "to", "until", "or") and intro in ("between", "from")):
+            return m[0]
+        # Do not turn a calendar day or a measured quantity into a clock.
+        if not intro and not m["before"] and re.search(r"\b(?:"
+                + "|".join(_MONTHS) + r")\s+$", text[:m.start()]):
+            return m[0]
+        hours = [int(v) if v.isdigit() else _NAMED_HOURS[v] if v in _NAMED_HOURS
+                 else _HOUR_WORDS.index(v) for v in values]
+        has_minutes = any(m[f"m{i}"] for i in indexes)
+        if not marked and not has_minutes and _QUANTITY_UNIT.match(text[m.end():]):
+            if link:
+                quantities.append(tuple(hours))
+            return m[0]
+        if intro == "at" and not marked and not has_minutes and re.match(
+                r"[-/]\d", text[m.end():]):
+            return m[0]
+        if link == "or" or (link == "and" and intro != "between"):
+            issue = "ambiguous"
+            return m[0]
+        if (not link and intro == "between") or len(parts) > 1:
+            issue = "ambiguous"
+            return m[0]
+        if not marked and 0 < min(hours) and max(hours) <= 12 and not has_minutes:
+            issue = "ambiguous"
+            return m[0]
+        part = next(iter(parts), None)
+        suffix = "a" if part == "morning" else "p" if part else None
+        clocks = []
+        for i, h in enumerate(hours):
+            if values[i] in _NAMED_HOURS:
+                if m[f"p{i}"] or m[f"m{i}"] or parts:
+                    issue = "contradictory"
+                    return m[0]
+                if i and h == 0:
+                    h = 24
+                clocks.append(f"{h:02}:00")
+                continue
+            explicit = m[f"p{i}"] or m[f"p{1-i}"]
+            period = explicit[0] if explicit else suffix
+            if ((explicit and (not 1 <= h <= 12 or (suffix and period != suffix)))
+                    or (suffix == "a" and h > 12) or (suffix == "p" and h == 0)):
+                issue = "contradictory"
+                return m[0]
+            if period and 1 <= h <= 12:
+                h = h % 12 + 12 * (period == "p")
+            clocks.append(f"{h:02}:{m[f'm{i}'] or '00'}")
+        return " to ".join(clocks)
+
+    normalized = _EN_CLOCK.sub(normalize, text)
+    return normalized, issue, tuple(quantities)
+
 
 def _normalize_clocks(q):
     """Normalize clock tokens before both calendar masking and hour extraction."""
@@ -283,6 +440,10 @@ def _normalize_clocks(q):
     q = re.sub(rf"(?<=[\d{_CN_DIGITS}])\s+(?={_HOUR_UNIT})", "", q)
     q = re.sub(r"(?<=\d)\s*:\s*(?=\d{2}(?!\d))", ":", q)
     q = re.sub(rf"({_HOUR_UNIT})\s*整", r"\1", q)
+    # A demonstrative and cardinal quantify locations, unless the unit
+    # continues into a timestamp or the first endpoint of an interval.
+    q = re.sub(rf"([这那])([{_CN_DIGITS}\d]+)点(?![位号钟整半分到至\d{_CN_DIGITS}])",
+               r"\1\2测点", q)
     # Propagate the last endpoint's unit through a range, before converting
     # Chinese numerals. A date suffix or minutes cannot start a new range.
     return re.sub(
@@ -292,9 +453,40 @@ def _normalize_clocks(q):
     )
 
 
+# These constraints validate a population or a unit after planning. They
+# never dispatch a query or infer a sensor number.
+POINT_REFERENCE = re.compile(
+    r"(?:这|那|该|此)(?:个|一|座)?(?:测点|站点|传感器|点)|"
+    r"\b(?:this|that|the same) (?:station|sensor|site)\b|cảm biến (?:này|đó)", re.IGNORECASE
+)
+SPEED_UNIT = re.compile(r"车速|均速|速度|时速|\b(?:mph|speed)\b|tốc độ", re.IGNORECASE)
+PRESENT_DAY = re.compile(r"今天|今日|明天|\b(?:today|tomorrow)\b|hôm nay|ngày mai", re.IGNORECASE)
+_NEGATED = re.compile(r"(?:不要|不用|不看|别|排除|不是|not|except|không)(?:看|用|查|选| the)?\s*$", re.IGNORECASE)
+
+
+def affirmed(pattern, question):
+    """An explicitly rejected value is not a population change."""
+    return any(not _NEGATED.search(question[:m.start()]) for m in pattern.finditer(question))
+
+
+def presentation_text(question):
+    """Disambiguate a degree complement only within a formatting request.
+
+    Preserve bare clock replies, time markers, intervals, dates and numerals.
+    """
+    return re.sub(
+        rf"(?<=[\u4e00-\u9fff])(?<![{_CN_DIGITS}到至在从为成日号])"
+        r"(?<!凌晨)(?<!早上)(?<!上午)(?<!下午)(?<!晚上)(?<!中午)(?<!晚间)(?<!傍晚)"
+        r"一点儿?(?=[吧啊嘛呢呀]?\s*(?:[，。！？,.!?]|$))",
+        "些", question,
+    )
+
+
 def has_clock(question):
     """A clock-only follow-up can omit the metric."""
-    q = _normalize_clocks(unicodedata.normalize("NFKC", question))
+    q, issue, _ = _english_clocks(_normalize_clocks(unicodedata.normalize("NFKC", question).casefold()))
+    if issue:
+        return True
     return bool(_CLOCK.search(q) or re.search(rf"[{_CN_DIGITS}]+{_HOUR_UNIT}", q))
 
 
@@ -336,7 +528,7 @@ def weekday_filter(q):
     return tuple(sorted(keep)) if len(keep) < 7 else ()
 
 
-def extract(question, *, bind_clock=False):
+def extract(question, *, bind_clock=False, bind_view=False):
     q = unicodedata.normalize("NFKC", question).casefold()
     q = re.sub(r"五一(?=那天|当天|节当天|节那天)", "5月1日", q)
     q = _normalize_clocks(q)
@@ -347,24 +539,8 @@ def extract(question, *, bind_clock=False):
 
     # Whitespace between a numeral and its calendar unit is immaterial.
     q = re.sub(r"(?<=\d)\s+(?=[年月日号])|(?<=[年月])\s+(?=\d)", "", q)
-    # Convert 12-hour units before date extraction (e.g. "4-6 pm" is not April 6).
-    def clock12(m):
-        def to24(digits, period):
-            h = int(digits)
-            return (h % 12 + (12 if period == "pm" else 0)) if 1 <= h <= 12 else 99
-
-        end = to24(m[3], m[4])
-        if not m[1]:
-            return f"{end}:00"
-        start = to24(m[1], m[2] or m[4])
-        return f"{start}:00 to {end}:00"
-
-    q = re.sub(
-        r"(?<![\d:])(?:(\d{1,2})(?::00)?\s*(am|pm)?\s*(?:to|[-–])\s*)?"
-        r"(\d{1,2})(?::00)?\s*(am|pm)\b",
-        clock12,
-        q,
-    )
+    # Before date extraction, so an hour interval cannot become a calendar day.
+    q, clock_issue, quantities = _english_clocks(q)
     q = re.sub(
         r"([一二三四五六七八九十]+)月([一二三四五六七八九十]+)([号日])",
         lambda m: f"{cn2an.cn2an(m[1], 'smart')}月{cn2an.cn2an(m[2], 'smart')}日",
@@ -473,11 +649,17 @@ def extract(question, *, bind_clock=False):
             r"最(?!后一|末一)|最低|最高|哪个|排名|slowest|fastest|lowest|highest|几点|哪条", q
         )
     )
-    roads = tuple(road_search.query_choices(q)) if mean or day_constraints.explicit_day_order(q) else ()
-    if mean and re.search(r"市区|城区|市中心|downtown", q):
+    # The same location, identifier and clock constraints apply to every
+    # geographic product, even when no numerical aggregation is requested.
+    scoped = mean or bind_view
+    if bind_view:
+        roads = tuple(road_search.named_roads(q))
+    else:
+        roads = tuple(road_search.query_choices(q)) if mean or day_constraints.explicit_day_order(q) else ()
+    if scoped and re.search(r"市区|城区|市中心|downtown", q):
         return Scope(issue="subject", mean=True, start=start, end=end)
     if (
-        mean
+        scoped
         and not sensors
         and not roads
         and re.search(
@@ -497,19 +679,26 @@ def extract(question, *, bind_clock=False):
     hours = None
     clocks = list(_CLOCK.finditer(q))
 
-    def unclear_time():
+    def unclear_time(reason="unparsed"):
         return Scope(
             start=start,
             end=end,
+            weekdays=weekdays,
             sensor=sensors[0] if len(sensors)==1 else None,
             sensors=tuple(sensors) if len(sensors)>1 else (),
             roads=roads,
             mean=mean,
             issue="time",
+            time_issue=reason,
             relative=bool(_RELATIVE.search(q)),
         )
 
-    if mean and re.search(rf"[{_CN_DIGITS}]+{_HOUR_UNIT}|\d+\s*(?:am|pm)\b", q):
+    if clock_issue:
+        return unclear_time(clock_issue)
+    if (mean or bind_clock) and re.search(
+        rf"[{_CN_DIGITS}]+{_HOUR_UNIT}|\d+\s*{_MERIDIEM}|\b(?:half|quarter)\s+(?:past|to)\b"
+        r"|(?<!\d)\d{1,2}:\d(?!\d)|\d:\d\d:\d", q
+    ):
         return unclear_time()
     if re.search(
         rf"\d+{_HOUR_UNIT}\s*(?:半|[一三]刻|[\d{_CN_DIGITS}]+\s*分)|\d+\s*\.\s*\d+{_HOUR_UNIT}", q
@@ -529,13 +718,17 @@ def extract(question, *, bind_clock=False):
             ):
                 clocks = clocks[1:]
         inclusive_end = len(clocks)==2 and clocks[1][2]=="59"
-        if len(clocks) > 2 or any(m[2] not in (None, "00") for m in (clocks[:1] if inclusive_end else clocks)):
+        if len(clocks) > 2:
+            return unclear_time("ambiguous")
+        if any(int(m[1]) > 24 or int(m[2] or 0) > 59 for m in clocks):
+            return unclear_time("contradictory")
+        if any(m[2] not in (None, "00") for m in (clocks[:1] if inclusive_end else clocks)):
             return unclear_time()
         if len(clocks) == 2 and not re.fullmatch(
             _CLOCK_LINK,
             q[clocks[0].end() : clocks[1].start()],
         ):
-            return unclear_time()
+            return unclear_time("ambiguous")
         h = [int(m[1]) for m in clocks]
         markers = re.findall(r"凌晨|早上|上午|下午|晚上|傍晚|中午|晚间|早高峰|晚高峰", q)
         # A single disambiguator also applies when supplied after the clock.
@@ -545,13 +738,17 @@ def extract(question, *, bind_clock=False):
             markers = re.findall(r"凌晨|早上|上午|下午|晚上|傍晚|中午|晚间|早高峰|晚高峰", part)
             if markers:
                 period = markers[-1]
+            if period in ("凌晨", "早上", "上午", "早高峰") and h[i] > 12:
+                return unclear_time("contradictory")
             if period in ("下午", "晚上", "傍晚", "晚间", "中午", "晚高峰") and h[i] < 12:
+                if h[i] == 0:
+                    return unclear_time("contradictory")
                 h[i] += 12
         hours = (h[0], h[1] + int(inclusive_end) if len(h) > 1 else h[0] + 1)
         if not 0 <= hours[0] < hours[1] <= 24:
-            return unclear_time()
-    elif mean and re.search(r"早高峰|晚高峰|上午|下午|早上|晚上|傍晚|morning|afternoon|evening", q):
-        return unclear_time()
+            return unclear_time("contradictory")
+    elif (scoped or bind_clock) and re.search(r"早高峰|晚高峰|上午|下午|早上|晚上|傍晚|凌晨|morning|afternoon|evening", q):
+        return unclear_time("ambiguous")
     site_count = None
     if re.search(r"最慢|最低|slowest|lowest", q) and re.search(r"测点|传感器|监测点|探头|的点|sensors?", q):
         m = re.search(r"([一二两三四五六七八九十]+|[0-9]{1,3})\s*(?:个|sensors?)", q)
@@ -564,6 +761,8 @@ def extract(question, *, bind_clock=False):
         end=end,
         weekdays=weekdays,
         hours=hours,
+        whole_window=bool(_WINDOW_UNIT.search(q)),
+        quantity_ranges=quantities,
         mean=mean,
         site_count=site_count,
         sensor=sensors[0] if len(sensors)==1 else None,

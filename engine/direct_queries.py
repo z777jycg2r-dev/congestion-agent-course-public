@@ -49,17 +49,24 @@ def resolve(agent, question, signals, lang, road_context, safe_only=False, bound
     # A server checkpoint takes precedence over stale browser state.
     draft = last.get("road_search") or road_context
     if agent.ds.source == "METR-LA" and "chicago_query" not in agent.tool_catalog:
-        guard = _la_scope(agent, question, signals, lang, last, draft)
+        guard = _la_scope(agent, question, signals, lang, last, draft, boundary_only=boundary_only)
         if guard:
             return guard
+    if agent.ds.source == "METR-LA":
+        from engine import query_scope
+        context = getattr(getattr(agent, "_local", None), "action_context", None)
+        scope = query_scope.extract(question)
+        if scope.mean and last.get("tool") == "weekly_diagnosis":
+            scope = scope.bind_population(question, last, context, agent._history())
+        if scope.sensor_reference and not scope.sensor:
+            return query_scope.sensor_clarification(scope, lang)
     if boundary_only:
         return None
     # Explicit offline mode uses the same calendar and observation constraints.
     # A failed or required model must never trigger this path.
     if (agent.ds.source == "METR-LA" and not safe_only and not agent._llm_enabled()
             and os.getenv("REQUIRE_MODEL") != "1" and not draft):
-        from engine import query_scope
-        scope = query_scope.extract(question).follow(question, last.get("result"))
+        scope = scope.follow(question, last.get("result"))
         if last and not last.get("pending_day") and not scope.issue:
             from engine import dialogue
             scope = dialogue.resolve(dict(plan={}, question=question, scope=scope, last=last, signals=signals))
@@ -82,30 +89,11 @@ def resolve(agent, question, signals, lang, road_context, safe_only=False, bound
                         synth_via="deterministic", answer=agent._dashboard_answer(question, result),
                         result=agent._trim("dashboard_stats", result),
                         trace=dict(result.get("_trace") or {}, query_executed=True))
-    # Resolve exact dated observations before any planner can substitute the
-    # weekly hour-only map. The same typed tools run in both model modes.
-    if agent.ds.source == "METR-LA" and not signals.get("hard_refusal"):
-        dated_map = agent._answer_map_date_scope(question, lang)
-        if dated_map:
-            return dated_map
-        site = _dated_site(agent, question, signals, lang)
-        if site:
-            return _record(agent, question, site)
-        day = agent.sensor_hour_date(question, signals)
-        if day:
-            out = SpeedPlan(Metric.SLOWEST, day, show_map=bool(signals.get("map"))).run(
-                agent.ds, lang)
-            return _record(agent, question, out)
+    observation = dated_observation(agent, question, signals, lang)
+    if observation:
+        return observation
     if safe_only:
-        # Resolution of named road candidates and outstanding slots belongs to
-        # RoadFlow. Free-form questions still pass to the model planner.
-        if not day_constraints.explicit_day_order(question):
-            road = road_search.respond(agent, question, draft, lang)
-            if road:
-                return _record(agent, question, road)
-            if not draft and (last.get("pending_day") or (last.get("result") or {}).get("date")):
-                return _record(agent, question, observations.resolve(agent, question, signals, lang))
-        return None
+        return bound_observation(agent, question, signals, lang, last, draft)
     note = knowledge.answer(
         question, lang=lang, last=last, llm=agent.llm if agent._llm_enabled() else None
     )
@@ -134,7 +122,69 @@ def resolve(agent, question, signals, lang, road_context, safe_only=False, bound
     return _record(agent, question, out)
 
 
-def _la_scope(agent, question, signals, lang, last, draft):
+def dated_observation(agent, question, signals, lang):
+    # Resolve exact dated observations before any planner can substitute the
+    # weekly hour-only map. The same typed tools run in both model modes.
+    if agent.ds.source == "METR-LA" and not signals.get("hard_refusal"):
+        dated_map = agent._answer_map_date_scope(question, lang)
+        if dated_map:
+            return dated_map
+        site = _dated_site(agent, question, signals, lang)
+        if site:
+            return _record(agent, question, site)
+        day = agent.sensor_hour_date(question, signals)
+        if day:
+            out = SpeedPlan(Metric.SLOWEST, day, show_map=bool(signals.get("map"))).run(
+                agent.ds, lang)
+            return _record(agent, question, out)
+    return None
+
+
+def bound_observation(agent, question, signals, lang, last, draft):
+    """Resolve a named road or an outstanding observation slot, never a leaderboard."""
+    # Resolution of named road candidates and outstanding slots belongs to
+    # RoadFlow. Free-form questions still pass to the model planner.
+    if not day_constraints.explicit_day_order(question):
+        road = road_search.respond(agent, question, draft, lang)
+        if road:
+            return _record(agent, question, road)
+        if not draft and (last.get("pending_day") or (last.get("result") or {}).get("date")):
+            return _record(agent, question, observations.resolve(agent, question, signals, lang))
+    return None
+
+
+def recover(agent, question, signals, lang, state):
+    """A failed planner can resume a typed observation or report a hard boundary.
+
+    No default-period ranking or generic map matching. A server-owned pending
+    date may still be filled, but it cannot authorize browser navigation.
+    """
+    last = agent._last_get() or {}
+    draft = last.get("road_search")
+    boundary = resolve(agent, question, signals, lang, draft, safe_only=True, boundary_only=True)
+    if boundary:
+        return boundary
+    scope = state["scope"]
+    if scope.hours or scope.problem({"tool": None}) or signals.get("hard_refusal"):
+        return None
+    if not draft and last.get("pending_map"):
+        return _pending_map(agent, question, lang)
+    if not day_constraints.explicit_day_order(question):
+        observation = dated_observation(agent, question, signals, lang)
+        if observation:
+            return observation
+    return bound_observation(agent, question, signals, lang, last, draft)
+
+
+def _pending_map(agent, question, lang):
+    parsed = road_search.date_reply(question)
+    if not parsed:
+        return None
+    day = road_search._date_string(parsed, agent.ds.meta["raw_time_range"])
+    return agent._observed_map(question, day, lang)
+
+
+def _la_scope(agent, question, signals, lang, last, draft, *, boundary_only=False):
     """Keep scope and dated playback independent of the language-model service."""
     first, end = [v[:10] for v in agent.ds.meta["raw_time_range"]]
     q = re.sub(r"\s+", "", question).rstrip("。?？!")
@@ -202,11 +252,8 @@ def _la_scope(agent, question, signals, lang, last, draft):
             f"Observations end on {end}. No future traffic service is connected.",
             f"Dữ liệu kết thúc vào {end}. Không có dịch vụ dự báo tương lai.",
         )
-    if not draft and last.get("pending_map") and road_search.date_reply(q):
-        day = road_search._date_string(
-            road_search.date_reply(q), agent.ds.meta["raw_time_range"]
-        )
-        out = agent._observed_map(question, day, lang)
+    if not boundary_only and not draft and last.get("pending_map") and road_search.date_reply(q):
+        out = _pending_map(agent, q, lang)
         if not out["result"]["available"]:
             return boundary(
                 "intent_clarify",
@@ -242,6 +289,8 @@ def _la_scope(agent, question, signals, lang, last, draft):
             pending_map=True,
             needs_user=True,
         )
+    if boundary_only:
+        return None
     if re.fullmatch(
         r"(?:请问)?(?:哪条路(?:这周|本周)|W1比W0哪条路)恶化最严重", q, re.I
     ):

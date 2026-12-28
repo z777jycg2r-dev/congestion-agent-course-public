@@ -97,7 +97,7 @@ def analyze_time_slots_tool(dataset, road_ids=None, granularity="hour"):
     }
 
 
-def predict_traffic(dataset, road_id, horizon_min=15, model_version="persistent"):
+def predict_traffic(dataset, road_id, horizon_min=15, model_version="persistent", *, evaluation=None):
     """短时预测。model_version 仅接受基线；其它明确拒绝（不编造）。"""
     if model_version not in _AVAILABLE_FORECAST_MODELS:
         return {
@@ -111,7 +111,7 @@ def predict_traffic(dataset, road_id, horizon_min=15, model_version="persistent"
                             {"road_id": road_id, "horizon_min": horizon_min,
                              "model_version": model_version}, dataset),
         }
-    ev = evaluate_forecast(dataset, road_id)
+    ev = evaluation if evaluation is not None else evaluate_forecast(dataset, road_id)
     if "error" in ev:
         return {"road_id": road_id, "supported": False, "rejection": ev["error"],
                 "_trace": _trace("predict_traffic",

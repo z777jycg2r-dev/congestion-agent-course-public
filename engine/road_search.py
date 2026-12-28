@@ -71,6 +71,12 @@ def query_choices(question):
         q,
     ):
         return []
+    return named_roads(q, fuzzy=True)
+
+
+def named_roads(question, *, fuzzy=False):
+    """Entity binding is independent of a request for speed or a search."""
+    q = unicodedata.normalize("NFKC", question or "").casefold()
     groups = hourly_speed.road_groups()
     names = []
     q = re.sub(r"(?<![a-z])fwy(?![a-z])", "freeway", q)
@@ -82,7 +88,7 @@ def query_choices(question):
     for alias, labels in _ALIASES.items():
         if not alias.isdigit() and alias in q:
             names.extend(labels)
-    if not names:
+    if not names and fuzzy:
         # Fuzzy matching proposes candidates only. Require a distinctive road token.
         index = {name.casefold(): name for name in groups if not name.isdigit()}
         generic = {

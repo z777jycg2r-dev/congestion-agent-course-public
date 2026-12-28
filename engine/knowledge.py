@@ -7,6 +7,7 @@ i18n（2026-12-13）：译文由 LLM 生成初稿后固化在此，不运行时�
 import inspect
 import json
 import re
+import sqlite3
 from html import escape
 from urllib.parse import quote
 
@@ -155,6 +156,16 @@ _UI = {
                   "vi": "dữ liệu thiếu, nguồn dữ liệu, pha tín hiệu"},
     "search_btn": {"zh": "搜索", "en": "Search", "vi": "Tìm"},
     "none": {"zh": "没有匹配条目。", "en": "No matching entries.", "vi": "Không có mục phù hợp."},
+    "no_source": {
+        "zh": "知识库中没有找到足以核实这个问题的来源。",
+        "en": "I couldn't find a source in the knowledge base that supports an answer to this question.",
+        "vi": "Tôi không tìm thấy nguồn nào trong kho kiến thức đủ để xác minh câu trả lời.",
+    },
+    "unavailable": {
+        "zh": "暂时无法检索知识库，未能核实答案。",
+        "en": "The knowledge base is temporarily unavailable, so I couldn't verify an answer.",
+        "vi": "Hiện không thể tra cứu kho kiến thức nên tôi chưa xác minh được câu trả lời.",
+    },
     "pair": {"zh": "请指明要比较的两个知识主题。", "en": "Please name both topics to compare.",
              "vi": "Vui lòng nêu rõ hai chủ đề cần so sánh."},
     "all": {"zh": "全部资料", "en": "All notes", "vi": "Tất cả"},
@@ -216,9 +227,18 @@ def source(key):
     return inspect.getsource(fn) if fn else None
 
 
-def search(q):
+def _rank(q):
     from engine.retrieval import rank
-    return [x["key"] for x in rank(q,NOTES) if x["score"]>=.36] if q.strip() else list(NOTES)
+
+    try:
+        return rank(q, NOTES) if q.strip() else []
+    except (OSError, sqlite3.Error):
+        # A failed index read is distinct from a successful search with no match.
+        return None
+
+
+def search(q):
+    return [x["key"] for x in (_rank(q) or []) if x["score"] >= .36] if q.strip() else list(NOTES)
 
 
 def export_help(text):
@@ -323,7 +343,7 @@ def _response(terms, lang, last, llm, hits, keys, *, comparison=False):
     texts = {key: _text(NOTES[key], lang) for key in keys}
     body, keys, mode = grounded.compose(terms, texts, lang, last, llm, comparison=comparison)
     if not body:
-        prompt = ui("pair" if comparison else "none", lang)
+        prompt = ui("pair" if comparison else "no_source", lang)
         body = f"{prompt} [{ui('all', lang)}](/knowledge?lang={lang})"
     citations = [{"id": key, "href": NOTES[key]["href"]} for key in keys]
     trace = {
@@ -340,11 +360,20 @@ def _response(terms, lang, last, llm, hits, keys, *, comparison=False):
             "via": "knowledge-search", "synth_via": mode, "trace": trace}
 
 
+def _unavailable(lang):
+    out = _response("", lang, {}, None, [], [])
+    out["answer"] = ui("unavailable", lang)
+    out["trace"].update(retrieval="unavailable", composition="retrieval_unavailable")
+    out["synth_via"] = "retrieval_unavailable"
+    return out
+
+
 def compare(question, previous_sources=(), lang="zh", llm=None):
     """Compare two named cards or resolve one side from a caller-selected prior ID."""
-    from engine.retrieval import rank
-
-    hits = [row for row in rank(question, NOTES) if row["topic"]]
+    ranked = _rank(question)
+    if ranked is None:
+        return _unavailable(norm_lang(lang))
+    hits = [row for row in ranked if row["topic"]]
     named = [row["key"] for row in hits]
     if isinstance(previous_sources, str):
         previous_sources = [previous_sources]
@@ -400,25 +429,74 @@ def references_weekly_method(question):
                 and not re.search(r"\bW[01]\b|ΔC", question, re.I))
 
 
-def answer(question, lang="zh", last=None, llm=None, *, previous_sources=None, contextual=False):
-    from engine.retrieval import named_topics, rank
+def answer(question, lang="zh", last=None, llm=None, *, previous_sources=None, contextual=False, quotation=False):
+    """Only a committed knowledge turn owns its no-source response.
 
-    semantic = contextual and llm is not None and bool(question.strip())
+    In discovery mode None lets a different tool handle the question.
+    """
+    lang = norm_lang(lang)
+    out = _answer(question, lang, last, llm, previous_sources, contextual, quotation)
+    if out is None and contextual:
+        return _response(question, lang, {}, None, [], [])
+    return out
+
+
+def _local_publication(terms, lang, ranked, texts, diagnostics, *, quotation):
+    """An unverified draft cannot donate its sources or erase an independent local hit."""
+    first = ranked[0] if ranked else None
+    confirmed = first and (first.get("topic") or (
+        first.get("matched") and first["score"] >= .40))
+    keys = [first["key"]] if confirmed else []
+    out = _response(terms, lang, {}, None, ranked[:3], keys)
+    out["trace"].update(diagnostics)
+    if not keys:
+        return out
+    key = keys[0]
+    body = texts[key][1]
+    out["result"]["passages"] = {key: body}
+    if quotation:
+        from engine.retrieval import tokens
+
+        # Only an original statement can survive a failed edit. Never extract the
+        # user's command, model prose, or a number from an unaudited draft.
+        words = set(tokens(terms))
+        excerpts = [line for line in grounded._sentences(body)
+                    if words.intersection(tokens(line)) and grounded._plain_sentence(line, True)]
+        label = {
+            "zh": "改写未通过核验，可查阅原文",
+            "en": "Unverified rewrite, original text",
+            "vi": "Bản sửa chưa được xác minh, nguyên văn",
+        }[lang]
+        link = f"[{texts[key][0]}](/knowledge?lang={lang}#{key})"
+        if len(excerpts) == 1:
+            out["answer"] = f"{label} · {excerpts[0]} {link}"
+        else:
+            out["answer"] = f"{label} · {link}"
+    out["trace"]["composition"] = out["synth_via"] = "verified-card-fallback"
+    return out
+
+
+def _answer(question, lang, last, llm, previous_sources, contextual, quotation=False):
+    from engine.retrieval import named_topics
+
+    semantic = contextual and (llm is not None or quotation) and bool(question.strip())
     terms = lookup_terms(question)
+    direct = terms is not None
     if terms is None and semantic:
         terms = question.strip()
     if terms is None:
         return None
-    lang=norm_lang(lang)
     explicit=bool(_REQUEST.match(question.strip()) or _REQUEST_EN.match(question.strip()))
-    last=last or {}
-    if grounded.is_comparison(terms) and (
+    last = {} if quotation else (last or {})
+    if not quotation and grounded.is_comparison(terms) and (
         _REFERENCE.search(terms) or previous_sources or len(named_topics(terms[:420])) >= 2
     ):
         prior = last.get("knowledge_sources", ()) if previous_sources is None else previous_sources
         return compare(terms, prior, lang, llm)
     if semantic:
-        ranked = rank(terms, NOTES) if terms else []
+        ranked = _rank(terms)
+        if ranked is None:
+            return _unavailable(lang)
         required = next((row["key"] for row in ranked if row["topic"]), None)
         prior = last.get("knowledge_sources", ()) if previous_sources is None else previous_sources
         if isinstance(prior, str):
@@ -427,15 +505,21 @@ def answer(question, lang="zh", last=None, llm=None, *, previous_sources=None, c
                  if isinstance(prior, (list, tuple)) else [])
         texts = {key: _text(note, lang) for key, note in NOTES.items()}
         observation = grounded.observation_scope(last)
+        diagnostics = {}
         plan = grounded.contextual_answer(
             question, texts, lang, llm, required, prior,
             {row["id"]: row for row in measures.MEASURES}, observation=observation,
+            quotation=quotation, diagnostics=diagnostics,
         )
-        if plan is not None and (plan[0] or not observation):
+        if plan and plan[0]:
+            from engine.agent import _answer_text_language
+
+            if _answer_text_language(plan[1]) not in (None, lang):
+                diagnostics["publication"] = "wrong_language"
+                plan = None
+        if plan and plan[0]:
             keys, summary, compact, measure = plan
             out = _response(terms, lang, last, None, ranked[:3], keys)
-            if not keys:
-                return out
             # Keep evidence accessible independently of the prose and previous observations.
             if compact or observation:
                 links = [f"[{i}](/knowledge?lang={lang}#{k})" for i, k in enumerate(keys, 1)]
@@ -449,19 +533,22 @@ def answer(question, lang="zh", last=None, llm=None, *, previous_sources=None, c
             out["result"].update(sources=keys, passages={k: texts[k][1] for k in keys},
                                  citations=[{"id": k, "href": NOTES[k]["href"]} for k in keys])
             out["trace"].update(matched=keys, retrieval="semantic-cards",
-                                composition="model-grounded", measure=measure, observation=observation)
+                                composition="model-grounded", measure=measure, observation=observation,
+                                **diagnostics)
             out["synth_via"] = "model-grounded"
             return out
+        if plan is not None and not observation and not quotation:
+            # An explicit abstention is not a broken draft. Similarity alone
+            # must not turn an unsupported request into a positive answer.
+            out = _response(terms, lang, {}, None, ranked[:3], [])
+            out["trace"].update(diagnostics)
+            return out
+        if not observation or (direct and ranked and ranked[0].get("matched") and ranked[0]["score"] >= .40):
+            out = _local_publication(terms, lang, ranked, texts, diagnostics, quotation=quotation)
+            if observation:
+                out["trace"]["observation"] = observation
+            return out
         if observation:
-            # A rejected synthesis does not invalidate a direct local knowledge hit.
-            # Resolve it without session data to avoid replaying an observation.
-            if ranked and ranked[0].get("matched"):
-                local = answer(question, lang, previous_sources=previous_sources)
-                if local and local["result"]["sources"]:
-                    sources = local["result"]["sources"]
-                    local["result"]["passages"] = {k: texts[k][1] for k in sources}
-                    local["trace"]["observation"] = observation
-                    return local
             # Similarity alone cannot support a claim about the displayed record.
             out = _response(terms, lang, {}, None, ranked[:3], [required] if required else [])
             label = {
@@ -481,16 +568,16 @@ def answer(question, lang="zh", last=None, llm=None, *, previous_sources=None, c
                 out["result"]["passages"] = {required: texts[required][1]}
                 label += f" [1](/knowledge?lang={lang}#{required})"
             out["answer"] = label
-            out["trace"].update(observation=observation, composition="scope-abstain")
+            out["trace"].update(observation=observation, composition="scope-abstain", **diagnostics)
             out["synth_via"] = "scope-abstain"
             return out
-        # Invalid or unavailable synthesis can only fall back to legacy local cards.
-        return answer(question, lang, last, None, previous_sources=previous_sources)
     if not explicit and _FOLLOW_REASON.fullmatch(terms):
         if last.get("tool") not in ("daily_slowest_sensor","observed_speed"):
             return None
         terms="拥堵成因 车速骤降"
-    ranked=rank(terms, NOTES) if terms else []
+    ranked = _rank(terms)
+    if ranked is None:
+        return _unavailable(lang) if contextual or explicit else None
     if not explicit and (not ranked or ranked[0]["score"]<.40):
         return None
     hits = [row for row in ranked[:3] if row["score"] >= max(.35, ranked[0]["score"] * .62)]

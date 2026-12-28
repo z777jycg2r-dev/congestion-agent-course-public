@@ -22,11 +22,15 @@ def model():
 def ask(model):
     sid = uuid4().hex
 
-    def send(q, *, reply="", **fields):
+    def send(q, *, reply="", calendar_edit=None, **fields):
         model.llm.chat_json.side_effect = None
         model.llm.chat_json.return_value = {
             "request": {"task": "road_week", "road": fields}
         }
+        if calendar_edit:
+            # The independent date projection receives the user's words and
+            # an unsigned operand. The legacy planner cannot authorize it.
+            model.llm.chat_json.side_effect = [model.llm.chat_json.return_value, calendar_edit]
         model.llm.chat.return_value = reply
         out = model.answer(q, lang="zh", lang_mode="manual", session_id=sid)
         assert not out.get("actions")
@@ -72,7 +76,7 @@ def test_ordinal_survives_focus_and_presentation(ask):
     short = ask(
         "用一行重复路名",
         mode="follow",
-        operation="inspect",
+        scope_intent="inspect",
         delivery=dict(form="line"),
         reply=name,
     )
@@ -98,7 +102,7 @@ def test_remove_weekday_and_recover_from_invalid_time(ask):
     answer = ask(
         "取消星期限制，只看8点到9点",
         mode="follow",
-        operation="calculate",
+        scope_intent="calculate",
         weekdays=[],
         hours=[8, 9],
         limit=2,
@@ -181,7 +185,7 @@ def test_reset_does_not_import_road_names(ask):
     restored = ask(
         "回到全天重新排前两名",
         mode="follow",
-        operation="calculate",
+        scope_intent="calculate",
         focus="all",
         hours=[0, 24],
         limit=2,
@@ -265,7 +269,7 @@ def test_subset_and_full_list_are_distinct(ask):
     full = ask(
         "请把榜单展开，所有降速道路的名称和降幅",
         mode="follow",
-        operation="inspect",
+        scope_intent="inspect",
         focus="all",
         sections=["ranking"],
         delivery={"form": "table", "fields": ["road", "window_drop"]},
@@ -322,7 +326,7 @@ def test_sample_audit_reads_each_side_and_preserves_checkpoint(ask):
     audit = ask(
         "核对测点 " + " 和 ".join(sensors) + " 的配对样本",
         mode="follow",
-        operation="inspect",
+        scope_intent="inspect",
         samples=pairs,
     )
     assert audit["result"]["kind"] == "sample_audit"
@@ -349,7 +353,7 @@ def test_reset_quantity_does_not_choose_a_former_group(ask):
     out = ask(
         "恢复全天榜，给我三条路",
         mode="follow",
-        operation="calculate",
+        scope_intent="calculate",
         hours=[0, 24],
         reset_hours=True,
         selection_quote="三条路",
@@ -372,7 +376,7 @@ def test_literal_road_binds_prior_time_slice(ask):
     now = ask(
         f"17到18点那张表里写的「{road['name']}」有哪些测点？",
         mode="follow",
-        operation="inspect",
+        scope_intent="inspect",
         sections=["explain"],
     )["result"]
     assert now["road_context"]["hours"] == [17, 18]
@@ -448,7 +452,7 @@ def test_inspecting_an_hour_does_not_replace_the_parent_window(ask):
         "这条路七到八点的降幅为什么不计入峰时？",
         mode="follow",
         names=[road["name"]],
-        operation="inspect",
+        scope_intent="inspect",
         sections=["hours", "explain"],
     )
     assert inspected["result"]["road_context"]["hours"] == [7, 9]
@@ -555,6 +559,7 @@ def test_requested_fields_without_layout_are_bound_to_current_result(ask):
         "晚班十七至二十一时，去掉六月二十七日及其对应日，按降幅列前两组，只给路名和降幅",
         mode="latest",
         hours=[17, 21],
+        calendar_edit={"op":"subtract","quote":"去掉六月二十七日及其对应日"},
         exclude_dates=["2012-06-27"],
         sections=["ranking"],
         limit=2,
@@ -658,7 +663,8 @@ def test_multi_subject_preview_has_one_population_per_speed(ask):
     out = ask(
         "把最后一天和前周同一天去掉，前两条现在各是什么结果？",
         mode="follow",
-        operation="preview",
+        scope_intent="preview",
+        calendar_edit={"op":"subtract","quote":"把最后一天和前周同一天去掉"},
         exclude_dates=["2012-06-27"],
         ranks=[1, 2],
         sections=["explain"],
@@ -690,3 +696,49 @@ def test_action_catalog_requires_explicit_semantic_choice():
         )
         choice = _selection(state, Delivery(), {"advice"}, True, grouped=True)
         assert bool(choice.get("catalog_only")) == accepted
+
+
+@pytest.mark.parametrize("question,focus,extra", [
+    ("改成全天，只看 Hollywood Freeway 的结果", "all", {}),
+    ("Recalculate for this same road over the entire day.", "all",
+     {"selection_quote": "this same road"}),
+    ("把选中项按全天口径重排", "selected", {}),
+    ("沿用原来的对象，改为全天比较", "auto", {}),
+])
+def test_rank_window_reset_preserves_requested_road(ask, question, focus, extra):
+    first = ask("早七到九点降速榜", mode="latest", scope_intent="calculate",
+                hours=[7, 9], sections=["ranking"])["result"]["items"][0]
+    assert first["name"] == "Hollywood Freeway"
+    out = ask(question, mode="follow", scope_intent="calculate", focus=focus,
+              names=[first["name"]], hours=[0, 24], sections=["ranking"], **extra)
+    result = out["result"]
+    assert result["road_context"]["hours"] == [0, 24]
+    assert result["road_context"]["selected"] == [first["name"]]
+    assert [row["name"] for row in result["items"]] == [first["name"]]
+    assert result["items"][0]["drop"] < 0
+
+
+def test_rank_full_cohort_reset_keeps_new_filter_and_limit(ask):
+    old = ask("早七到九点的降速榜", mode="latest", scope_intent="calculate",
+              hours=[7, 9], sections=["ranking"])["result"]
+    out = ask("Re-rank all roads from 08:00 to 09:00, top 2.", mode="follow",
+              scope_intent="calculate", focus="all", names=[old["items"][0]["name"]],
+              limit=2, limit_quote="top 2", hours=[8, 9], sections=["ranking"])
+    result = out["result"]
+    assert result["road_context"]["hours"] == [8, 9]
+    assert result["road_context"]["selected"] == []
+    assert result["items"] == result["ranking"][:2]
+    assert [r["name"] for r in result["items"]] == ["Arroyo Seco Parkway", "Glendale Freeway"]
+
+
+def test_rank_reset_does_not_turn_preview_into_full_ranking(ask):
+    first = ask("早七到九点道路排名", mode="latest", scope_intent="calculate",
+                hours=[7, 9], sections=["ranking"])["result"]["items"][0]
+    trial = ask("临时按全天口径看刚才那条路", mode="follow", scope_intent="preview",
+                names=[first["name"]], focus="all", hours=[0, 24], sections=["ranking"])
+    assert trial["result"]["preview"]
+    assert [row["name"] for row in trial["result"]["items"]] == [first["name"]]
+    again = ask("原榜首位", mode="follow", scope_intent="inspect", ranks=[1], sections=["ranking"])
+    assert not again["trace"]["query_executed"]
+    assert again["result"]["road_context"]["hours"] == [7, 9]
+    assert again["result"]["items"] == [first]

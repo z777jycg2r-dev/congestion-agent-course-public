@@ -16,6 +16,65 @@ def append_snapshot(saved, snap):
     return prior[:1] + (prior[1:] + [snap])[-7:]
 
 
+def _materialize(ds, query, *, flexible=False):
+    snap = (verified_query.execute(ds, query, allow_short=True) if flexible
+            else verified_query.execute(ds, query))
+    snap.update(id=uuid4().hex[:16], selected=list(range(1, snap["scope"]["limit"] + 1)))
+    return snap
+
+
+def _extrema(ds, query, stat, source_ids, ledger):
+    """Commit only complete extrema. Keep the source window apart from each display bin."""
+    scope = query.model_dump(mode="json")
+    provenance = {"scope": scope, "stat": stat, "parents": source_ids}
+    results = []
+    for hour, row in verified_query.hourly_bins(scope, stat):
+        part = dict(scope, hours=[hour, hour + 1])
+        snap = dict(id=uuid4().hex[:16], dataset=ds.source, version=ds.version,
+                    cohort=1, scope=part, exclusions={}, selected=[1], rows=[row],
+                    hourly_analysis=provenance)
+        results.append(snap)
+        ledger = append_snapshot(ledger, snap)
+    return results, ledger
+
+
+def _hourly_snapshots(ds, partitions, prior, ledger):
+    """Read each bin independently. Commit the series only after every bin succeeds."""
+    series = []
+    created = []
+    for part in partitions:
+        if prior and part.model_dump(mode="json") == prior["scope"]:
+            snap = prior
+        else:
+            try:
+                snap = _materialize(ds, part)
+            except ValueError as exc:
+                if str(exc) == "no observations":
+                    raise ValueError("incomplete hours") from exc
+                raise
+            created.append(snap)
+        if len(snap["rows"]) != 1 or snap["selected"] != [1]:
+            raise ValueError("invalid hourly observation")
+        row = snap["rows"][0]
+        start, stop = part.hours
+        if (row.get("sensor") != part.sensor or row.get("day") != part.day.isoformat()
+                or row.get("hours") != f"{start:02}:00–{stop:02}:00"
+                or not row.get("count") or not isfinite(row["speed"])):
+            raise ValueError("mismatched hourly observation")
+        series.append(snap)
+    # Retain all parents of the current view (at most one day). The next
+    # independent write resumes the ordinary eight-snapshot retention policy.
+    keep = max(7, len(series))
+    prior_ids = {s["id"] for s in series}
+    saved = [s for s in ledger if s["id"] not in prior_ids]
+    if prior and prior["id"] in prior_ids:
+        saved.append(prior)
+    saved.extend(created)
+    first = ledger[0] if ledger else saved[0]
+    recent = [s for s in saved if s["id"] != first["id"]]
+    return series, [first, *recent[-keep:]]
+
+
 def bind_checkpoint(last, ds):
     """Project one verified sensor-hour into the edit ledger without requerying.
 
@@ -112,6 +171,8 @@ def context(last):
                 s["rows"][i - 1]["sensor"] for i in s["selected"][:20]
             ],
             "columns": s.get("columns"),
+            **({"hourly_analysis": s["hourly_analysis"]} if s.get("hourly_analysis") else {}),
+            **({"displayed_profile": s["profile"]["summary"]["sensor"]} if s.get("profile") else {}),
             "sensors": [r["sensor"] for r in s["rows"][:5]],
         }
         for i, s in enumerate(saved)
@@ -121,7 +182,7 @@ def context(last):
         + json.dumps(
             {
                 "snapshots": refs,
-                "last_comparison": (last.get("projection") or {}).get("parents"),
+                "last_comparison": (turn_state.displayed_comparison(last) or {}).get("parents"),
                 "pending": last.get("pending_scope"),
                 "pending_reason": last.get("pending_reason"),
                 "previous_comparison": last.get("linked_pair"),
@@ -154,6 +215,29 @@ def fail(state, reason, pending=None):
         "I cannot apply all conditions. Please check the date, sensor, hours or ranking.",
         "Không thể áp dụng đủ điều kiện. Vui lòng kiểm tra ngày, cảm biến, giờ hoặc xếp hạng.",
     )
+    if reason in ("missing hourly source", "ambiguous hourly source", "hourly speed needs date"):
+        text = local(state["lang"], "请指定要分析的测点或排名。查询实测车速还需要具体日期。",
+                     "Choose a sensor or rank. For measured speeds, specify the date as well.",
+                     "Chọn cảm biến hoặc thứ hạng. Để tra tốc độ thực đo, hãy cho biết ngày.")
+    if reason in ("ambiguous hourly subject", "conflicting hourly subjects", "missing hourly subject"):
+        text = local(state["lang"], "请选择一个测点，告诉我编号或排名。",
+                     "Which sensor? Give its ID or rank.",
+                     "Bạn muốn xem cảm biến nào? Hãy cho biết mã hoặc thứ hạng.")
+    if reason == "insufficient hours":
+        text = local(state["lang"], "当前范围内有数据的小时不足两个，请扩大时段。",
+                     "Fewer than two hours have data. Please extend the time window.",
+                     "Chưa đủ hai giờ có dữ liệu. Vui lòng mở rộng khung giờ.")
+    if reason in ("time:ambiguous", "time:contradictory", "time:unparsed"):
+        detail = {
+            "time:ambiguous": ("时段不唯一。", "The time is ambiguous.", "Khung giờ chưa rõ."),
+            "time:contradictory": ("时段条件有冲突。", "The hours conflict.", "Các giờ mâu thuẫn."),
+            "time:unparsed": ("无法核实该时间。", "I cannot verify that time.", "Không thể xác minh giờ đó."),
+        }
+        text = local(state["lang"], *detail[reason]) + local(
+            state["lang"], "请用 24 小时制注明整点起止时间。",
+            " Please give whole-hour endpoints on a 24-hour clock.",
+            " Vui lòng ghi giờ bắt đầu và kết thúc theo hệ 24 giờ, không có phút lẻ.",
+        )
     # A blocked action on an unresolved request must explain the actual
     # missing data, not invent a new slot problem or reuse the previous card.
     blocked = reason == "pending scope" and bool(state["last"].get("pending_scope"))
@@ -195,15 +279,19 @@ def check_bindings(state, scope, excluded=None):
         raise ValueError("day")
     if raw.start and scope.metric != "speed":
         raise ValueError("cannot substitute a weekly indicator for dated data")
+    if raw.issue == "time":
+        raise ValueError("time:" + (raw.time_issue or "unparsed"))
+    if not raw.hours and scope.hours and scope.hours in raw.quantity_ranges:
+        raise ValueError("unbound quantity as clock")
     if raw.hours and tuple(raw.hours) != scope.hours:
-        raise ValueError("hours")
+        raise ValueError("time:contradictory")
     if raw.sensors and set(raw.sensors) != set(scope.sensors):
         raise ValueError("sensor set mismatch")
     if raw.sensor and raw.sensor not in (scope.sensor, excluded, *scope.sensors):
         raise ValueError("sensor")
     if raw.weekdays and set(scope.weekdays) != set(raw.weekdays):
         raise ValueError("weekdays")
-    if raw.roads or raw.issue in ("subject", "filter", "time", "date"):
+    if raw.roads or raw.issue:
         raise ValueError("unsupported scope")
     if raw.site_count and scope.limit != raw.site_count:
         raise ValueError("limit")
@@ -282,8 +370,13 @@ def target(ui, snap, chosen):
         if ui.sensor or ui.position or scope.get("sensors"):
             raise ValueError("network map has no selected sensor")
         if hours:
-            return dict(type=action, tool="observed_speed", date=day,
-                        hour=hours[0], projection="hour")
+            return dict(
+                type=action,
+                tool="observed_speed",
+                date=day,
+                hour=hours[0],
+                projection="hour",
+            )
         return dict(type=action, tool="observed_speed", date=day, projection="daily")
     position = ui.position or chosen[0]
     if position > len(snap["rows"]):
@@ -392,7 +485,51 @@ def _weekly_map_info(state, plan):
     )
 
 
+def bound_layout(plan: Turn, question: str, metric: str):
+    """The query defines ranking. A secondary sort is a separate, evidenced edit.
+
+    Apply at execution, after both normal and repair paths have converged.
+    Reformatting an existing selection does not change the source order.
+    """
+    layout = plan.layout
+    if (
+        metric in ("w0", "w1", "delta")
+        and plan.op in ("query", "edit")
+        and layout.sort_by
+    ):
+        quote = (layout.sort_quote or "").strip()
+        if not quote or quote not in question:
+            return plan.model_copy(
+                update={"layout": layout.model_copy(update={"sort_by": None})}
+            )
+    return plan
+
+
+def presentation_plan(plan: Turn):
+    """A layout-only delta cannot restart the aggregate behind a projection."""
+    if (
+        plan.op == "edit"
+        and plan.source != "pending"
+        and not plan.change.model_fields_set
+        and plan.cohort == "inherit"
+        and not (plan.positions or plan.subject or plan.subjects or plan.excluded_quotes)
+        and plan.ui.mode in ("none", "forbid")
+        and plan.view in ("none", "auto")
+        and plan.layout.style != "auto"
+    ):
+        return plan.model_copy(update={"op": "reformat"})
+    return plan
+
+
 def process(state, plan: Turn):
+    if (plan.op == "reformat" and state.get("previous_reply")
+            and turn_state.explanation_anchor(state)
+            and not (plan.layout.columns or plan.layout.summary or plan.layout.with_gap)
+            and plan.layout.style in ("auto", "sentence", "lines")):
+        revision = turn_state.revision_plan(state, plan)
+        if revision:
+            plan = Turn(**revision["turn"], layout=plan.layout)
+    plan = presentation_plan(plan)
     agent = state["agent"]
     lang = state["lang"]
     last = state["last"]
@@ -419,6 +556,11 @@ def process(state, plan: Turn):
     pending = last.get("pending_scope")
     excluded = None
     condition = None
+    series = None
+    start_only = plan.layout.hour_label == "start"
+    hourly_window = None
+    analysis = None
+    projection = turn_state.displayed_comparison(last)
     try:
         if plan.op == "ui" and plan.ui.mode in ("ask", "forbid"):
             if plan.ui.detail == "cancel":
@@ -434,18 +576,58 @@ def process(state, plan: Turn):
                 and plan.ui.mode == "ask"
                 and last.get("tool") == "weekly_diagnosis"
             ):
+                # An explicit observation date outranks a stale weekly
+                # topic. A capability question performs no read or action.
+                from engine import dialogue as map_dialogue
+                requested = query_scope.extract(state["question"], bind_clock=True)
+                if (requested.start and requested.start == requested.end and not requested.issue
+                        and not requested.roads and not requested.sensors
+                        and not requested.relative and not requested.sensor
+                        and (not requested.hours or requested.hours[1] - requested.hours[0] == 1)
+                        and not any(state.get("signals", {}).get(k) for k in map_dialogue.READ_BLOCK)):
+                    day = requested.start.isoformat()
+                    period = f" {requested.hours[0]:02}:00" if requested.hours else ""
+                    answer = local(lang,
+                        f"{day}{period} 在单日地图的历史范围内，可查看测点小时均速。缺测点显示灰色。",
+                        f"The daily map covers {day}{period}. It shows hourly sensor speeds. Missing readings are gray.",
+                        f"Bản đồ theo ngày hỗ trợ {day}{period}. Màu xám biểu thị thiếu số liệu tốc độ.")
+                    return _information(plan, "daily_map_scope", answer, ui_mode="ask")
                 return _weekly_map_info(state, plan)
         raw = turn_state.evidence_scope(state, plan)
-        if (plan.ui.target == "map" and plan.ui.mode in ("execute", "ask")
-                and not raw.hours and not raw.issue and not plan.excluded_quotes):
-            # Single clocks can omit the metric in UI requests, as in dialogue.resolve.
-            timed = query_scope.extract(state["question"], bind_clock=True)
-            if timed.hours or timed.issue == "time":
-                raw = raw.model_copy(update={"hours": timed.hours, "issue": timed.issue})
+        evidence_text = state["question"]
+        if plan.op == "reformat":
+            evidence_text = query_scope.presentation_text(evidence_text)
+            if evidence_text != state["question"]:
+                raw = query_scope.extract(evidence_text, bind_clock=True)
+        if (
+            (plan.op in ("gap", "subtract", "compare", "query", "edit", "reformat", "read", "hours")
+             or (plan.ui.target == "map" and plan.ui.mode in ("execute", "ask")))
+            and not raw.hours
+            and not raw.issue
+            and not plan.excluded_quotes
+        ):
+            # A concrete hour may appear without an explicit metric.
+            timed = query_scope.extract(evidence_text, bind_clock=True)
+            # A period label alone cannot silently inherit yesterday's hour.
+            # Existing explicit ranges and comparison labels are checked below.
+            missing_period = (plan.op == "edit" and not plan.change.hours)
+            if timed.hours or (timed.issue == "time" and (
+                    missing_period or timed.time_issue != "ambiguous"
+                    or query_scope.has_clock(state["question"]))):
+                raw = raw.model_copy(
+                    update={"hours": timed.hours, "issue": timed.issue,
+                            "time_issue": timed.time_issue}
+                )
         required = view_query(state, plan, raw)
         fresh = required is not None or plan.op in ("query", "edit")
+        hourly_request = plan.op == "hours" or (plan.op == "read" and plan.view == "weekly_profile")
         if plan.op == "info":
-            return _information(plan, plan.info, turn_state.information(state, plan))
+            evidence = {}
+            answer = turn_state.information(state, plan, trace=evidence)
+            out = _information(plan, plan.info, answer, **evidence)
+            if evidence.get("composition"):
+                out["synth_via"] = evidence["composition"]
+            return out
         if fresh:
             prior = None
             if (
@@ -454,10 +636,16 @@ def process(state, plan: Turn):
                 and not (plan.source == "active" and pending)
             ):
                 prior = lookup(state, plan.source)
+            selection = None
+            if (prior and plan.op == "edit" and plan.source == "active"
+                    and projection and projection.get("grain") == "hour"):
+                if prior["id"] not in projection["parents"]:
+                    raise ValueError("detached series")
+                selection = turn_state.series_scope(state, projection)
             base, query = (
                 ({}, required)
                 if required is not None
-                else turn_state.bind_edit(plan, prior, pending)
+                else turn_state.bind_edit(plan, prior, pending, selection=selection, hours=raw.hours)
             )
             pending = query.model_dump(mode="json")
             if (
@@ -487,13 +675,30 @@ def process(state, plan: Turn):
                 raw.sensor if query.complete_pairs and not query.sensor else None
             )
             check_bindings(dict(state, scope=raw), query, membership)
-            snap = verified_query.execute(agent.ds, query)
+            flexible = (
+                query.metric != "speed"
+                and not raw.site_count
+                and (plan.op == "edit" or plan.view == "weekly_rank")
+            )
+            partitions = turn_state.hourly_partition(
+                plan, query, prior, raw, inherited=selection is not None and query.metric == "speed"
+            )
+            if partitions:
+                series, ledger = _hourly_snapshots(agent.ds, partitions, prior, ledger)
+                snap = ledger[-1]
+            else:
+                snap = _materialize(agent.ds, query, flexible=flexible)
+                ledger = append_snapshot(ledger, snap)
             if membership and membership not in query.sensors:
                 excluded = snap["exclusions"].get(membership)
                 if not excluded:
                     raise ValueError("sensor")
-            snap.update(id=uuid4().hex[:16], selected=list(range(1, query.limit + 1)))
-            ledger = append_snapshot(ledger, snap)
+        elif hourly_request:
+            snap = turn_state.hourly_source(state, plan.source)
+        elif (plan.op == "reformat" and "source" not in plan.model_fields_set
+              and not projection and last.get("tool") == "verified_query"
+              and last.get("displayed_result_id")):
+            snap = lookup(state, last["displayed_result_id"])
         else:
             # The displayed projection can contain two distinct source cards.
             # Resolve its own lineage below. Explicit active means only the latest query.
@@ -512,6 +717,8 @@ def process(state, plan: Turn):
             else plan.positions or snap["selected"]
         )
         subject = plan.subject or (plan.change.sensor if plan.op == "explain" else None)
+        if hourly_request:
+            subject = subject or raw.sensor
         if plan.op == "explain":
             subject = subject or raw.sensor
             if subject and raw.sensor == subject and not plan.positions:
@@ -520,7 +727,7 @@ def process(state, plan: Turn):
             subject
             and not excluded
             and not fresh
-            and not (snap["scope"]["complete_pairs"] and plan.op == "read")
+            and not (snap["scope"]["complete_pairs"] and plan.op == "read" and not hourly_request)
         ):
             positions = [
                 i for i, r in enumerate(snap["rows"], 1) if r["sensor"] == subject
@@ -546,6 +753,23 @@ def process(state, plan: Turn):
         rows = select(snap, positions)
         scope = snap["scope"]
         metric = scope["metric"]
+        weekly_peak = False
+        if hourly_request:
+            population = turn_state.hour_population(state, plan, raw, snap, rows, projection)
+            if metric != "speed":
+                if plan.op == "hours" and (plan.stat != "max" or metric == "w0"):
+                    raise ValueError("unsupported weekly statistic")
+                weekly_peak = True
+                plan = plan.model_copy(update={"op": "read", "stat": None,
+                    "view": "none" if plan.view == "none" else "weekly_profile"})
+        profile_replay = bool(plan.op == "reformat" and snap.get("profile")
+                              and (not plan.layout.columns or "hours" in plan.layout.columns))
+        showing_profile = profile_replay or weekly_peak or (
+            plan.op in ("read", "query", "edit") and plan.view == "weekly_profile"
+        )
+        if showing_profile and metric == "speed":
+            raise ValueError("weekly profile requires weekly data")
+        plan = bound_layout(plan, state["question"], metric)
         if (
             (fresh or excluded)
             and scope["complete_pairs"]
@@ -559,6 +783,15 @@ def process(state, plan: Turn):
                 update={"columns": ["sensor", metric, "pairs"]}
             )
             plan = plan.model_copy(update={"layout": layout})
+        replay = (plan.op == "reformat" and projection
+                  and (plan.source == "displayed" or "source" not in plan.model_fields_set)
+                  and not plan.subject)
+        if series:
+            scope = query.model_dump(mode="json")
+        elif replay and projection.get("grain") == "hour":
+            scope = turn_state.series_scope(state, projection)
+            if plan.layout.grain == "window":
+                raise ValueError("window mean requires a query")
         if not fresh and plan.op in ("read", "reformat", "ui", "explain"):
             if raw.sensors and set(raw.sensors) != {
                 r["sensor"] for r in (candidates if plan.extreme else rows)
@@ -570,16 +803,8 @@ def process(state, plan: Turn):
                 raise ValueError("stale day")
             # A reformat of a stored comparison may name its two time
             # windows. It does not need a third concrete time filter.
-            projection_only = (
-                plan.op == "reformat"
-                and last.get("projection")
-                and (
-                    plan.source == "displayed" or "source" not in plan.model_fields_set
-                )
-                and not plan.subject
-            )
-            if raw.issue in ("date", "subject") or (
-                raw.issue == "time" and not projection_only and plan.op != "explain"
+            if raw.issue and not (
+                replay and raw.time_issue == "ambiguous" and not query_scope.has_clock(state["question"])
             ):
                 raise ValueError("unresolved constraints")
             if raw.hours and list(raw.hours) != scope["hours"]:
@@ -596,34 +821,58 @@ def process(state, plan: Turn):
         parents = [snap["id"]]
         scopes = [scope] * len(rows)
         actions = []
-        projection = last.get("projection")
-        if (
-            plan.op == "reformat"
-            and projection
-            and (plan.source == "displayed" or "source" not in plan.model_fields_set)
-            and not plan.subject
-        ):
+        if series:
+            parents = [s["id"] for s in series]
+            scopes = [s["scope"] for s in series]
+            rows = [s["rows"][0] for s in series]
+            hourly_window = list(query.hours or (0, 24))
+            if (plan.layout.grain is None and not plan.layout.labels
+                    and "hour_label" not in plan.layout.model_fields_set):
+                start_only = True
+            answer = turn_view.project(rows, metric, plan.layout, lang, start_only=start_only)
+        elif replay:
             parents = projection["parents"]
-            scopes = [lookup(state, ref)["scope"] for ref in parents]
+            sources = [lookup(state, ref) for ref in parents]
+            scopes = [s["scope"] for s in sources]
             metric = scopes[0]["metric"]
-            scope = scopes[0]
+            if projection.get("grain") != "hour":
+                scope = scopes[0]
+                if raw.hours and any(not turn_state.matches_period(raw, x) for x in scopes):
+                    raise ValueError("changed comparison hours")
             rows = projection["items"]
+            if (len(rows) != len(sources) or len(set(parents)) != len(parents)
+                    or projection.get("compared_scopes", scopes) != scopes
+                    or any(r not in s["rows"] for r, s in zip(rows, sources))):
+                raise ValueError("stale projection")
             if raw.start and any(s["day"] != raw.start.isoformat() for s in scopes):
                 raise ValueError("changed comparison date")
-            answer = turn_view.project(rows, metric, plan.layout, lang)
+            if projection.get("grain") == "hour":
+                hourly_window = projection["window"]
+                if "hour_label" not in plan.layout.model_fields_set:
+                    start_only = projection.get("hour_label") == "start"
+            answer = turn_view.project(rows, metric, plan.layout, lang, start_only=start_only)
         elif plan.op == "hours":
-            if (
-                raw.start
-                and raw.start.isoformat() != scope["day"]
-                or raw.sensor
-                and raw.sensor != scope["sensor"]
-                or raw.hours
-            ):
-                raise ValueError("changed hourly scope")
-            rows = verified_query.hourly(scope, plan.stat)
+            if plan.stat == "spread" and plan.ui.mode == "execute":
+                raise ValueError("two hourly targets")
+            if plan.source == "active" and projection and projection.get("grain") == "hour":
+                parents = projection["parents"]
+            extrema, ledger = _extrema(agent.ds, population, plan.stat, parents, ledger)
+            fresh = True
+            snap = extrema[-1]
+            analysis = snap["hourly_analysis"]
+            scope = snap["scope"] if len(extrema) == 1 else analysis["scope"]
+            rows = [s["rows"][0] for s in extrema]
+            scopes = [s["scope"] for s in extrema]
+            parents = [s["id"] for s in extrema]
+            positions = [1]
             answer = turn_view.project(rows, metric, plan.layout, lang)
             if plan.stat == "spread":
                 answer = turn_view.gap(*rows, metric, plan.layout, lang)
+        elif showing_profile:
+            # The profile renderer owns these columns. A weekly aggregate
+            # cannot validate or format a derived hourly field.
+            answer = ""
+            ledger = [dict(s, selected=positions) if s["id"] == snap["id"] else s for s in ledger]
         elif plan.op == "ui":
             answer = ""
         elif plan.op == "explain" and excluded:
@@ -648,6 +897,10 @@ def process(state, plan: Turn):
                             "relative comparison needs a single dated sensor"
                         )
                     derived = Change(offset=plan.compare_offset).resolve(scope)
+                    # Validate the planned period before querying an adjacent day.
+                    turn_state.check_operands(
+                        raw, [scope, derived.model_dump(mode="json")], rows
+                    )
                     other = verified_query.execute(agent.ds, derived)
                     other.update(id=uuid4().hex[:16], selected=[1])
                     # The derived observation is a comparison operand. Keep
@@ -664,6 +917,7 @@ def process(state, plan: Turn):
                 parents.append(other["id"])
                 scopes = [scope, other["scope"]]
                 rows = [rows[0], select(other, other["selected"])[0]]
+                turn_state.check_operands(raw, scopes, rows)
                 # Multiple dates for a time window are distinct observations.
                 # A reference to a period alone cannot choose between them.
                 if (
@@ -706,9 +960,8 @@ def process(state, plan: Turn):
                             return out
             if len(rows) != 2:
                 raise ValueError("need two references")
-            if raw.sensors and set(raw.sensors) != {r["sensor"] for r in rows}:
-                raise ValueError("operand mismatch")
             if len(parents) == 1:
+                turn_state.check_operands(raw, scopes, rows)
                 ledger = [
                     dict(s, selected=positions) if s["id"] == snap["id"] else s
                     for s in ledger
@@ -744,7 +997,12 @@ def process(state, plan: Turn):
                 else s
                 for s in ledger
             ]
-        if plan.layout.sort_by and plan.op not in ("gap", "subtract", "ui"):
+        if not fresh and not showing_profile and plan.layout.grain == "hour" and any(
+            s["metric"] != "speed" or not s.get("hours")
+            or s["hours"][1] != s["hours"][0] + 1 for s in scopes
+        ):
+            raise ValueError("hourly data unavailable in this projection")
+        if not showing_profile and plan.layout.sort_by and plan.op not in ("gap", "subtract", "ui"):
             key = {"value": (metric,), "sensor": ("sensor",), "time": ("day", "hours")}[
                 plan.layout.sort_by
             ]
@@ -763,8 +1021,8 @@ def process(state, plan: Turn):
                     dict(s, selected=positions) if s["id"] == snap["id"] else s
                     for s in ledger
                 ]
-            answer = turn_view.project(rows, metric, plan.layout, lang)
-        if plan.layout.style == "sentence" and plan.op in (
+            answer = turn_view.project(rows, metric, plan.layout, lang, start_only=start_only)
+        if not showing_profile and plan.layout.style == "sentence" and plan.op in (
             "query",
             "edit",
             "read",
@@ -800,17 +1058,28 @@ def process(state, plan: Turn):
             parents.append(prior["id"])
             scopes.append(prior["scope"])
             rows = [rows[0], previous[0]]
-            delta = rows[0][metric] - rows[1][metric]
-            direction = (
-                local(lang, "比上次快", "Faster by", "Nhanh hơn")
-                if delta > 0
-                else local(lang, "比上次慢", "Slower by", "Chậm hơn")
-            )
-            answer += "\n" + (
-                f"{direction} {abs(delta):.{plan.layout.digits if plan.layout.digits is not None else 2}f} mph"
-                if delta
-                else local(lang, "与上次相同。", "Unchanged.", "Không đổi.")
-            )
+            # Distinguish the operands even for a compact value layout. The
+            # prior observation may be later than the edited one.
+            changed = [k for k in ("day", "hours") if rows[0].get(k) != rows[1].get(k)]
+            if not changed:
+                raise ValueError("unqualified comparison")
+            labels = [" ".join(row[k] for k in changed) for row in rows]
+            digits = plan.layout.digits if plan.layout.digits is not None else 2
+            gap = turn_view.gap(*rows, metric, plan.layout.model_copy(update={
+                "style": "sentence", "digits": digits, "with_unit": False,
+            }), lang)
+            if rows[0][metric] == rows[1][metric]:
+                relation = local(lang, "与 {} 相同", "equal to {}", "bằng {}")
+            else:
+                faster = rows[0][metric] > rows[1][metric]
+                if plan.layout.summary and faster != (plan.layout.summary == "higher"):
+                    labels.reverse()
+                    faster = not faster
+                relation = (
+                    local(lang, "比 {} 更快", "faster than {}", "nhanh hơn {}")
+                    if faster else local(lang, "比 {} 更慢", "slower than {}", "chậm hơn {}")
+                )
+            answer += f"\n{labels[0]} {relation.format(labels[1])} · {gap}"
         if plan.layout.check_tie:
             if len(rows) != 2:
                 raise ValueError("need two ranks")
@@ -833,6 +1102,37 @@ def process(state, plan: Turn):
                 f"\n\n{excluded['sensor']} · {excluded['pairs']}/{excluded['possible']} · "
                 + local(lang, "已排除", "Excluded", "Đã loại")
             )
+        # A projection reads the bound snapshot. It never changes the set
+        # of sensors that a subsequent ranking/filter edit applies to.
+        detail = None
+        if showing_profile:
+            from engine.visualizations.weekly import weekly_profile
+            from engine.visualizations import profile_text
+
+            if len(rows) != 1:
+                raise ValueError("one sensor required")
+            if profile_replay:
+                if snap["profile"]["summary"]["sensor"] != rows[0]["sensor"]:
+                    raise ValueError("detached weekly profile")
+                profile_data = snap["profile"]
+            else:
+                detail = profile_data = weekly_profile(agent.ds, rows[0]["sensor"], scope)
+            answer = profile_text(profile_data, lang, plan.layout.style, layout=plan.layout)
+        if detail:
+            profile = dict(
+                summary=detail["summary"],
+                datasets={"hourly": detail["datasets"]["hourly"]},
+            )
+            ledger = [
+                dict(s, profile=profile) if s["id"] == snap["id"] else s for s in ledger
+            ]
+        elif not showing_profile and plan.op in ("explain", "read", "reformat") and snap.get("profile"):
+            ledger = [
+                {k: v for k, v in s.items() if k != "profile"}
+                if s["id"] == snap["id"]
+                else s
+                for s in ledger
+            ]
         body = answer
         if plan.ui.mode in ("execute", "ask", "forbid") and (
             plan.op == "ui" or plan.ui.mode == "execute"
@@ -898,7 +1198,7 @@ def process(state, plan: Turn):
                         "Chỉ định vị. Bản đồ hiển thị tốc độ từng giờ.",
                     )
                 if action.get("projection") == "hour" and not action.get("sensor_id"):
-                    msg = f'{action["date"]} {action["hour"]:02}:00 · ' + local(
+                    msg = f"{action['date']} {action['hour']:02}:00 · " + local(
                         lang,
                         "打开全网单日地图，突出显示该小时均速最低的测点。",
                         "Opening the network map with the slowest sensors for this hour highlighted.",
@@ -926,6 +1226,7 @@ def process(state, plan: Turn):
             compact = " ".join(r["sensor"] or "" for r in rows).strip()
             if (
                 len(compact) > plan.layout.max_chars
+                or hourly_window or detail or profile_replay or (plan.layout.columns and plan.layout.columns != ["sensor"])
                 or not compact
                 or plan.op not in ("read", "reformat", "query", "edit")
             ):
@@ -948,6 +1249,10 @@ def process(state, plan: Turn):
         "eligible": snap["cohort"],
         "format": plan.layout.style,
         "selected": positions,
+        **({"hourly_analysis": analysis} if analysis else {}),
+        **({"profile_summary": profile_data["summary"]} if showing_profile else {}),
+        **({"grain": "hour", "window": hourly_window,
+            "hour_label": "start" if start_only else "range"} if hourly_window else {}),
         **({"excluded": excluded} if excluded else {}),
     }
     if (
@@ -975,6 +1280,7 @@ def process(state, plan: Turn):
         "result_id": snap["id"],
         "via": "structured-turn",
         "_data_answer": body,
+        "_projection_data": detail,
         "synth_via": "verified-facts",
         "actions": actions,
         "result": result,
@@ -984,7 +1290,8 @@ def process(state, plan: Turn):
         "synthesis_status": "ok",
         "trace": {
             "intent_plan": plan.model_dump(mode="json", exclude_unset=True),
-            "query_executed": fresh or plan.op == "hours" or bool(plan.compare_offset),
+            "query_executed": fresh or bool(detail) or bool(plan.compare_offset),
+            **({"hourly_analysis": analysis} if analysis else {}),
             "condition": condition,
             "source_result_ids": parents,
             "applied_scope": scope,

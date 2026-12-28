@@ -473,3 +473,37 @@ def test_page_plan_with_concrete_slice_is_checked_as_a_bound_query(dataset, gran
         action, = out["actions"]
         assert (action["date"], action["hour"]) == ("2012-05-14", 15)
         assert action["result_id"] == out["result_id"]
+
+
+@pytest.mark.parametrize("grant", ["none", "open_map"])
+@pytest.mark.parametrize("proposal", [
+    dict(intent_type="query_tool",tool="visualize_map",params=dict(hour=9),confidence=.97),
+    dict(turn=dict(op="ui", ui=dict(target="map",mode="execute",day="2012-05-14"))),
+])
+def test_map_proposal_cannot_drop_a_dated_hour(dataset, grant, proposal):
+    model = Mock()
+    agent = TrafficAgent(dataset, llm=model)
+    model.chat_json.side_effect = [
+        proposal,
+        dict(grant=grant),
+    ]
+    out = agent.answer("请打开 2012 年 5 月 14 日下午三点的地图。", session_id=uuid4().hex)
+    assert out["trace"]["action_authorized"] == (grant == "open_map")
+    assert out["result"]["n_valid"] > 0
+    if grant == "none":
+        assert not out["actions"]
+    else:
+        action, = out["actions"]
+        assert (action["date"], action["hour"]) == ("2012-05-14", 15)
+        assert action["result_id"] == out["result_id"]
+
+
+def test_dated_map_consultation_does_not_reuse_weekly_index(dataset):
+    from engine.query_scope import extract
+    from engine.turn_plan import Turn
+    question="2012年4月21日上午十点的实测地图能看吗？"
+    state=dict(agent=SimpleNamespace(ds=dataset), lang="zh", last={"tool":"weekly_diagnosis"},
+               question=question, scope=extract(question), signals={})
+    out=turns.process(state,Turn(op="ui",ui=dict(mode="ask",target="map")))
+    assert "2012-04-21" in out["answer"] and "10:00" in out["answer"]
+    assert not out.get("actions") and not out["trace"]["query_executed"]

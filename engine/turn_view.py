@@ -12,6 +12,8 @@ LABELS = {
     "count": ("样本", "Readings", "Số mẫu"),
     "w1": ("W1 均值", "W1 mean", "TB W1"),
     "w0": ("W0 均值", "W0 mean", "TB W0"),
+    "paired_w1": ("配对 W1", "Paired W1", "Ghép W1"),
+    "paired_w0": ("配对 W0", "Paired W0", "Ghép W0"),
     "delta": ("增幅", "Change", "Mức tăng"),
     "pairs": ("有效配对", "Pairs", "Số cặp"),
 }
@@ -25,7 +27,7 @@ def value(row, key, digits):
     v = row.get(key)
     if v is None:
         raise ValueError("unavailable column")
-    if key not in ("w1", "w0", "delta", "speed"):
+    if key not in ("w1", "w0", "paired_w0", "paired_w1", "delta", "speed"):
         return str(v)
     if digits is None:
         digits = {"speed": 2, "delta": 4}.get(key, 3)
@@ -94,12 +96,18 @@ def explain(row, lang, focus="method"):
     )
 
 
-def project(rows, metric, layout: Layout, lang):
+def project(rows, metric, layout: Layout, lang, *, start_only=None):
     cols = layout.columns or (
         ["day", "hours", metric] if metric == "speed" else [metric]
     )
     if not layout.columns and rows[0].get("sensor"):
         cols = ["sensor", *cols]
+    if (metric == "delta" and len(rows) == 1 and layout.style == "auto"
+            and not layout.columns and not layout.labels and rows[0].get("sensor")
+            and all(rows[0].get(k) is not None for k in ("paired_w0", "paired_w1", "pairs"))):
+        # Default comparison cards show the common support and both operands.
+        # Scalar or user-specified projections keep their exact field contract.
+        cols = ["sensor", "w0", "w1", "delta", "pairs"]
     if (
         metric == "speed"
         and not layout.columns
@@ -113,8 +121,20 @@ def project(rows, metric, layout: Layout, lang):
         cols = [*cols, "count"]
     if layout.style == "value" and not layout.columns:
         cols = [metric]
+    # A delta decomposes only into its paired means. Keep standalone level
+    # rankings on their own valid samples, including when reading old cards.
+    if metric == "delta":
+        cols = ["paired_" + key if key in ("w0", "w1") else key for key in cols]
     headers = layout.labels or [local(lang, *LABELS[key]) for key in cols]
     values = [[value(row, key, layout.digits) for key in cols] for row in rows]
+    if start_only is None:
+        start_only = layout.hour_label == "start"
+    if start_only and "hours" in cols:
+        index = cols.index("hours")
+        if not layout.labels:
+            headers[index] = local(lang, "起始时间", "Start time", "Giờ bắt đầu")
+        for line in values:
+            line[index] = line[index].split("–", 1)[0]
     if any(len(h) > 32 or any(c in h for c in "\r\n|<>[]") for h in headers):
         raise ValueError("unsafe label")
     if layout.style == "table":
@@ -174,20 +194,6 @@ def paired_sentence(rows, scopes, metric, layout, lang):
         return None
     if not all(scope.get("metric") == metric for scope in scopes):
         return None
-    if metric == "speed":
-        # Different dates or subjects must retain their separate qualifiers.
-        if rows[0]["sensor"] != rows[1]["sensor"] or rows[0]["day"] != rows[1]["day"]:
-            return None
-        day = rows[0]["day"]
-        first, second = [
-            f"{row['hours']} {value(row, metric, layout.digits)} mph" for row in rows
-        ]
-        return local(
-            lang,
-            f"{day} 的平均车速分别为 {first}，以及 {second}。",
-            f"On {day}, average speeds were {first} and {second}.",
-            f"Ngày {day}, tốc độ trung bình là {first} và {second}.",
-        )
     parts = []
     for row, scope in zip(rows, scopes):
         days = tuple(sorted(scope.get("weekdays") or ()))
@@ -242,19 +248,41 @@ def narrative(state, rows, scopes, metric, layout):
     import json
     import re
 
+    if metric == "delta" and set(layout.columns) & {"w0", "w1"}:
+        return project(rows, metric, layout, state["lang"]) + ("。" if state["lang"] == "zh" else ".")
+    if metric == "speed":
+        # The clock and the measured value form an indivisible fact. Free
+        # text around a placeholder could relabel an hourly mean as daily.
+        lang = state["lang"]
+        fields = layout.columns or ["sensor", "day", "hours", "speed"]
+        if not layout.columns and all("count" in row for row in rows):
+            fields = [*fields, "count"]
+        parts = []
+        for row in rows:
+            cells = []
+            for field in fields:
+                if field == "sensor" and not row.get("sensor"):
+                    cells.append(local(lang, "全网", "Network", "Toàn mạng"))
+                    continue
+                rendered = value(row, field, layout.digits)
+                if field == "hours" and layout.hour_label == "start":
+                    rendered = rendered.split("–", 1)[0]
+                elif field == "speed":
+                    rendered = local(lang, "均速 ", "mean speed ", "tốc độ trung bình ") + rendered + " mph"
+                elif field == "count":
+                    rendered = local(lang, "有效读数 ", "valid readings ", "số mẫu hợp lệ ") + rendered
+                elif field == "sensor":
+                    rendered = local(lang, "测点 ", "sensor ", "cảm biến ") + rendered
+                cells.append(rendered)
+            parts.append(local(lang, "，", ", ", ", ").join(cells))
+        return local(lang, "，另有", " and ", " và ").join(parts) + ("。" if lang == "zh" else ".")
     paired = paired_sentence(rows, scopes, metric, layout, state["lang"])
     if paired:
         return paired
     facts = {}
     for i, (row, scope) in enumerate(zip(rows, scopes)):
-        if metric == "speed":
-            fact = f"{row['day']} {row['hours']} · {value(row, metric, None)} mph"
-        else:
-            fact = f"{local(state['lang'], *LABELS[metric])} {value(row, metric, layout.digits)}"
-        if row["sensor"] and (
-            "sensor" in layout.columns
-            or not (metric == "speed" and len({r["sensor"] for r in rows}) == 1)
-        ):
+        fact = f"{local(state['lang'], *LABELS[metric])} {value(row, metric, layout.digits)}"
+        if row["sensor"]:
             fact = f"{row['sensor']} · {fact}"
         if layout.columns == ["sensor"] or (
             row["sensor"] and layout.max_chars and len(fact) > layout.max_chars

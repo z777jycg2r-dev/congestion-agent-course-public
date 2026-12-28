@@ -21,6 +21,8 @@ BLOCK = (
     "year_out",
     "memory_ask",
 )
+# A reference to memory cannot invalidate a bound, read-only projection.
+READ_BLOCK = tuple(key for key in BLOCK if key != "memory_ask")
 ALL_DAY = re.compile(r"全天|整天|不[限分]时|取消时段|all day|whole day|full day", re.I)
 NETWORK = re.compile(r"全网|全市|整个洛杉矶|所有传感器|\bnetwork\b|all sensors|toàn mạng", re.I)
 CHANGE = re.compile(r"换|改|挪|不对|说错|照旧|不变|还是|只看|改回|那[天个]|same|instead|how about", re.I)
@@ -70,6 +72,11 @@ def hour_extreme(state):
         or re.search(r"差|第|前[一二三四五六七八九十0-9]|几[个段]|why|原因|为什么", q, re.I)
     ):
         return None
+    return speed_direction(q)
+
+
+def speed_direction(q):
+    """Validate a direction on a speed axis after binding the measure."""
     low = bool(re.search(r"最慢|最低|最堵|worst|slowest|lowest", q, re.I))
     high = bool(re.search(r"最快|最高|最畅|fastest|highest|best", q, re.I))
     if low != high:
