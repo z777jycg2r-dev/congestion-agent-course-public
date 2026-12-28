@@ -434,3 +434,94 @@ def test_editor_can_repair_only_prose_without_waiving_record_checks(edit, accept
         assert out["answer"] == edit["answer"] + "\n\n- " + facts["records"]["r3"]
     else:
         assert out["trace"]["composition"] != "evidence-writer"
+
+
+@pytest.mark.parametrize("scope", ["inspect", "relation", "dated"])
+def test_relation_uses_only_the_inspection_on_its_own_checkpoint(scope):
+    card = ranking(19, 21)
+    result = execute(dict(intent_type="road_week", road=dict(
+        mode="follow", operation="audit", ranks=[1], hours=[20, 21],
+        include_dates=["2012-06-25"], snapshot_only=True)), card)["result"]
+    card["road_context"]["audit"] = result["scope"]
+    name, = result["scope"]["roads"]
+    road = dict(mode="follow", scope_intent="relation", sections=["explain"],
+                names=[name], requirements=["解释例外与原统计的关系"], view="none")
+    req = dict(task="road_week", road=road, delivery=dict(form="text", cite=True))
+    question = "这天提速跟原来的降速天数矛盾吗？不要画图。"
+    replies = []
+    if scope == "inspect":
+        road["scope_intent"] = "inspect"
+        replies.append(dict(op="relation", quote=question))
+    elif scope == "dated":
+        road.update(hours=[20, 21], include_dates=["2012-06-18"])
+        replies.append(dict(op="unchanged", quote=question))
+    plan = propose(card, question, dict(request=req), *replies)
+    assert plan["road"]["purpose"] == "relation" and plan["road"]["operation"] == "inspect"
+    assert not ({"subset", *task_control.WINDOW} & plan["road"].keys())
+    out = execute(plan, card, question)
+    ctx = out["result"]["road_context"]
+    assert ctx["hours"] == [19, 21] and ctx["audit"] == result["scope"]
+    assert ctx["relation"]["child_pairs"] == [["2012-06-18", "2012-06-25"]]
+    assert ctx["relation"]["parents"][name] == dict(
+        basis="peak", hours=[20, 21], days_total=7, days_down=6, days_up=1)
+    switched = ranking(18, 21)
+    switched["road_context"]["audit"] = result["scope"]
+    assert execute(plan, switched, question)["result"]["needs_user"]
+
+
+@pytest.mark.parametrize("scope", ["inspect", "relation"])
+def test_parent_clock_cannot_be_elided_when_reading_an_inspected_hour(scope):
+    card = ranking(17, 19)
+    name = card["ranking"][1]["name"]
+    card["road_context"]["audit"] = execute(dict(intent_type="road_week", road=dict(
+        mode="follow", operation="audit", ranks=[2], hours=[17, 18],
+        include_dates=["2012-06-25"], snapshot_only=True)), card)["result"]["scope"]
+    road = dict(mode="follow", scope_intent=scope, sections=["explain"], names=[name],
+                hours=[17, 19], requirements=["解释整窗降速"])
+    question = f"请解释「{name}」17:00–19:00 整窗的降速。"
+    plan = propose(card, question, dict(request=dict(task="road_week", road=road)))
+    assert plan["road"] == dict(mode="unsupported", reason="date")
+
+
+@pytest.mark.parametrize("parent_clock", [True, False])
+def test_read_only_context_echo_requires_a_corrected_plan(parent_clock):
+    child = dict(roads=["Elm"], hours=[15, 16], include_dates=["2012-06-26"],
+                 weekdays=[], exclude_dates=[])
+    card = dict(road_context=dict(names=["Park", "Elm"], hours=[14, 18], audit=child))
+    question = "Does this exception invalidate the frequency?"
+    road = dict(mode="follow", scope_intent="relation", sections=["explain"], names=["Elm"],
+                requirements=["Compare this exception to the frequency"], view="none")
+    echoed = dict(road, subset={k:v for k,v in child.items() if v})
+    if parent_clock:
+        echoed["hours"] = [14, 18]
+    first = dict(request=dict(task="road_week", road=echoed))
+    repair = dict(request=dict(task="road_week", road=road))
+    check = [dict(op="relation", quote=question)] if parent_clock else []
+    bound = propose(card, question, first, repair, *check)["road"]
+    assert bound["purpose"] == "relation" and bound["operation"] == "inspect"
+    assert bound["names"] == ["Elm"] and "hours" not in bound and "subset" not in bound
+    for changed in (dict(names=["Park"]), dict(view="road_hour_grid"), dict(hours=[15, 16])):
+        other = dict(request=dict(task="road_week", road=dict(road, **changed)))
+        assert propose(card, question, first, other)["road"]["mode"] == "unsupported"
+    if parent_clock:
+        for op in ("unchanged", "unknown"):
+            failed = propose(card, question, first, repair, dict(op=op, quote=question))
+            assert failed["road"]["mode"] == "unsupported"
+
+
+def test_model_cannot_supply_an_inspection_or_overlong_date_mask():
+    child = dict(roads=["Elm"], hours=[15, 16], include_dates=["2012-06-26"])
+    card = dict(road_context=dict(names=["Park", "Elm"], hours=[14, 18], audit=child))
+    road = dict(mode="follow", scope_intent="relation", sections=["explain"], ranks=[2])
+    repeated = dict(include_dates=child["include_dates"] * 15)
+    for request in (dict(road=road, subset=child), dict(road=dict(road, subset=dict(hours=[15, 16]))),
+                    dict(road=dict(road, subset=dict(child, hours=[15.0, 16]))),
+                    dict(road=dict(road, subset=dict(child, include_dates=["2012-06-27"]))),
+                    dict(road=dict(road, subset=dict(child, **repeated))),
+                    dict(road=dict(road, subset=dict(child, view="map"))),
+                    dict(road=dict(road, **repeated))):
+        plan = propose(card, "same result?", dict(request=dict(task="road_week", **request)))
+        assert plan["road"]["mode"] == "unsupported"
+    request = dict(task="road_week", road=dict(road, hours=[14, 18], subset=child))
+    plan = propose(card, "请核对14点到18点的整窗。", dict(request=request))
+    assert plan["road"]["mode"] == "unsupported"

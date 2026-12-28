@@ -4,6 +4,7 @@ from functools import partial
 import re
 
 from engine import road_draft
+from engine.road_state import Window
 from engine.turn_view import local
 
 _HEADINGS = {
@@ -23,6 +24,11 @@ _HEADINGS = {
     "advice": ("建议", "Recommendation", "Đề xuất"),
     "pairs": ("配对", "Pairs", "Cặp"),
     "coverage": ("覆盖率", "Coverage", "Độ phủ"),
+}
+
+_DROPS = {
+    "ranking": "window_drop",
+    "hours": "peak_drop",
 }
 
 
@@ -75,6 +81,11 @@ def message(text, rules, lang):
 def grid(result, fields, lang):
     """Materialize the visible rows once, independently of the output layout."""
     labels = [local(lang, *_HEADINGS[k]) for k in fields]
+    if set(fields) == set(_DROPS.values()):
+        labels[fields.index("window_drop")] = local(
+            lang, "全时段均速降幅", "Mean drop over the full window", "Mức giảm trung bình toàn khung giờ")
+        labels[fields.index("peak_drop")] = local(
+            lang, "最大小时降幅", "Largest hourly drop", "Mức giảm lớn nhất trong một giờ")
     advice = {a["road"]: a for a in result.get("advice", [])}
     rows = []
     for r in result["items"]:
@@ -157,6 +168,10 @@ def project_fields(result, rules, lang):
         return None
     if rules.form == "rewrite" or rules.cite:
         return None
+    if (rules.form == "table" and len(result["items"]) == 1
+            and rules.lines == len(fields) and set(fields) == set(_DROPS.values())):
+        text = series_table(result, fields, lang)
+        return text if fits(text, rules) else None
     labels, rows = grid(result, fields, lang)
     if any(not cell for row in rows for cell in row):
         return None
@@ -840,7 +855,7 @@ def audit_table(data, lang):
     return table(headers, rows)
 
 
-def hour_detail(result, bounds, rules, lang):
+def hour_detail(result, bounds, rules, lang, *, candidates=None):
     """Read the cells of an existing window even when ineligible to rank alone."""
     if rules.fields or rules.form not in ("normal", "text", "table") or rules.cite:
         return None
@@ -848,9 +863,17 @@ def hour_detail(result, bounds, rules, lang):
     rows = []
     threshold = result["coverage_threshold"]
     for r in result["items"]:
+        peak = r["peak"] if candidates is not None and r["peak"]["drop"] > 0 else None
+        eligible_hours = [h for h in r["hourly"] if h["eligible"] and bounds[0] <= h["hour"] < bounds[1]]
+        best = peak or max(eligible_hours, key=lambda x: x["drop"], default=None)
         for h in r["hourly"]:
             if not bounds[0] <= h["hour"] < bounds[1]:
                 continue
+            if candidates is not None and h["hour"] not in candidates:
+                # Include the winning cell or, when there is no decline,
+                # the best qualifying observation explaining its absence.
+                if not best or h["hour"] != best["hour"]:
+                    continue
             name = r["name"]
             when = f"{h['hour']:02d}:00–{h['hour'] + 1:02d}:00"
             observed = "—" if h["drop"] is None else f"{h['drop']:+.2f}"
@@ -860,13 +883,29 @@ def hour_detail(result, bounds, rules, lang):
                 if h["eligible"]
                 else t("不足", "Below", "Dưới") + f" {threshold:.0%}"
             )
+            if candidates is not None:
+                if peak and peak["hour"] == h["hour"]:
+                    eligible = t("达标，降幅最大", "Eligible, largest drop", "Đủ, giảm mạnh nhất")
+                elif not peak:
+                    if not eligible_hours:
+                        eligible += t("，全窗无达标小时", ", no eligible hour", ", không giờ nào đủ")
+                    elif h["eligible"]:
+                        eligible += t("，达标小时均未降速", ", no eligible drop", ", không giờ đủ nào giảm tốc")
+                if h["drop"] is not None:
+                    observed = (t("降", "Slower by", "Chậm hơn") if h["drop"] > 0 else
+                                t("升", "Faster by", "Nhanh hơn")) + f" {abs(h['drop']):.2f}"
+                    if not h["drop"]:
+                        observed = t("持平", "Unchanged", "Không đổi")
+                    elif rules.form != "table":
+                        observed += " mph"
             rows.append([name, when, observed, samples, eligible])
     if not rows:
         return None
     headers = [
         t("道路", "Road", "Đường"),
         t("时段", "Time", "Giờ"),
-        t("降速 (mph)", "Loss (mph)", "Giảm (mph)"),
+        t("速度变化 (mph)", "Change (mph)", "Thay đổi (mph)") if candidates is not None
+        else t("降速 (mph)", "Loss (mph)", "Giảm (mph)"),
         t("配对覆盖", "Paired coverage", "Độ phủ"),
         t("峰时评选", "Peak eligibility", "Xét giờ đỉnh"),
     ]
@@ -874,7 +913,8 @@ def hour_detail(result, bounds, rules, lang):
         answer = table(headers, rows)
     else:
         lines = [
-            f"{name} · {when} · {headers[2]} {v} · {headers[3]} {pairs} · {headers[4]} {status}"
+            f"{name} · {when} · {v} · {headers[3]} {pairs} · {status}" if candidates is not None
+            else f"{name} · {when} · {headers[2]} {v} · {headers[3]} {pairs} · {headers[4]} {status}"
             for name, when, v, pairs, status in rows
         ]
         if any(row[-1].endswith("%") for row in rows):
@@ -951,6 +991,35 @@ def evidence_summary(result, rules, lang):
     return text if fits(text, rules) else None
 
 
+def drop_series(prior, current, rules):
+    """Return a candidate series for one road. A single grain cannot create a pair."""
+    ctx = current["road_context"]
+    sections = ctx["sections"]
+    if (len(current["items"]) != 1 or not ctx.get("selected")
+            or not sections or not set(sections) <= set(_DROPS)
+            or ctx.get("hour_limit", 1) != 1 or rules.cite
+            or rules.lines not in (None, len(_DROPS))
+            or (rules.fields and (len(rules.fields) != len(_DROPS)
+                                  or set(rules.fields) != set(_DROPS.values())))
+            or rules.form not in ("normal", "text", "table")):
+        return ()
+    # A layout-only table may reuse both committed fields even when the
+    # planner reports just one of their evidence sections on the new turn.
+    # Re-read the values from the verified item, even if rounding made them equal.
+    old = prior.get("road_context") or {}
+    saved = old.get("delivery") or {}
+    fields = tuple(saved.get("fields") or ())
+    if (rules.form == "table" and prior.get("kind") == "road_week"
+            and len(fields) == len(_DROPS)
+            and set(fields) == set(_DROPS.values())
+            and prior.get("items") == current["items"]
+            and not old.get("audit") and Window.load(old) == Window.load(ctx)):
+        return rules.fields or fields
+    if set(sections) == set(_DROPS) and rules.lines == len(_DROPS) and not rules.fields:
+        return tuple(_DROPS[key] for key in dict.fromkeys(sections))
+    return ()
+
+
 def visible_series(prior, current, message):
     """Identify a lossless scalar series, only when each displayed cell has one source."""
     if message.get("role") != "assistant" or prior.get("kind") != "road_week":
@@ -980,6 +1049,8 @@ def visible_series(prior, current, message):
 
 def series_table(result, series, lang):
     labels, rows = grid(result, series, lang)
+    if len(rows) != 1:
+        return None
     return table([local(lang, "指标", "Metric", "Chỉ số"), local(lang, "数值", "Value", "Giá trị")],
                  list(zip(labels, rows[0], strict=True)))
 
@@ -1017,6 +1088,7 @@ def relation(book, rules, lang):
     detail = book["inspection"]
     parents = {row["road"]: row for row in book["selected"]}
     rows = []
+    complements = []
     t = partial(local, lang)
     for row in detail["selected"]:
         parent = parents.get(row["road"])
@@ -1033,6 +1105,15 @@ def relation(book, rules, lang):
         parent_days = ((peak["slower"], peak["comparable"]) if basis is peak
                        else (parent.get("days_slower"), parent.get("comparable_days")))
         sub_days = (row.get("days_down"), row.get("days_total"))
+        # inspection_parent verified the same road, interval and paired dates.
+        # Subtract counts only. Weighted mean changes are not additive.
+        if None not in (*parent_days, *sub_days) and parent_days[1] > sub_days[1]:
+            down, total = (p - c for p, c in zip(parent_days, sub_days))
+            complements.append(t(
+                f"{row['road']} 的核验日期已包含在原统计中，其余 {total} 个可比日有 {down} 天变慢。",
+                f"The inspection is part of the original total for {row['road']}. Of the remaining {total} comparable days, {down} slowed.",
+                f"Ngày kiểm tra đã được tính trong thống kê của {row['road']}. Trong {total} ngày so sánh còn lại, {down} ngày giảm tốc.",
+            ))
         for label, facts, hours, days in (
             (t("核验子集", "Inspection", "Tập con") + " " + ", ".join(detail["calendar"]), row, (start, end), sub_days),
             (t("原统计", "Parent", "Tổng thể"), basis, bounds, parent_days),
@@ -1052,6 +1133,7 @@ def relation(book, rules, lang):
     else:
         text = "\n".join(" · ".join(row[:4] + [t(*_HEADINGS["window_drop"]) + " " + row[4],
                          t(*_HEADINGS["recurrence"]) + " " + row[5]]) for row in rows)
+        text = "\n".join([*complements, text])
     return text if fits(text, rules) else None
 
 

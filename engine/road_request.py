@@ -205,6 +205,11 @@ def normalize_reference(road, active, question):
         pick = rank_selection(question, {"ranking":active["names"]}, {}, {"intent_type":"road_week"})
         if pick and pick["op"] == "pick":
             spec["ranks"] = pick["positions"]
+    # An inspection owns its own interval. Leave even a repeated parent
+    # clock intact for bind_date_predicate to check against that interval.
+    if "hours" in spec and task_control._references_subset(
+            spec, active, active.get("subset") or active.get("audit")):
+        return spec
     # Bind a quoted historical row before Request validates read-only
     # operands. A clock echoed from the question names the checkpoint.
     # The executor still requires exactly one matching saved ranking.
@@ -340,15 +345,14 @@ def _bind_content(llm, question, road, active):
 def plan(llm, question, raw, turns, active, context):
     """One model ingress, one constrained repair and one public output type."""
     lock = None
+    parent_label = None
     for attempt in range(2):
         try:
             if not isinstance(raw,dict) or raw.get("task")!="road_week":
                 raise Conflict("domain")
             try:
                 raw = task_control.resolve_request(raw)
-                # Legacy commands may be read from trusted snapshots, never
-                # accepted as a model-authored execution plan.
-                if {"operation", "purpose"}.intersection(raw["road"]):
+                if "subset" in raw or {"operation", "purpose"}.intersection(raw["road"]):
                     return refused()
             except ValueError:
                 # Without a unique operand set a second draft could change
@@ -372,8 +376,46 @@ def plan(llm, question, raw, turns, active, context):
             hours=road.get("hours")
             if isinstance(hours,list) and any(type(x) is float and not x.is_integer() for x in hours):
                 return refused("time")
+            if "subset" in road:
+                # Planner context is never an operand. Only an exact copy
+                # (empty filters optional) may reach the one schema retry.
+                from engine import query_scope
+                from engine.turn_plan import RoadIntent
+                child = (active or {}).get("subset")
+                echo = road["subset"]
+                if (attempt or road.get("scope_intent") != "relation"
+                        or not task_control._references_subset(road, active, child)
+                        or road.get("view", "auto") not in ("auto", "none")
+                        or not isinstance(echo, dict) or not child.get("roads") or not child.get("hours")
+                        or echo != {k: v for k, v in child.items() if v or k in echo}):
+                    return refused()
+                try:
+                    RoadIntent(mode="follow", scope_intent="relation", names=echo["roads"],
+                               **{k: echo[k] for k in task_control.WINDOW if k in echo})
+                except ValueError:
+                    return refused()
+                if hours is not None and not task_control._same_filter("hours", hours, child["hours"]):
+                    if (not task_control._same_filter("hours", hours, active.get("hours"))
+                            or query_scope.has_clock(question)
+                            or any(k in road for k in task_control.WINDOW if k != "hours")):
+                        return refused("date")
+                    # Preserve the complete proposal in both the lock and
+                    # repair prompt. Only a separate semantic check can
+                    # confirm that the parent clock was merely a label.
+                    parent_label = hours
+                    lock = OperandLock.capture(road)
+                    raise ValueError("subset 仅为只读上下文。若 hours 是用户要求的整窗，不能改为子时段。"
+                                     "仅比较已核验观测与所属统计时，不回传上下文标签或筛选。")
             if lock:
-                lock.verify(road)
+                if parent_label is not None:
+                    if "hours" in road:
+                        return refused("date")
+                    lock.verify(dict(road, hours=parent_label))
+                    probe = dict(raw, road=dict(road, scope_intent="inspect"))
+                    if task_control.bind_date_predicate(llm, question, probe, active) != raw:
+                        return refused("date")
+                else:
+                    lock.verify(road)
             else:
                 try:
                     raw=task_control.bind_date_predicate(llm, question, raw, active)

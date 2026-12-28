@@ -274,6 +274,10 @@ def _inspection_window(parent, audit, subjects):
         raise Unavailable("missing_parent")
     if not parent.get("road_revision") or audit.get("revision") != parent["road_revision"]:
         raise Unavailable("missing_parent")
+    # The data revision is shared by rankings over different windows.
+    if ("parent_window" in audit
+            and audit["parent_window"] != Window.load(parent["road_context"]).fields()):
+        raise Unavailable("missing_parent")
     child = Window.load(audit)
     parent_hours = (parent["start_hour"], parent["end_hour"])
     if not parent_hours[0] <= child.hours[0] < child.hours[1] <= parent_hours[1]:

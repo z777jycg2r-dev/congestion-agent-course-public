@@ -373,7 +373,11 @@ def quoted_text(question):
 
 
 class Delivery(Contract):
-    """Constraints on the visible reply. They never authorize a query or action."""
+    """Constraints on the visible reply. They never authorize a query or action.
+
+    Fields identify the requested measures in order, including different
+    grains of the same road. Lines count body rows, excluding table headers.
+    """
 
     form: Literal["normal", "text", "table", "line", "value", "rewrite"] = "normal"
     fields: tuple[
@@ -396,8 +400,8 @@ class Delivery(Contract):
             "coverage",
         ],
         ...,
-    ] = Field(default=(), max_length=16)
-    lines: StrictInt | None = Field(default=None, ge=1)
+    ] = Field(default=(), max_length=16, description="Ordered output fields, including measures retained on reformat.")
+    lines: StrictInt | None = Field(default=None, ge=1, description="Body rows, excluding table headers.")
     sentences: int | None = Field(default=None, ge=1, le=12)
     chars: int | None = Field(default=None, ge=1, le=2000)
     cite: bool = False
@@ -481,6 +485,10 @@ class RoadOperands(Contract):
     hours: tuple[StrictInt, StrictInt] | None = None
     options: int | None = Field(default=None, ge=1, le=3)
     hour_limit: int | None = Field(default=None, ge=1, le=24)
+    # Evidence coordinates only, never a filter on chart or ranking data.
+    candidate_hours: tuple[Annotated[StrictInt, Field(ge=0, le=23)], ...] = Field(
+        default=(), max_length=24
+    )
     style: Literal["normal", "table", "brief"] = "normal"
 
 
@@ -956,6 +964,7 @@ SENSOR_EXAMPLES = """
 ROAD_PROTOCOL = """road_week 洛杉矶最后两个完整周的道路降速比较和所有与它相关的讨论。测点数据、W0/W1指数的独立计算用data。按语义和指代决定，不看关键词。主动要求查看指定日期的地图或看板，用task=data按日期和小时绑定。咨询特定交通干预措施或案例时可用knowledge。输出 {"request":{"task":"road_week","road":{"mode":"latest","scope_intent":"calculate","sections":["ranking","hours","advice"]}}}。road内仅放下列适用字段。区分单个最高项与多项列举。若只取整窗降幅榜首，使用ranks=[1]和rank_source=new绑定它，后续代词继承该对象；若询问哪些组或多组排序，才沿用多项。动作偏好和表述形式分开，禁止绘图用view=none，form=text只决定文字排版。可选 view 区分图表投影：road_hour_grid 日期×小时降速，road_coverage 配对覆盖率，advice_path 措施依据(须选advice)，scope_compare 前后重排名，none 禁止绘图。要求表格只需delivery.form=table。筛选后的跟进仍要继承星期和排除日，询问分母不应重置过滤器。不要把data任务字段如excluded_quotes放入road。
 核对一个或多个测点的两周配对资格、两侧原始样本时，必须用road_week，road.samples为对象数组，每个对象含sensor六位字符串、day配对任一侧ISO日期、hour该小时整数。每个测点日期对各一项，逐项保留各自时段，不填整体过滤条件。独立的单日测点查速仍用data。
 先确定证据范围。road.scope_intent 只能取 inspect、calculate、audit、preview、relation。explain 只能出现在 sections 数组中。inspect 只读原榜或已有证据，不复制时间筛选。calculate 新榜或改条件。preview 临时改变条件做反事实试算。audit 核验一个指定的共同子范围。relation 仅用于已有 subset 和同一主榜的关系。
+比较各路最大降速小时并核对用户指定钟头是否入选、配对数或覆盖率时，用 sections 包含 hours，另用 road.candidate_hours 列出待核对的整点起时（24 小时制）。这是当前窗口内的证据行，不修改 hours，不用 audit，也不填猜测的峰值。
 每条道路各自的最大合格降速小时、该小时的可比天数及降速天数由各自峰值记录提供。沿用原范围时用 inspect 和 sections=["hours"]，不把整个区间传给 audit。整窗频次与各自峰时频次是不同统计量。若要解释两者差异，加 explain 并把判断要求写入 road.requirements。
 解释、归类、证据边界或摘要用 sections=["explain"]，将每个要回答的子问题写入 road.requirements 字符串数组。即使排成表格也只设置 delivery.form=table，省略 fields。最终要求若限定为若干个原始字段，则必须按顺序设 delivery.fields，按内容选 ranking 或 hours，不生成解释。回指峰值、已有日子和数字都不改变排名窗口。引用地图上的点位时间也不等于要求按它重排。
 仅讨论单点观测的适用范围、跨指标可比性或能否据此推断效果，用task=interpretation。已有道路周榜的解释仍用road_week。
@@ -970,6 +979,7 @@ metric 只按决策依据选。recurrence 为各路在本窗口内各自最大�
 measure 指定所求量。window_gap 两路在分析窗口内的降幅相差值（含早高峰或晚高峰等通勤窗口，默认比较本窗口内的周均速降幅），peak_gap 仅限明确对比两路各自最大单一小时的降幅，均选两路focus=all；window_drop 窗口降幅，peak_drop 峰时降幅，recurrence 峰时降速日比例，rank 排名。询问变快变慢或方向与幅度用text。只要单个数和单位用delivery.form=value，表格、多路或解释不能用value。恢复到原窗口重新列榜用focus=all，不保留上轮单路选择。limit_quote须逐字包含与limit一致的道路数量及量词或排名范围，如“前五名”或“top 3”。未明确数量时省略两字段，原榜show_all=true重排仍展示完整新榜。改条件但明确指定沿用当前路时，将用户锁定道路的原话放selection_quote。
 delivery对象描述用户对表达的约束。form=normal 常规统计表，text 自然语言/解释或限定内容，table 仅表格，line 仅一行，value 仅数值和单位，rewrite 翻译/改写上一答。sentences限制句数，chars限制字数，cite=true要附来源。要求少量内容、比较、追问为何、需要结合上文解读、只给指定列等选合适form，不得沿用旧要求除非明确要求。只有明确限制句数才填 sentences。限定措施数量用 options，询问依据、证据、风险、先做什么、指定输出都要用 delivery.form=text 或更具体的形式。详细问题保留给证据回答阶段。
 selection_quote 必须标识具体实体、名次或指代，单纯条数只可用limit和limit_quote。改回全量榜单用focus=all。对用户指定处置方式要保留该方式，options只计用户指定的建议数。有解释或判断任务时在 sections 中加 explain，不要用字段列表代替分析。仅指定全部输出字段时才填写 delivery.fields，保留用户要求的顺序。可用字段 road 路名、rank 名次、period 两周的日历日期范围、interval 当前统计区间的起止钟点、previous 前周均速、current 本周均速、window_drop 整个统计区间的周均速降幅、peak_time 区间内降幅最大的单一小时、peak_drop 该单小时降幅、slower_days 该小时变慢日数、comparable_days 该小时可比日数、date_pair 日观测对的两个日期、recurrence 峰时变慢日数/可比日数、advice 措施、pairs 窗口配对数、coverage 窗口覆盖率。保持被引用结果的统计范围。榜单行的时段及降幅对应 interval 和 window_drop，单独分析峰值才选择 peak_time 和 peak_drop，明确问哪几天才选 period。有其他子问题或分析判断时省略fields，交给证据写作，不得自行给出数值或结论。明确要求换行才填delivery.lines表示正文行数，表格的行数不含表头。几个数、几列、几句话都不等于几行。每个数单独一行用form=text与lines，不用form=line。
+同一路的不同统计粒度各用独立字段，按用户顺序填写 delivery.fields。仅要降幅时，整窗用 window_drop，最大小时用 peak_drop，不附加原始均速或时刻。仅重排这些数值仍用 inspect，保留原字段和顺序，单独设置 form 与 lines。单路表格每项指标一行时 lines 等于字段数，横排列为一行时 lines=1。
 preview=true 表示只分析临时反事实，引用原排行身份且不修改当前窗口。排除单日做敏感性分析默认临时。询问已展示窗口中某个组成小时的贡献或缺测原因在 sections 中加 explain，不改hours。撤回旧时段时只填替换后的起止点。数字若属于比较、投诉、举例、撤销的一部分，不应绑定成新筛选。新的完整整点窗口始终可用。单一明确名次用ranks而非limit；只对前几名才用limit。
 """
 
@@ -1000,7 +1010,10 @@ def domain_prompt(weekly, metric):
         window_hint += (
             "\n当前有两个已核实的证据范围。只读刚核查的 subset 用 inspect、sections=[\"explain\"]，"
             "摘录子集字段用 delivery.fields，时段列为 interval。hours 章节只指原榜峰值。"
-            "若要判断子集与原统计的关系，用 relation，不再指定新的筛选。"
+            "subset 是服务器保存的只读观测引用，不能出现在请求中。"
+            "比较该观测与所属总体时，用 mode=follow、scope_intent=relation、sections=[\"explain\"]，"
+            "由服务器按同一路组和同一统计粒度关联两者，不复制任何一方的时间和日期。"
+            "用户另选统计范围时按其明示条件处理。"
         )
     return (
         """你是交通分析对话的语义规划器。仅输出 JSON。当前有已核实的道路周比较结果，仅用于解析引用。用户继续追问、纠错、切换路名或排名、谈措施和成因、要求数据证据、调整时间条件及表达方式时保持该任务。输出 request 对象，task=road_week，road 至少包含 mode、scope_intent 和 sections。禁止复制历史筛选或擅改时段。

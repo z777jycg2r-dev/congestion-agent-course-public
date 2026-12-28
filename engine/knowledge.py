@@ -507,10 +507,18 @@ def _local_publication(terms, lang, ranked, texts, diagnostics, *, quotation, no
 
 def _answer(question, lang, last, llm, previous_sources, contextual, quotation=False):
     from engine.retrieval import named_topics
+    from engine.turn_plan import quoted_text
 
-    semantic = contextual and (llm is not None or quotation or
-                               (last or {}).get("tool") == "predict_traffic") and bool(question.strip())
-    terms = lookup_terms(question)
+    submission = quoted_text(question) if quotation else None
+    if quotation and (not submission or not all(part.strip() for part in submission)):
+        out = _response("", lang, {}, None, [], [])
+        out["trace"]["publication"] = "missing_quotation"
+        return out
+    semantic = quotation or (contextual and bool(question.strip()) and (
+        llm is not None or (last or {}).get("tool") == "predict_traffic"))
+    # Editorial constraints can mention topics excluded from the replacement.
+    # Rank only the submitted material, never those surrounding instructions.
+    terms = "\n".join(submission) if quotation else lookup_terms(question)
     direct = terms is not None
     if terms is None and semantic:
         terms = question.strip()
@@ -528,6 +536,11 @@ def _answer(question, lang, last, llm, previous_sources, contextual, quotation=F
         if ranked is None:
             return _unavailable(lang)
         required = next((row["key"] for row in ranked if row["topic"]), None)
+        multiple = bool(submission and len(submission) > 1)
+        if multiple:
+            # A named topic in an unselected passage cannot bind another passage.
+            # The writer and reviewer resolve the target against the full request.
+            required = None
         prior = last.get("knowledge_sources", ()) if previous_sources is None else previous_sources
         if isinstance(prior, str):
             prior = [prior]
@@ -557,7 +570,8 @@ def _answer(question, lang, last, llm, previous_sources, contextual, quotation=F
         plan = grounded.contextual_answer(
             question, texts, lang, llm, required, prior,
             {row["id"]: row for row in measures.MEASURES}, observation=observation,
-            quotation=quotation, diagnostics=diagnostics,
+            quotation=quotation, submission=submission,
+            diagnostics=diagnostics,
         )
         if plan and plan[0]:
             from engine.agent import _answer_text_language
@@ -594,7 +608,9 @@ def _answer(question, lang, last, llm, previous_sources, contextual, quotation=F
             return out
         if (not observation or (required == "forecast_metrics" and notes is not NOTES)
                 or (direct and ranked and ranked[0].get("matched") and ranked[0]["score"] >= .40)):
-            out = _local_publication(terms, lang, ranked, texts, diagnostics, quotation=quotation, notes=notes)
+            # Without an approved selection there is no unique fallback passage.
+            out = _local_publication(terms, lang, [] if multiple else ranked, texts, diagnostics,
+                                     quotation=quotation, notes=notes)
             if observation:
                 out["trace"]["observation"] = observation
             return out

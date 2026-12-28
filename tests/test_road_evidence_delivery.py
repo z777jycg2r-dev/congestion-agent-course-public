@@ -142,6 +142,7 @@ def test_relation_supplies_both_grains_and_keeps_them_on_timeout(base):
     assert "Parent" in out["answer"] and "Inspection" in out["answer"]
     assert f"{peak['days_down']}/{peak['days_total']}" in out["answer"]
     assert f"{int(day['drop'] > 0)}/1" in out["answer"]
+    assert f"remaining {peak['days_total'] - 1} comparable days, {peak['days_down'] - int(day['drop'] > 0)} slowed" in out["answer"]
 
 
 def test_empty_explanation_identifies_both_gates(base):

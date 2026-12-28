@@ -49,6 +49,7 @@ def audit(parent, plan, lang):
         raise road_state.Unavailable("snapshot")
     calendar, items = cached or _measure(parent, window, rows, selected)
     state = dict(roads=list(selected), revision=parent["road_revision"],
+                 parent_window=road_state.Window.load(ctx).fields(),
                  **window.fields(), observations={
         row["name"]: {k: row[k] for k in ("days_total", "days_down", "pairs", "expected_pairs",
                                          "previous","current","drop","coverage")}
