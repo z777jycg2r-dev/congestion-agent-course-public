@@ -852,10 +852,14 @@ class Request(Contract):
                     layout["labels"] = []
         # Selecting an extremum returns its location and value. Reducing
         # it to a scalar requires the semantic pass or an explicit quotation.
-        if (t.get("stat") and layout.get("style") == "value" and answer != "number"
-                and not (str(layout.get("value_quote") or "").strip()
-                         and str(layout["value_quote"]) in question)):
-            layout.pop("style")
+        quote = layout.get("value_quote")
+        if (layout.get("style") == "value" and answer != "number"
+                and not (isinstance(quote, str) and quote.strip() and quote in question)):
+            if t.get("stat"):
+                layout.pop("style")
+            elif op in ("query", "edit", "read") and not layout.get("columns"):
+                # Scalar speed still needs its unit. Other metrics ignore this flag.
+                layout["with_unit"] = True
         if op in ("gap", "subtract"):
             if self.operation:
                 t["op"] = self.operation

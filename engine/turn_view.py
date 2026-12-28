@@ -146,6 +146,17 @@ def project(rows, metric, layout: Layout, lang, *, start_only=None):
         elif not plain or layout.with_unit or layout.speed_unit:
             for line in values:
                 line[index] += " " + unit
+    if (metric == "speed" and layout.style == "auto" and not plain
+            and not layout.columns and not layout.labels and "sensor" in cols):
+        from engine.hourly_speed import _locations
+        locations = _locations()
+        for line in values:
+            i = cols.index("sensor")
+            nearby = locations.get(line[i], {}).get("nearest_road") or {}
+            if nearby.get("name"):
+                line[i] += " · " + local(lang, "邻近 ", "near ", "gần ") + nearby["name"]
+                if nearby.get("d_m") is not None:
+                    line[i] += f" ({nearby['d_m']} m)"
     if start_only is None:
         start_only = layout.hour_label == "start"
     if start_only and "hours" in cols:

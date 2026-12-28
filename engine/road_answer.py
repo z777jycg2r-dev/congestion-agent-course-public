@@ -199,6 +199,11 @@ def evidence(state, result):
             f"Require ≥{result['coverage_threshold']:.0%} pair coverage independently for each road and each candidate hour. "
             "Road coverage gates the road ranking. Hour coverage gates ONLY peak-hour selection. "
             "Valid pairs from hours below this threshold STILL count towards the whole window. "
+            "Equivalently the whole-window drop is the mean of ALL nonempty hourly drops "
+            "weighted by valid pair count. It lies between their minimum and maximum, but "
+            "can exceed the maximum among eligible hours. Never average rounded values. "
+            "eligible_hours counts coverage-qualified hours of either sign; "
+            "eligible_declining_hours counts only slower hours among these. "
             "Every valid pair counts ONCE. Average speeds inside each sensor-hour, then take the unweighted arithmetic mean of paired differences. Reading count is only a gate. No W1/W0 index."
         ),
         groups=result["eligible"] + len(result["excluded_roads"]),
@@ -652,7 +657,12 @@ def _audit(client, info, question, draft, *, records=()):
         options=info["evidence"]["actions"],
         draft=draft,
     )
-    prompt = _AUDIT
+    prompt = _AUDIT + (
+        " Check the entire explanation for contradictions, even where the numbers are correct. "
+        "Apply sample_rule separately to observations, window eligibility and peak selection. "
+        "Cross-check any universal claim against all hourly rows, even those not ranked. "
+        "Correct the draft when its explanation violates these definitions or requested limits."
+    )
     if records:
         body["read_only_records"] = [row.text for row in records]
         prompt += (

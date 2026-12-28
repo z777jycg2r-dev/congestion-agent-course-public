@@ -751,3 +751,29 @@ def test_time_extremum_layout_cannot_drop_time_without_user_evidence(number):
     raw = {"turn":{"op":"hours","stat":"max","layout":{"style":"value"}}}
     plan = req.bind(raw, "只要最高均速数字" if number else "最快是几点")
     assert (plan["turn"]["layout"].get("style") == "value") == number
+
+
+@pytest.mark.parametrize("view", ["none", "auto"])
+def test_optional_view_does_not_lose_geographic_context(ds, view):
+    model = Mock(spec=["chat_json"])
+    model.chat_json.side_effect = [
+        {"request":{"task":"data"}},
+        {"turn":{"op":"query","change":{"metric":"speed","group":"sensors",
+                  "day":"2012-06-19","order":"asc"},"view":view}},
+    ]
+    out = TrafficAgent(ds, llm=model).answer("6月19日哪些地方比较堵？不用作图", session_id=uuid4().hex)
+    assert "Stadium Way" in out["answer"] and "771667" in out["answer"]
+    assert "31.26 mph" in out["answer"] and not out.get("actions")
+
+
+@pytest.mark.parametrize("number", [True, False])
+def test_speed_value_without_numeric_only_request_retains_unit(ds, number):
+    model = Mock(spec=["chat_json"])
+    model.chat_json.side_effect = [
+        {"request":{"task":"data", "answer":"number" if number else "normal"}},
+        {"turn":{"op":"query","change":{"metric":"speed","day":"2012-04-12",
+                   "hours":[8,9],"sensor":"717462"}, "layout":{"style":"value"}}},
+    ]
+    q = "4月12日8到9点717462平均多快" + ("，只给数字" if number else "？")
+    out = TrafficAgent(ds, llm=model).answer(q, session_id=uuid4().hex)
+    assert out["answer"] == ("13.39" if number else "13.39 mph")
