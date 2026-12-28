@@ -411,3 +411,26 @@ def test_record_editor_failure_or_acceptance_preserves_checked_delivery(review, 
     assert out["answer"] == body + "\n\n- " + menu["r3"]
     assert out["trace"]["verified_records"] == ["r3"]
     assert out["trace"]["writer_attempts"] == 2 and not out["trace"]["query_executed"]
+
+
+@pytest.mark.parametrize("edit, accepted", [
+    ({"accept":False, "answer":"这几天的车速变化无法单独证明施工。"}, True),
+    ({"accept":False, "answer":"车速下降了 9999 mph。"}, False),
+    ({"accept":True}, False),
+])
+def test_editor_can_repair_only_prose_without_waiving_record_checks(edit, accepted):
+    card = ranking(0, 24)
+    replies = Mock(side_effect=["Glendale Freeway 降速 998 mph。",
+        json.dumps(dict(body="错误数字 998 mph", records=["r3"])), json.dumps(edit)])
+    out, _ = present_bound(card, "能确定原因吗？", replies, scope_intent="inspect",
+        ranks=[2], sections=["explain"], requirements=["解释证据边界"])
+    assert replies.call_count == 3
+    facts = json.loads(replies.call_args_list[1].args[0][-1]["content"])
+    assert facts["eligibility"][0]["eligible_hours"] >= facts["eligibility"][0]["eligible_declining_hours"]
+    review = json.loads(replies.call_args.args[0][-1]["content"])
+    assert review["draft_rejection"] and review["read_only_records"] == [facts["records"]["r3"]]
+    assert "998" not in out["answer"] and "9999" not in out["answer"]
+    if accepted:
+        assert out["answer"] == edit["answer"] + "\n\n- " + facts["records"]["r3"]
+    else:
+        assert out["trace"]["composition"] != "evidence-writer"

@@ -645,7 +645,7 @@ def _require_complete(client):
         raise ValueError("unfinished model response")
 
 
-def _audit(client, info, question, draft, *, records=()):
+def _audit(client, info, question, draft, *, records=(), error=None):
     body = dict(
         language=info["language"],
         question=question,
@@ -663,6 +663,13 @@ def _audit(client, info, question, draft, *, records=()):
         "Cross-check any universal claim against all hourly rows, even those not ranked. "
         "Correct the draft when its explanation violates these definitions or requested limits."
     )
+    if error:
+        body["draft_rejection"] = error
+        prompt += (
+            " The draft already failed validation. Return accept=false and a short, complete "
+            "qualitative explanation only, with NO quantities, dates, times or counts. "
+            "Leave all figures to the read-only records."
+        )
     if records:
         body["read_only_records"] = [row.text for row in records]
         prompt += (
@@ -1755,7 +1762,7 @@ Output only body and citation_ids in JSON. The application renders sources separ
         except Exception as exc:
             errors.append(type(exc).__name__)
             break
-        if not error:
+        if not error or records:
             # The editor has no tool privileges and no authority to change a
             # projection. Run deterministic validation on its proposed edit too.
             if (
@@ -1768,17 +1775,21 @@ Output only body and citation_ids in JSON. The application renders sources separ
             ):
                 try:
                     edit = _audit(state["agent"].llm, info, state["question"],
-                                  draft.body if records else text, records=records)
+                                  draft.body if records else text, records=records, error=error)
                     revised, edit_error = _join_records(
                         road_draft.read(edit, sources).body, records, rules, validation)
                     if (not edit_error and revised != text
                             and not _replayed(revised, history)):
+                        if error:
+                            trace["draft_rejection"] = error
+                            error = None
                         text = revised
                         trace["editor"] = "revised"
                     else:
                         trace["editor"] = "kept"
                 except (ValueError, RuntimeError, AttributeError, TimeoutError, OSError, TypeError, StopIteration):
                     trace["editor"] = "unavailable"
+        if not error:
             if render_sources:
                 ids = draft.citation_ids if trace.get("editor") != "revised" else ()
                 text += "\n\n" + road_draft.links(sources, lang, ids)
@@ -1809,6 +1820,9 @@ Output only body and citation_ids in JSON. The application renders sources separ
             # budget. The application owns the displayed quantities and units.
             request = dict(question=state["question"], language=info["language"],
                            requirements=plan.requirements, required_labels=required,
+                           eligibility=[{key: row[key] for key in
+                               ("road", "eligible_hours", "eligible_declining_hours") if key in row}
+                               for row in book.get("selected", [])],
                            records={k:v.text for k,v in options.items()},
                            advice=book.get("actions", []), library=book.get("intervention_library", []),
                            safety=book.get("pilot_controls", {}), sample_rule=book.get("sample_rule"),
