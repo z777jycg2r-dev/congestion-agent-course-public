@@ -1,1 +1,85 @@
-<header class="site-head" data-noi18n><strong><span class="ui-zh">交通拥堵研判智能体</span><span class="ui-en">Traffic analysis agent</span><span class="ui-vi">Trợ lý phân tích giao thông</span></strong><nav><a href="/"><span class="ui-zh">智能体问答</span><span class="ui-en">Agent Q&A</span><span class="ui-vi">Hỏi đáp</span></a><a href="/dashboard"><span class="ui-zh">分析看板</span><span class="ui-en">Dashboard</span><span class="ui-vi">Bảng phân tích</span></a><a href="/la-real-map"><span class="ui-zh">真实街道底图</span><span class="ui-en">Real street map</span><span class="ui-vi">Bản đồ đường phố</span></a><a href="/data"><span class="ui-zh">数据说明</span><span class="ui-en">Data guide</span><span class="ui-vi">Dữ liệu</span></a></nav><div id="langsw" class="langsw"><button type="button" data-lang="zh">中</button><button type="button" data-lang="en">EN</button><button type="button" data-lang="vi">VI</button></div></header>
+<header class="site-head" data-noi18n>
+  <a class="brand-home" href="/?view=agent">
+    <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" aria-hidden="true">
+      <path d="M5 37C22 37 10 11 28 11H31M14 43C32 43 19 19 34 19H41"/>
+      <circle cx="39" cy="9" r="5" fill="#08796c" stroke="none"/>
+    </svg>
+    <strong data-ui="brand">交通拥堵研判智能体</strong>
+  </a>
+  <nav aria-label="主导航">
+    <a href="/"><svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 5-7 7 7 7M4 12h16"/></svg><span data-ui="back">返回主页</span></a>
+    <a href="/dashboard" data-ui="dashboard">分析看板</a>
+    <a href="/la-real-map" data-ui="map">交通地图</a>
+    <a href="/data" data-ui="data">数据说明</a>
+  </nav>
+  <div id="langsw" class="langsw" role="group" aria-label="界面语言">
+    <button type="button" data-lang="zh" lang="zh-CN" aria-label="中文" title="中文">ZH</button>
+    <button type="button" data-lang="en" lang="en" aria-label="English" title="English">EN</button>
+    <button type="button" data-lang="vi" lang="vi" aria-label="Tiếng Việt" title="Tiếng Việt">VI</button>
+  </div>
+</header>
+<script src="/vendor/i18next-27.2.17.min.js"></script>
+<script src="/vendor/i18next-browser-languagedetector-8.3.2.min.js"></script>
+<script>
+(()=>{
+  const head = document.querySelector('.site-head');
+  const nav = head.querySelector('nav');
+  const home = nav.firstElementChild;
+  const picker = head.querySelector('#langsw');
+  if (home.hasAttribute('aria-current')) home.querySelector('span').dataset.ui='chat';
+  if (nav.querySelector('a[href="/maps"]')) nav.querySelector('[data-ui="map"]').dataset.ui='sensors';
+  i18next.on('languageChanged', () => {
+    const lang=i18next.resolvedLanguage;
+    const t=i18next.t.bind(i18next);
+    document.documentElement.lang=lang==='zh' ? 'zh-CN' : lang;
+    nav.setAttribute('aria-label',t('nav'));
+    picker.setAttribute('aria-label',t('language'));
+    head.querySelector('.brand-home').title=t('back');
+    head.querySelectorAll('[data-ui]').forEach(el=>el.textContent=t(el.dataset.ui));
+    picker.querySelectorAll('button').forEach(b=>{
+      const on=b.dataset.lang===lang;
+      b.classList.toggle('on',on);
+      b.setAttribute('aria-pressed',String(on));
+    });
+    head.querySelectorAll('a').forEach(a=>{
+      const url=new URL(a.href);
+      if(a===home) url.searchParams.set('view','agent');
+      url.searchParams.set('lang',lang);
+      a.href=url.pathname+url.search+url.hash;
+    });
+    const here=new URL(location.href);
+    if(here.searchParams.has('lang') && here.searchParams.get('lang')!==lang){
+      here.searchParams.set('lang',lang);
+      history.replaceState(history.state,'',here);
+    }
+  });
+  const returning=performance.getEntriesByType('navigation')[0]?.type==='back_forward';
+  i18next.use(i18nextBrowserLanguageDetector).init({
+    supportedLngs:['zh','en','vi'], fallbackLng:'zh', load:'languageOnly', initAsync:false,
+    detection:{order:returning?['localStorage','querystring']:['querystring','localStorage'],lookupQuerystring:'lang',lookupLocalStorage:'congLang',caches:['localStorage']},
+    resources:{
+      zh:{translation:{brand:'交通拥堵研判智能体',nav:'主导航',language:'界面语言',back:'返回主页',chat:'智能体问答',dashboard:'分析看板',map:'交通地图',sensors:'测点地图',data:'数据说明',auto:'回答跟随提问语言'}},
+      en:{translation:{brand:'Traffic analysis agent',nav:'Main navigation',language:'Language',back:'Back to chat',chat:'Chat',dashboard:'Dashboard',map:'Traffic map',sensors:'Sensor map',data:'Data guide',auto:'Reply in the language of the question'}},
+      vi:{translation:{brand:'Trợ lý giao thông',nav:'Điều hướng chính',language:'Ngôn ngữ',back:'Về trang chủ',chat:'Hỏi đáp',dashboard:'Tổng quan',map:'Bản đồ',sensors:'Bản đồ trạm',data:'Dữ liệu',auto:'Trả lời theo ngôn ngữ câu hỏi'}}
+    }
+  });
+  picker.addEventListener('click',event=>{
+    const button=event.target.closest('button[data-lang]');
+    if(!button)return;
+    try{localStorage.setItem('congAnswerMode','manual')}catch{}
+    i18next.changeLanguage(button.dataset.lang);
+  });
+  window.addEventListener('storage',event=>{
+    if(event.key==='congLang' && ['zh','en','vi'].includes(event.newValue) && event.newValue!==i18next.resolvedLanguage)
+      i18next.changeLanguage(event.newValue);
+  });
+  window.addEventListener('pageshow',event=>{
+    if(!event.persisted)return;
+    try{
+      const saved=localStorage.getItem('congLang');
+      if(['zh','en','vi'].includes(saved) && saved!==i18next.resolvedLanguage)i18next.changeLanguage(saved);
+    }catch{}
+
+  });
+})();
+</script>

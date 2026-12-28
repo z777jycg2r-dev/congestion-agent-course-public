@@ -19,6 +19,7 @@ RELS = (
     "wsgi_app.py",
     "static/index.html", "static/dashboard.html", "static/site.css",
     "static/site-header.html", "static/data.html", "static/la_real_map.js",
+    "static/vendor/i18next-27.2.17.min.js", "static/vendor/i18next-browser-languagedetector-8.3.2.min.js",
     "static/la_demo.html", "data/dashboard_stats.json",
     "data/la_observed_speed_w1.json", "data/catalog.json",
     "data/dashboard_daily.json",

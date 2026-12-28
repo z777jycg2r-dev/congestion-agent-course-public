@@ -7,95 +7,115 @@
 <link rel="stylesheet" href="/site.css">
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--line:#e2e6ec;--ink:#1e2430;--sub:#536571;--accent:#91273b;--warn:#b45309}
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-body{display:flex;flex-direction:column}
-.map-head{padding:9px 14px;background:var(--card);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:5px 18px;flex-wrap:wrap}
-h1{margin:0;font-size:16px;font-weight:650}
-.sub{color:var(--sub);font-size:14px}
-.wrap{display:grid;grid-template-columns:minmax(0,1fr) 352px;gap:12px;padding:12px;flex:1;min-height:540px}
-.panel{background:var(--card);border:1px solid var(--line);border-radius:15px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
-.tools{padding:10px 12px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-.tools label{font-size:14px;color:var(--sub)}
-input[type=range]{width:170px;vertical-align:middle}
-input[type=text]{width:205px;padding:5px 8px;border:1px solid var(--line);border-radius:5px;font-size:14px;color:var(--ink);background:#fff}
-button{padding:5px 11px;border:1px solid var(--line);border-radius:5px;background:#fff;color:var(--ink);cursor:pointer;font-size:14px}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-button:hover{filter:brightness(.97)}
-.hourbox{font-variant-numeric:tabular-nums;font-weight:650;color:var(--accent);min-width:56px;display:inline-block}
-.stage{position:relative;flex:1;min-height:0;background:#fbfcfd}
-#selfdraw{display:block;width:100%;height:100%;cursor:grab}
-.zgrp{display:inline-flex;gap:4px;align-items:center}
-.zgrp button{min-width:26px;padding:4px 7px}
+html,body{margin:0;min-height:100%;background:#f6f8fa;color:var(--deep);font:15px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+body{--data:#0f766e;--gutter:clamp(16px,2.4vw,40px);display:flex;flex-direction:column;height:100vh;height:100dvh}
+.map-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 18px;padding:18px var(--gutter) 14px}
+.map-head h1{margin:0;font-size:22px;line-height:1.35;font-weight:650}
+.sub{color:var(--quiet);font-size:14px;font-variant-numeric:tabular-nums}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) clamp(322px,26vw,372px);gap:16px;padding:0 var(--gutter) 18px;flex:1;min-height:526px}
+.panel,.card{border-radius:14px;border:1px solid var(--edge);background:white;min-width:0}
+.panel{display:flex;flex-direction:column;overflow:hidden}
+.tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:12px 16px;border-bottom:1px solid var(--edge)}
+.tools label,.timeline,.zgrp{display:flex;align-items:center;gap:8px}
+.timeline{flex:1 1 306px;gap:14px}
+.timeline label{flex:1;max-width:410px}
+.tools label,.style-controls label{font-size:14px;color:var(--quiet)}
+.wrap input{accent-color:var(--brand)}
+#hour{flex:1;min-width:64px;width:100%;margin:0;height:32px;cursor:pointer}
+.hourbox,.val{font-variant-numeric:tabular-nums;color:var(--data);font-weight:650}
+.hourbox{font-size:17px}
+.tools button,.style-controls button,#styleurl{font:inherit;font-size:14px;line-height:1.35;border:1px solid var(--edge);border-radius:8px;background:#fff;color:var(--deep);padding:7px 12px;min-height:36px}
+.tools button,.style-controls button,.tools label,.tools input{cursor:pointer}
+.tools button:hover,.style-controls button:hover{background:var(--brand-tint);color:var(--brand)}
+.wrap button.primary{color:#fff;background:var(--brand);border-color:var(--brand)}
+.wrap button.primary:hover{filter:brightness(.92)}
+#play{min-width:86px;white-space:nowrap}
+#showedges{width:16px;height:16px;margin:0}
+.zgrp{gap:0;margin-left:auto;font-variant-numeric:tabular-nums}
+.zgrp button{border-radius:0}
+#zout,#zin{font-size:18px;line-height:1;padding:6px;min-width:36px}
+#zout{border-radius:8px 0 0 8px}
+#zin{border-radius:0 8px 8px 0}
+#zoomlabel{font-size:14px;min-width:58px;text-align:center;border-block:1px solid var(--edge);line-height:34px}
+#zreset{margin-left:8px;border-radius:8px}
+.stage{position:relative;flex:1;min-height:240px;background:#fbfcfd}
+#selfdraw{display:block;width:100%;height:100%;cursor:grab;position:absolute;inset:0}
 #map{position:absolute;inset:0;display:none}
-.status{padding:7px 12px;border-top:1px solid var(--line);font-size:14px;color:var(--sub);background:#fafbfc}
-.side{overflow:auto;padding:0}
-.card{padding:12px;border-bottom:1px solid var(--line)}
-.card h2{margin:0 0 8px;font-size:15px;font-weight:650}
-details.card summary{cursor:pointer;font-size:15px;font-weight:650;list-style:none;color:var(--accent)}
-details.card summary::-webkit-details-marker{display:none}
-details.card summary::before{content:'▸ '}
-details[open].card summary::before{content:'▾ '}
-details[open].card summary{margin-bottom:9px}
-.card p{margin:0 0 7px;font-size:14px;color:var(--sub)}
-.kv{display:grid;grid-template-columns:96px 1fr;gap:3px 8px;font-size:14px}
-.kv dt{color:var(--sub)}
-.kv dd{margin:0;font-variant-numeric:tabular-nums}
-ol.top{margin:0;padding-left:20px;font-size:14px}
-ol.top li{cursor:pointer;padding:2px 0;color:var(--accent)}
-ol.top li:hover{text-decoration:underline}
-.val{font-variant-numeric:tabular-nums;font-weight:650}
-.unavail{border-left:3px solid #e0a83b;background:#fffaf0;padding:8px 10px;font-size:14px}
-.unavail b{color:var(--warn)}
-.clue{margin:6px 0 0;padding-left:18px;font-size:14px;color:var(--sub)}
-.clue li{margin:3px 0}
-.legend{display:flex;flex-wrap:wrap;gap:10px;padding:9px 12px;font-size:14px;color:var(--sub);border-top:1px solid var(--line);background:#fafbfc}
-.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px}
-.note{font-size:14px;color:var(--sub);line-height:1.5}
-.tag{display:inline-block;font-size:10px;border:1px solid var(--line);border-radius:3px;padding:0 4px;color:var(--sub)}
-.err{color:#b91c1c}
-body.observed{--accent:#91273b}
-.observed h1{font-size:15px;margin:0}
-.observed .wrap{grid-template-columns:minmax(0,1fr) 306px;min-height:470px;padding:8px;gap:8px}
-.observed .stage{min-height:240px}
-.observed #detail{display:block;margin:0;font-size:14px;font-weight:600}
-.observed #causes{display:none}
-.speed-ramp{display:inline-block;vertical-align:middle;width:100px;height:9px;border-radius:4px;background:linear-gradient(to right,hsl(0,68%,42%),hsl(51,68%,42%),hsl(103,68%,42%),hsl(154,68%,42%),hsl(205,68%,42%))}
-#detail:empty{display:none}
-#detailHint{margin:4px 0}
-#zoomlabel{max-width:100%}
-#basemapInfo p{margin-top:8px}
-
-.observed .tools{gap:6px;padding:7px}
-.observed .tools input[type=range]{width:125px}
-.observed .card{padding:10px}
-.observed .legend{padding:5px}
-input{accent-color:var(--accent)}
-.style-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0}
-.style-controls label,.style-controls input{display:block;width:100%}
-.style-controls input{margin-top:6px}
-.checks{margin-top:8px}
-.checks summary{cursor:pointer;color:var(--accent)}
-.card{overflow-wrap:anywhere}
-.card h2{font-size:16px}
-.legend{font-size:13px}
-.tools .zgrp{flex-wrap:wrap}
-.map-head{padding:12px clamp(14px,2.4vw,40px)}
-.map-head h1{font-size:19px}
-ol.top li{padding:5px 0}
-@media(max-width:840px){
-  body{display:block}
-  .wrap,.observed .wrap{display:flex;flex-direction:column;height:auto}
-  .zgrp{flex-wrap:wrap}
-  .tools input[type=range]{width:125px}
-  .tools{gap:7px}
-  .map-head{gap:3px}
-  .card{padding:12px}
-  .stage,.observed .stage{height:290px;flex:none}
-  .side,.observed .side{overflow:visible}
-  .panel,.side{min-width:0;max-width:100%}
-  .tools input[type=range]{max-width:100%}
+.legend,.map-foot{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;color:var(--quiet);padding:10px 16px;font-size:13px;border-top:1px solid var(--edge)}
+.legend span{white-space:nowrap}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:0}
+.ring{border:2px solid #111827}
+.hit{border-color:#d94747}
+.speed-ramp{display:inline-block;vertical-align:middle;width:clamp(100px,11vw,180px);height:9px;border-radius:5px;background:linear-gradient(to right,hsl(0,68%,42%),hsl(51,68%,42%),hsl(103,68%,42%),hsl(154,68%,42%),hsl(205,68%,42%))}
+.map-foot{padding-block:8px;background:#fafbfc;justify-content:space-between;overflow-wrap:anywhere}
+#status::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;vertical-align:2px;margin-right:7px}
+#status.err{color:#924e09}
+#attribution{font-size:12px}
+.side{min-height:0;min-width:0;overflow:auto;scrollbar-width:thin}
+.card{padding:16px;overflow-wrap:anywhere}
+.card+.card{margin-top:12px}
+.card h2{margin:0 0 10px;font-size:16px;font-weight:650;line-height:1.4}
+.card p,.clue{margin:8px 0 0;font-size:14px;color:var(--quiet)}
+.card summary{cursor:pointer;font-weight:600;color:var(--deep)}
+.card summary::marker{color:var(--quiet)}
+.card summary:hover{color:var(--brand)}
+.kv{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:6px 10px;margin:10px 0 0;font-size:14px}
+#detail dl{display:contents}
+.kv dt{color:var(--quiet)}
+.kv dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+#detail:empty,.observed #causes,.observed #moreDetail,#dailyValue:empty{display:none}
+#detailHint{margin:0}
+.observed #detail{display:block;margin:0;color:var(--quiet);font-size:15px}
+#dailyValue{margin-top:6px;font-size:15px}
+#dailyValue .val{font-size:20px;margin-right:8px}
+#moreDetail{margin-top:12px;font-size:14px}
+#moreDetail summary{color:var(--brand)}
+#rankingHint{margin:0 0 10px}
+#top5{margin:0;list-style:none;padding:0}
+#top5 li+li{border-top:1px solid var(--edge)}
+#top5 button{display:grid;align-items:center;grid-template-columns:22px 1fr auto;gap:8px;text-align:left;background:transparent;border:0;border-radius:8px;color:var(--deep);font:inherit;line-height:1.4;cursor:pointer;padding:8px 4px;width:100%}
+#top5 button:hover,#top5 button[aria-pressed=true]{background:var(--brand-tint)}
+#top5 button[aria-pressed=true] .station{color:var(--brand)}
+#top5 small{display:block;color:var(--quiet);font-size:13px;font-weight:400}
+#top5 .position{color:var(--quiet);font-variant-numeric:tabular-nums;font-size:14px;text-align:center}
+#top5 .station{min-width:0;font-weight:550}
+.station small{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#top5 .val{text-align:right}
+#emptyRank{padding:8px 0}
+.style-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.style-controls label,#styleurl{display:block;width:100%}
+#styleurl{margin-top:6px}
+.clue{padding-left:18px}
+.clue li{margin:4px 0}
+.notes{padding-block:0}
+.notes details{padding-block:12px}
+.notes details+details{border-top:1px solid var(--edge)}
+@media(max-width:1120px){
+  .wrap{gap:12px}
+  .tools{gap:8px 12px}
+  .timeline{flex-basis:100%}
+  .timeline label{max-width:none}
+}
+@media(max-width:860px){
+  body{height:auto;--gutter:14px}
+  .map-head{padding-block:14px 12px}
+  .wrap{display:flex;flex-direction:column}
+  .stage{height:clamp(340px,46vh,480px);flex:none}
+  .side{overflow:visible}
+}
+@media(max-width:540px){
+  body{--gutter:10px}
+  .map-head{padding-inline:14px}
+  .tools{gap:8px 4px;padding:10px}
+  .tools label{gap:5px}
+  .timeline{gap:10px}
+  .zgrp button{padding-inline:8px}
+  #zreset{margin-left:5px}
+  #zoomlabel{min-width:46px}
+  .stage{height:clamp(320px,42svh,410px)}
+  .legend,.map-foot{padding:8px 10px;gap:4px 12px}
+  .card{padding-inline:14px}
 }
 </style>
 </head>
@@ -106,65 +126,76 @@ ol.top li{padding:5px 0}
   <div class="sub" id="mapSummary"></div>
 </header>
 
-<div class="wrap">
-  <div class="panel">
+<main class="wrap">
+  <section class="panel" aria-labelledby="mapTitle">
     <div class="tools">
-      <label><span data-label="hour">时段</span> <input type="range" id="hour" min="0" max="23" value="17" step="1"><span class="hourbox" id="hourbox">17:00</span></label>
-      <button id="play">▶ 自动回放</button>
-      <label><input type="checkbox" id="showedges" autocomplete="off"> <span data-label="links">近邻连线（示意）</span></label>
-      <span class="zgrp"><button id="zout" title="缩小">－</button><button id="zin" title="放大">＋</button><button id="zreset" data-label="reset">复位</button><span class="hourbox" id="zoomlabel">1.0×</span></span>
-
+      <div class="timeline">
+        <label><span data-label="hour">时段</span><input type="range" id="hour" autocomplete="off" min="0" max="23" value="17" step="1"><span class="hourbox" id="hourbox">17:00</span></label>
+        <button class="primary" id="play">▶ 回放</button>
+      </div>
+      <label><input type="checkbox" id="showedges" autocomplete="off"><span data-label="links">近邻示意线</span></label>
+      <div class="zgrp">
+        <button id="zout" title="缩小">−</button><span id="zoomlabel">1.0×</span><button id="zin" title="放大">+</button>
+        <button id="zreset" data-label="reset">复位</button>
+      </div>
     </div>
     <div class="stage">
       <canvas id="selfdraw"></canvas>
       <div id="map"></div>
     </div>
-    <div class="status" id="status" role="status" aria-live="polite"></div>
     <div class="legend" id="legend"></div>
-  </div>
+    <div class="map-foot">
+      <div id="status" role="status" aria-live="polite"></div>
+      <span id="attribution"></span>
+    </div>
+  </section>
 
-  <div class="panel side">
-    <details class="card" id="basemapInfo">
-      <summary data-label="sources">底图和道路名称来源</summary>
-      <div class="style-controls">
-      <label><span data-label="style">底图样式 URL</span> <input type="text" id="styleurl" value="https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json" list="styles"></label>
-      <datalist id="styles"><option value="https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json">CARTO Voyager</option><option value="https://tiles.openfreemap.org/styles/liberty">OpenFreeMap Liberty</option></datalist>
-      <button class="primary" id="loadmap" data-label="load">加载</button>
-      <button id="backself" data-label="self">自绘</button>
-      </div>
-      <p data-label="online"></p>
-      <p data-label="snapshot"></p>
-      <p data-label="proximity"></p>
-      <p data-label="linkInfo"></p>
-    </details>
+  <aside class="side">
+    <section class="card">
+      <h2 data-label="selected">选中测点</h2>
+      <p id="detailHint"></p>
+      <div id="detail" class="kv"></div>
+      <div id="dailyValue"></div>
+      <details id="moreDetail" hidden>
+        <summary data-label="more"></summary>
+        <dl class="kv" id="additional"></dl>
+      </details>
+    </section>
 
-    <div class="card">
+    <section class="card">
       <h2 id="ranking"></h2>
-      <p class="note" id="rankingHint"></p>
-      <ol class="top" id="top5"></ol>
-    </div>
+      <p id="rankingHint"></p>
+      <ol id="top5"></ol>
+      <p id="emptyRank" data-label="empty" role="status" hidden></p>
+    </section>
 
-    <div class="card">
-      <h2 data-label="selected">选中传感器</h2>
-      <p class="note" id="detailHint"></p>
-      <dl class="kv" id="detail"></dl>
-    </div>
-
-    <div class="card" id="causes">
-      <h2 data-label="cause">拥堵原因</h2>
-      <div class="unavail" data-label="unavailable"></div>
-      <details class="checks">
+    <div class="card notes">
+      <details id="causes">
         <summary data-label="clueIntro"></summary>
+        <p data-label="unavailable"></p>
         <ul class="clue" id="clues"></ul>
       </details>
+      <details>
+        <summary data-label="bounds">数据说明</summary>
+        <p id="boundary"></p>
+      </details>
+      <details id="basemapInfo">
+        <summary data-label="sources">底图设置与来源</summary>
+        <div class="style-controls">
+          <label><span data-label="style">底图样式 URL</span> <input type="text" id="styleurl" value="https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json" list="styles"></label>
+          <datalist id="styles"><option value="https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json">CARTO Voyager</option><option value="https://tiles.openfreemap.org/styles/liberty">OpenFreeMap Liberty</option></datalist>
+          <button class="primary" id="loadmap" data-label="load">加载</button>
+          <button id="backself" data-label="self">本地底图</button>
+        </div>
+        <p data-label="online"></p>
+        <p data-label="snapshot"></p>
+        <p id="snapshotVersion"></p>
+        <p data-label="proximity"></p>
+        <p data-label="linkInfo"></p>
+      </details>
     </div>
-
-    <details class="card">
-      <summary data-label="bounds">数据边界</summary>
-      <p class="note" id="boundary"></p>
-    </details>
-  </div>
-</div>
+  </aside>
+</main>
 
 <script src="vendor/maplibre-gl.js"></script>
 <script>
@@ -174,8 +205,8 @@ const DAY_RESULT = null;
 const languages = ['zh','en','vi'];
 const requested = new URLSearchParams(location.search);
 const requestedLang = requested.get('lang');
-let lang = languages.includes(requestedLang) ? requestedLang : 'zh';
-try {
+let lang = window.i18next?.resolvedLanguage || (languages.includes(requestedLang) ? requestedLang : 'zh');
+if(!window.i18next) try {
   if(languages.includes(requestedLang))localStorage.setItem('congLang',lang);
   else {
     const saved=localStorage.getItem('congLang');
@@ -183,9 +214,9 @@ try {
   }
 } catch(e){}
 const labels = {
-  title:['洛杉矶交通地图','Los Angeles traffic map','Bản đồ giao thông Los Angeles'],
+  title:['洛杉矶拥堵指数','Los Angeles congestion index','Chỉ số ùn tắc Los Angeles'],
   hour:['时段','Hour','Giờ'],
-  links:['近邻连线（示意）','Neighbor links (illustrative)','Đường nối lân cận (minh họa)'],
+  links:['近邻示意线','Neighbor links','Nối điểm lân cận'],
   linkInfo:[
     '近邻线表示传感器之间的邻近关系，颜色取两端该小时的平均值。连线不代表实际道路或整段路况。',
     'Links connect nearby sensors and show the mean of their two hourly values. They do not trace roads or measure traffic along a segment.',
@@ -195,11 +226,11 @@ const labels = {
   zoomIn:['放大','Zoom in','Phóng to'],
   zoomOut:['缩小','Zoom out','Thu nhỏ'],
   style:['底图样式 URL','Map style URL','URL kiểu bản đồ'],
-  play:['▶ 自动回放','▶ Play','▶ Phát'],
-  pause:['⏸ 暂停','⏸ Pause','⏸ Tạm dừng'],
+  play:['▷ 回放','▷ Play','▷ Phát'],
+  pause:['Ⅱ 暂停','Ⅱ Pause','Ⅱ Tạm dừng'],
   load:['加载','Load','Tải'],
-  self:['自绘','Local drawing','Bản đồ tự vẽ'],
-  sources:['底图设置与来源','Basemap settings and sources','Cài đặt và nguồn bản đồ'],
+  self:['本地底图','Local map','Bản đồ cục bộ'],
+  sources:['底图设置与来源','Basemap and sources','Bản đồ nền và nguồn'],
   online:[
     '在线模式从所选服务加载样式和瓦片，默认使用 CARTO Voyager。切换底图不会改变历史观测值。',
     'Online mode loads styles and tiles from the selected provider, by default CARTO Voyager. Switching basemaps preserves historical observations.',
@@ -215,26 +246,31 @@ const labels = {
     'Road names identify the nearest geometry in the snapshot. This match is approximate and names may have changed since data collection.',
     'Tên đường lấy theo hình học gần nhất trong ảnh chụp, chỉ để định vị. Ghép nối này là ước lượng và tên có thể đã thay đổi sau khi thu thập dữ liệu.'
   ],
-  selected:['选中传感器','Selected sensor','Cảm biến đã chọn'],
-  pick:['点选地图或列表中的测点查看详情。','Select a sensor on the map or in the list.','Chọn một cảm biến trên bản đồ hoặc trong danh sách.'],
+  selected:['选中测点','Selected sensor','Cảm biến đã chọn'],
+  pick:['在地图或排名中选择测点。','Select a sensor on the map or in the ranking.','Chọn cảm biến trên bản đồ hoặc trong bảng xếp hạng.'],
   unknown:['未找到指定测点，请在地图上选择。','Sensor not found. Choose a point on the map.','Không tìm thấy cảm biến. Hãy chọn một điểm trên bản đồ.'],
-  cause:['拥堵原因','Congestion causes','Nguyên nhân ùn tắc'],
+  more:['位置、速度范围与低速复现','Location, speed range and recurrence','Vị trí, khoảng tốc độ và tần suất lặp lại'],
   unavailable:[
-    '没有事故、施工、天气或其他事件记录。重复出现的低速也无法单独确认成因。',
-    'No crash, construction, weather or event records are available. Recurring low speeds alone cannot establish a cause.',
-    'Không có dữ liệu tai nạn, thi công, thời tiết hay sự kiện. Chỉ riêng tốc độ thấp lặp lại không xác định được nguyên nhân.'
+    '缺少事故、施工和天气记录，无法仅凭低速确定成因。',
+    'No incident, roadwork or weather records are available. Low speeds alone cannot establish the cause.',
+    'Không có dữ liệu sự cố, thi công hoặc thời tiết. Chỉ dựa vào tốc độ thấp thì không thể xác định nguyên nhân.'
   ],
-  clueIntro:['核查线索','Checks for recurring low speeds','Gợi ý kiểm tra tốc độ thấp lặp lại'],
-  bounds:['数据边界','Data scope','Phạm vi dữ liệu'],
-  historical:['历史观测','Historical observations','Dữ liệu quan sát lịch sử'],
-  aggregate:['按传感器和钟面小时跨日平均，未插值。','Averages by sensor and clock hour across days, without interpolation.','Trung bình theo cảm biến và giờ qua nhiều ngày, không nội suy.'],
-  time:['按原始钟面时间统计，时区未核实。','Recorded clock hours. Time zone unverified.','Theo giờ ghi nhận. Chưa xác minh múi giờ.'],
-  daily:['当日实测速度','Observed speeds by hour','Tốc độ quan sát theo giờ'],
-  dayMean:['按小时计算有效正速度的均值。灰色表示缺测。','Hourly mean of valid positive readings. Gray indicates missing values.','Trung bình các tốc độ dương hợp lệ từng giờ. Màu xám là thiếu dữ liệu.'],
-  slowest:['本小时全网均速最低的 5 个测点','Five slowest sensors this hour','Năm cảm biến chậm nhất trong giờ'],
-  highest:['本小时指数最高的 5 个测点','Five highest sensor indices this hour','Năm cảm biến có chỉ số cao nhất trong giờ'],
-  rings:['红圈标出当前小时的查询命中点，黑圈表示选中点。','Red rings mark matches for this hour. Black marks the selection.','Vòng đỏ đánh dấu kết quả trong giờ này. Vòng đen là điểm đã chọn.'],
-  indexInfo:['颜色表示速度换算的拥堵指数，分级采用项目阈值。','Colors show a speed-based congestion index using project thresholds.','Màu thể hiện chỉ số ùn tắc từ tốc độ theo ngưỡng của dự án.'],
+  clueIntro:['低速核查','Investigating low speeds','Kiểm tra tốc độ thấp'],
+  bounds:['数据口径与限制','Data and limitations','Dữ liệu và giới hạn'],
+  historical:['历史观测','Historical data','Dữ liệu lịch sử'],
+  across:['跨日小时均值','Hourly averages across days','Trung bình theo giờ qua các ngày'],
+  aggregate:['各测点按同一小时跨日平均。仅计有效的 5 分钟正速度观测，不插值。','Hourly means use positive five-minute speed readings at the same hour across days, without interpolation.','Tính trung bình các giá trị tốc độ dương đo mỗi 5 phút trong cùng khung giờ qua các ngày, không nội suy.'],
+  time:['按原始记录时间统计。时区和速度单位未经核实，速度按 mph 显示。','Times are as recorded. The time zone and original unit are unverified. Speeds are shown in mph.','Dùng thời gian ghi nhận ban đầu. Chưa xác minh múi giờ và đơn vị gốc. Tốc độ hiển thị theo mph.'],
+  daily:['洛杉矶实测速度','Los Angeles traffic speeds','Tốc độ giao thông Los Angeles'],
+  dayMean:['按小时计算有效正速度的均值。每小时最多 12 次观测，灰色表示缺测。','Hourly means use positive readings, up to 12 per hour. Gray indicates missing data.','Tính trung bình các giá trị dương theo giờ, tối đa 12 lần đo mỗi giờ. Màu xám là thiếu dữ liệu.'],
+  slowest:['本小时低速排名','Lowest speeds this hour','Tốc độ thấp nhất trong giờ'],
+  highest:['本小时拥堵指数排名','Highest indices this hour','Chỉ số cao nhất trong giờ'],
+  speedInfo:['全网测点按小时均速从低到高排列。','Network sensors ranked by hourly mean speed, lowest first.','Xếp theo tốc độ trung bình giờ tăng dần trên toàn mạng.'],
+  indexInfo:['指数由速度换算，越高表示越慢，无法据此确定成因。','A higher index means slower traffic. Speed alone cannot explain the cause.','Chỉ số càng cao, xe chạy càng chậm. Tốc độ không cho biết nguyên nhân.'],
+  hit:['查询命中','Query match','Kết quả truy vấn'],
+  chosen:['已选','Selected','Đã chọn'],
+  empty:['本小时无有效观测，请切换时段。','No valid readings this hour. Choose another hour.','Giờ này không có số liệu hợp lệ. Hãy chọn giờ khác.'],
+  samples:['有效观测','Valid readings','Số lần đo hợp lệ'],
   noRoad:['未匹配到道路名','No road match','Không có tên đường phù hợp'],
   missing:['缺测','Missing','Thiếu dữ liệu'],
   free:['畅通','Free','Thông thoáng'],
@@ -242,13 +278,13 @@ const labels = {
   light:['轻度','Light','Nhẹ'],
   moderate:['中度','Moderate','Vừa'],
   severe:['严重','Severe','Nặng'],
-  canvasHint:['滚轮缩放 · 拖拽平移 · 点选传感器','Scroll to zoom · drag to pan · select a sensor','Cuộn để thu phóng · kéo để di chuyển · chọn cảm biến'],
-  local:['自绘街道快照','Local street snapshot','Ảnh đường phố tự vẽ'],
+  canvasHint:['滚轮缩放 · 拖拽平移 · 点选测点','Scroll to zoom · drag to pan · select a sensor','Cuộn để thu phóng · kéo để di chuyển · chọn cảm biến'],
+  local:['本地底图','Local basemap','Bản đồ nền cục bộ'],
   loading:['正在加载在线底图…','Loading online basemap…','Đang tải bản đồ nền trực tuyến…'],
   ready:['在线底图','Online basemap','Bản đồ nền trực tuyến'],
-  fallback:['在线底图不可用，已切换到自绘街道快照。','Online basemap unavailable. Showing the local street snapshot.','Không tải được bản đồ nền trực tuyến. Đang hiển thị bản đồ tự vẽ.'],
-  linksOn:['近邻示意线已开启','Illustrative neighbor links on','Đã bật đường nối minh họa'],
-  linksOff:['近邻示意线已关闭','Neighbor links off','Đã tắt đường nối lân cận'],
+  fallback:['在线底图不可用，已切换到本地底图','Online basemap unavailable. Using local map','Không tải được bản đồ trực tuyến. Đang dùng bản đồ cục bộ'],
+  linksOn:['近邻连线开启','Neighbor links on','Đã bật đường nối'],
+  linksOff:['近邻连线关闭','Neighbor links off','Đã tắt đường nối'],
   linked:['链接日期仅用于定位，当前显示跨日汇总。','The linked date is for reference. Values are aggregated across days.','Ngày liên kết chỉ để tham khảo. Giá trị tổng hợp qua nhiều ngày.'],
 };
 function label(key){return labels[key][languages.indexOf(lang)];}
@@ -312,22 +348,10 @@ function clampView(){
 }
 function updateZoomLabel(){
   if(mode==='map' && mlMap){
-    byId('zoomlabel').textContent='z'+mlMap.getZoom().toFixed(1);
+    byId('zoomlabel').textContent='z'+fmt(mlMap.getZoom(),1);
     return;
   }
-  var lg=lang;
-  var Z={
-    zh:{l0:'主干',l1:'已内联次路',l2:'已内联次路+密集路名',cap:'细节层级'},
-    en:{l0:'major roads',l1:'inline secondary roads',l2:'inline secondary + dense labels',cap:'Detail level'},
-    vi:{l0:'đường chính',l1:'đường phụ đã nhúng',l2:'đường phụ + nhiều nhãn',cap:'Cấp chi tiết'}
-  }[lg];
-  var t=view.scale.toFixed(1)+'×';
-  // 如实标注：分级显现的是同一份 z12 离线快照里已有的次要道路与路名，
-  // 不是在线瓦片，也不会凭空生成 z12 未收录的小街巷。
-  var lv=view.scale>=2.5?2:(view.scale>=1.5?1:0);
-  var txt=lv===2?Z.l2:(lv===1?Z.l1:Z.l0);
-  t+=' · '+Z.cap+' '+lv+'/2 ('+txt+')';
-  document.getElementById('zoomlabel').textContent=t;
+  byId('zoomlabel').textContent=fmt(view.scale,1)+'×';
 }
 var pendingFrame=false;
 function invalidate(){
@@ -477,11 +501,6 @@ function draw(){
     ctx.fillText(lab,lx,ly);
     ctx.textAlign='start'; ctx.textBaseline='alphabetic';
   }
-  ctx.fillStyle = '#8a93a0'; ctx.font = '11px sans-serif';
-  if(DAY_RESULT){ ctx.fillStyle='#d94747'; ctx.font='12px sans-serif';
-    ctx.fillText(DAY_RESULT.date+' · '+String(hour).padStart(2,'0')+':00 · mph', PAD, 22); }
-  ctx.fillStyle='#64748b';ctx.font='11px sans-serif';
-  ctx.fillText(label('canvasHint')+' · z'+DATA.roadMeta.zoom,PAD,H-9,W-2*PAD);
 }
 var drag = null;
 function pickAt(mx,my){
@@ -539,7 +558,9 @@ function obsAt(sid, h){
   var per = OBS.by_sensor[String(sid)];
   return (per && per[String(h)]) || null;
 }
-function fmt(v, d){ return (v===null||v===undefined) ? label('missing') : Number(v).toFixed(d===undefined?3:d); }
+function fmt(v, d=3){
+  return v==null ? label('missing') : Number(v).toLocaleString(lang,{minimumFractionDigits:d,maximumFractionDigits:d});
+}
 function repeatAt(i){
   try { return DATA.repeat[hour][i]; } catch(e){ return null; }
 }
@@ -554,8 +575,16 @@ function select(i){
   } else draw();
 }
 function renderDetail(){
+  // Save the viewport separately. The source query still identifies the original result.
+  if(window.i18next && (history.state?.hour!==hour || history.state?.sensor!==DATA.nodes[selected]?.id)){
+    history.replaceState({...history.state,hour,sensor:DATA.nodes[selected]?.id},'');
+  }
   const hint=byId('detailHint');
   hint.hidden=selected!==null;
+  byId('moreDetail').hidden=selected===null || !!DAY_RESULT;
+  document.querySelectorAll('#top5 button').forEach(button=>{
+    button.setAttribute('aria-pressed',String(Number(button.dataset.i)===selected));
+  });
   if(selected===null){
     hint.textContent=label(linkedSensors.size&&!linkedPoints.length?'unknown':'pick');
     return;
@@ -564,70 +593,50 @@ function renderDetail(){
   var n = DATA.nodes[i], v = n.v[hour], b = band(v), r = repeatAt(i);
   if(DAY_RESULT){
     const row=DAY_RESULT.layer[n.id][hour];
-    const reading=row[0]===null?'—':row[0].toFixed(2)+' mph';
-    document.getElementById('detail').textContent=
-      n.id+' · '+DAY_RESULT.date+' '+String(hour).padStart(2,'0')+':00 · '+reading+' · n = '+row[1]+'/12';
+    const reading=row[0]===null?label('missing'):fmt(row[0],2)+' mph';
+    byId('detail').textContent=n.id+' · '+DAY_RESULT.date+' '+String(hour).padStart(2,'0')+':00';
+    byId('dailyValue').innerHTML='<span class="val">'+reading+'</span> '+label('samples')+' '+row[1]+'/12';
     return;
   }
   const o=obsAt(n.id,hour);
-  const lg=lang;
   const names={
-    zh:['传感器 ID','经纬度','最近道路','拥堵指数','跨日重复低速','最长连续达标'],
-    en:['Sensor ID','Coordinates','Nearest road','Congestion index','Recurring low speeds','Longest run'],
-    vi:['Mã cảm biến','Tọa độ','Đường gần nhất','Chỉ số ùn tắc','Tốc độ thấp lặp lại','Chuỗi dài nhất']
-  }[lg];
-  var LT = {
-    zh:{obs:'该时段观测速度',unit:'单位未核实',valid:'有效',slots:'槽',range:'范围',
-        n:'样本数 n',nSlots:'个有效 5min 槽（W1 七天同钟面小时）',
-        hour:'（W1 跨 7 天，原始钟面小时；时区未核实）',
-        cal:'速度口径',calTxt:'原始 HDF5 实测均速（v>0 有效、不插值）；与上方拥堵指数不是同一个量，也不等于拥堵成因',
-        loading:'载入中…',na:'数据不可用'},
-    en:{obs:'Observed speed (this hour)',unit:'unit unverified',valid:'valid',slots:'slots',range:'range',
-        n:'Sample count n',nSlots:'valid 5-min slots (same clock hour across W1 seven days)',
-        hour:'(W1, 7 days, raw clock hour; timezone unverified)',
-        cal:'Speed measure',calTxt:'Mean of valid raw HDF5 observations (v>0, no imputation); a different quantity from the congestion index above, and not a congestion cause',
-        loading:'Loading…',na:'Data unavailable'},
-    vi:{obs:'Tốc độ quan sát (giờ này)',unit:'đơn vị chưa xác minh',valid:'hợp lệ',slots:'khe',range:'khoảng',
-        n:'Số mẫu n',nSlots:'khe 5 phút hợp lệ (cùng giờ qua 7 ngày W1)',
-        hour:'(W1, 7 ngày, giờ đồng hồ gốc; múi giờ chưa xác minh)',
-        cal:'Tiêu chí tốc độ',calTxt:'Trung bình quan sát hợp lệ từ HDF5 gốc (v>0, không nội suy); khác với chỉ số ùn tắc ở trên, không phải nguyên nhân ùn tắc',
-        loading:'Đang tải…',na:'Không có dữ liệu'}
-  }[lg] || null;
-  var rows = [
-    [names[0], n.id],
-    [names[1], n.lat.toFixed(5) + ', ' + n.lon.toFixed(5)],
-    [names[2], (function(){ const road=DATA.sensorRoad[i];
-      return road ? road.name + ' (' + road.cls + ', ' + road.d_m + ' m)' : label('noRoad'); })()],
-    [label('hour'), String(hour).padStart(2,'0') + ':00 ' + LT.hour],
-    [LT.obs, o && Number.isFinite(o.mean)
-      ? '<span class="val">' + o['mean'].toFixed(2) + '</span> mph（'+LT.unit+'）· '+LT.valid+' ' + o['n'] + ' '+LT.slots+' · '+LT.range+' ' + o['min'].toFixed(1) + '–' + o['max'].toFixed(1)
-      : (OBS ? LT.na : LT.loading)],
-    [names[3], '<span class="val" style="color:'+b.c+'">' + fmt(v) + '</span> · ' + b.name],
-    [LT.n, o ? (o['n'] + ' '+LT.nSlots) : label('missing')]
+    zh:['测点编号','坐标','最近道路','拥堵指数','低速日 / 合格日','最长连续达标','平均速度','速度范围','加载中…','数据不可用','天','无法判定','低速统计周期'],
+    en:['Sensor ID','Coordinates','Nearest road','Index','Slow / eligible days','Longest run','Mean speed','Speed range','Loading…','Data unavailable','days','Undetermined','Recurrence period'],
+    vi:['Mã cảm biến','Tọa độ','Đường gần nhất','Chỉ số ùn tắc','Ngày chậm / đủ dữ liệu','Chuỗi dài nhất','Tốc độ TB','Khoảng tốc độ','Đang tải…','Không có dữ liệu','ngày','Chưa xác định','Kỳ thống kê']
+  }[lang];
+  const days=new Intl.NumberFormat(lang,{style:'unit',unit:'day',unitDisplay:'long'});
+  const road=DATA.sensorRoad[i];
+  const rows=[
+    [names[0], n.id+' · '+String(hour).padStart(2,'0')+':00'],
+    [names[2], road ? road.name+' ('+road.d_m+' m)' : label('noRoad')],
+    [names[3], Number.isFinite(v)?'<span class="val">'+fmt(v)+'</span> · '+b.name:label('missing')],
+    [names[6], o && Number.isFinite(o.mean)?'<span class="val">'+fmt(o.mean,2)+'</span> mph':(!OBS?names[8]:OBS.error?names[9]:label('missing'))]
+  ];
+  const extra=[
+    [names[1], n.lat.toFixed(5)+', '+n.lon.toFixed(5)],
+    ...(road ? [['OpenStreetMap',road.cls]] : []),
+    [label('samples'), o ? o.n : label('missing')],
+    [names[7], o && Number.isFinite(o.mean)?fmt(o.min,1)+'–'+fmt(o.max,1)+' mph':label('missing')],
+    [names[12],days.format(m.ledger_headline.n_days)]
   ];
   if(r){
-    var rate = r[2], run = r[3];
-    var U={
-      zh:{okday:'合格日',day:'日',daily:'(每日聚合口径)',undeci:'不可判定',na:'未取得'},
-      en:{okday:'qualifying days',day:'days',daily:'(daily aggregate)',undeci:'undeterminable',na:'unavailable'},
-      vi:{okday:'ngày đủ điều kiện',day:'ngày',daily:'(theo tổng hợp theo ngày)',undeci:'không xác định',na:'chưa có'}
-    }[lg];
-    rows.push([names[4], r[0] + ' / ' + r[1] + ' '+U.okday + (rate===null ? '' : ' = ' + (rate*100).toFixed(1) + '%')]);
-    rows.push([names[5], (run===null || run<0) ? U.undeci : (run + ' '+U.day+' '+U.daily)]);
-  } else {
-    rows.push([names[4], (lg==='zh'?'未取得':lg==='en'?'unavailable':'chưa có')]);
-  }
-  if(o){ rows.push([LT.cal, LT.calTxt]); }
-  document.getElementById('detail').innerHTML = rows.map(function(x){ return '<dt>'+x[0]+'</dt><dd>'+x[1]+'</dd>'; }).join('');
+    extra.push([names[4],r[0]+' / '+r[1]+(r[2]===null?'':' · '+fmt(r[2]*100,1)+'%')]);
+    extra.push([names[5],r[3]===null || r[3]<0?names[11]:days.format(r[3])]);
+  }else extra.push([names[4],label('missing')]);
+  byId('detail').innerHTML='<dl>'+rows.map(x=>'<dt>'+x[0]+'</dt><dd>'+x[1]+'</dd>').join('')+'</dl>';
+  byId('additional').innerHTML=extra.map(x=>'<dt>'+x[0]+'</dt><dd>'+x[1]+'</dd>').join('');
 }
 function top5(){
   var arr = DATA.nodes.map(function(n,i){ return {i:i, v:n.v[hour]}; })
     .filter(function(x){ return x.v!==null && !isNaN(x.v); })
     .sort(function(a,b){ return DAY_RESULT ? a.v-b.v : b.v-a.v; }).slice(0,5);
-  document.getElementById('top5').innerHTML = arr.map(function(x){
-    var rn = DATA.sensorRoad[x.i], nm = rn ? rn.name : label('noRoad');
-    var short = nm.length>20 ? nm.slice(0,19)+'…' : nm;
-    return '<li data-i="'+x.i+'" title="'+nm+'">'+DATA.nodes[x.i].id+' · '+short+' · <span class="val">'+fmt(x.v)+'</span> · '+band(x.v).name+'</li>';
+  byId('emptyRank').hidden=arr.length>0;
+  byId('rankingHint').hidden=!arr.length;
+  byId('top5').innerHTML=arr.map(function(x,position){
+    const road=DATA.sensorRoad[x.i], name=road?road.name:label('noRoad');
+    return '<li data-i="'+x.i+'"><button type="button" data-i="'+x.i+'" aria-pressed="'+(x.i===selected)+'">'+
+      '<span class="position">'+(position+1)+'</span><span class="station">'+DATA.nodes[x.i].id+
+      '<small>'+name+'</small></span><span class="val">'+fmt(x.v)+'<small>'+band(x.v).name+'</small></span></button></li>';
   }).join('');
   Array.prototype.forEach.call(document.querySelectorAll('#top5 li'), function(li){
     li.addEventListener('click', function(){ select(Number(li.getAttribute('data-i'))); });
@@ -636,6 +645,7 @@ function top5(){
 function refresh(){
   byId('hour').value=hour;
   byId('hourbox').textContent=String(hour).padStart(2,'0')+':00';
+  byId('hour').setAttribute('aria-valuetext',byId('hourbox').textContent);
   top5();
   renderDetail();
   if(mode==='map' && mlMap){
@@ -731,13 +741,14 @@ function loadBasemap(){
   byId('map').style.visibility='hidden';
   // Keep the local map usable until the online style AND overlays are ready.
   try{
+    const focus=DATA.nodes[selected];
     const map=mlMap=new maplibregl.Map({
-      container:'map',style:url,center:fitCenter(),zoom:9.6,attributionControl:true
+      container:'map',style:url,center:focus?[focus.lon,focus.lat]:fitCenter(),zoom:focus?12:9.6,attributionControl:true
     });
     function recoverMap(){
       if(mlMap===map)backSelf('fallback');
     }
-    const deadline=setTimeout(recoverMap,7000);
+    const deadline=setTimeout(recoverMap,15000);
     map.once('remove',()=>clearTimeout(deadline));
     map.on('error',()=>setTimeout(recoverMap,0));
     map.once('load',()=>{
@@ -751,7 +762,7 @@ function loadBasemap(){
         canvas.style.display='none';
         byId('map').style.visibility='visible';
         map.resize();
-        if(selected!==null){
+        if(selected!==null && DATA.nodes[selected]!==focus){
           const n=DATA.nodes[selected];
           map.jumpTo({center:[n.lon,n.lat],zoom:12});
         }
@@ -789,7 +800,7 @@ function renderBoundary(){
   const boundary=byId('boundary');
   if(DAY_RESULT){
     legend.innerHTML='<span>0 mph <i class="speed-ramp"></i> 70+ mph</span>';
-    boundary.textContent=label('dayMean')+' '+label('time')+' '+label('proximity');
+    boundary.textContent=label('dayMean')+' '+label('time');
   }else{
     legend.innerHTML=BANDS.map((b,i)=>{
       const lo=i===0?0:BANDS[i-1].max;
@@ -797,21 +808,19 @@ function renderBoundary(){
       return '<span><i class="dot" style="background:'+b.c+'"></i>'+label(b.key)+' '+range+'</span>';
     }).join('');
     const calibration={
-      zh:'指数以速度线性换算，使用抽样路网标定值。',
-      en:'The linear speed index uses the sample network calibration.',
-      vi:'Chỉ số tuyến tính theo tốc độ dùng hiệu chuẩn của mạng mẫu.'
+      zh:'指数按抽样路网的速度标定值线性换算，分级采用项目阈值。',
+      en:'The index uses a linear speed scale calibrated on the sample network and project-specific thresholds.',
+      vi:'Chỉ số dùng thang tốc độ tuyến tính hiệu chuẩn theo mạng mẫu và các ngưỡng của dự án.'
     }[lang];
     const values=m.caliber.match(/v_(?:free|jam)=[\d.]+/g)||[];
     boundary.textContent=[period,label('aggregate'),label('time'),calibration,
-      values.length?values.join(' / ')+' mph':'',label('linkInfo'),
+      values.length?values.join(' / ')+' mph':'',
       m.ledger_version,m.ledger_generated_at].filter(Boolean).join(' · ');
   }
-  const missing=document.createElement('span');
-  missing.innerHTML='<i class="dot" style="background:#9aa3af"></i>'+label('missing');
-  legend.append(missing);
-  const source=document.createElement('span');
-  source.textContent=DATA.roadMeta.attribution+' · ODbL · z'+DATA.roadMeta.zoom+' · '+DATA.roadMeta.tile_version;
-  legend.append(source);
+  legend.innerHTML+='<span><i class="dot" style="background:#9aa3af"></i>'+label('missing')+'</span>'+
+    '<span><i class="dot ring hit"></i>'+label('hit')+'</span><span><i class="dot ring"></i>'+label('chosen')+'</span>';
+  byId('attribution').textContent=DATA.roadMeta.attribution+' · ODbL';
+  byId('snapshotVersion').textContent='OpenMapTiles · z'+DATA.roadMeta.zoom+' · '+DATA.roadMeta.tile_version;
 }
 function renderClues(){
   if(DAY_RESULT)return;
@@ -835,14 +844,18 @@ function applyLanguage(){
     button.classList.toggle('on',active);
     button.setAttribute('aria-pressed',String(active));
   });
+  byId('hour').setAttribute('aria-valuetext',byId('hourbox').textContent);
   byId('zin').title=label('zoomIn');
   byId('zout').title=label('zoomOut');
   byId('play').textContent=label(timer?'pause':'play');
-  byId('mapTitle').textContent=document.title=(DAY_RESULT?label('daily'):label('title'))+' · METR-LA';
-  byId('mapSummary').textContent=label('historical')+' · '+(DAY_RESULT?DAY_RESULT.date:period);
+  byId('mapTitle').textContent=label(DAY_RESULT?'daily':'title');
+  document.title=byId('mapTitle').textContent+' · METR-LA';
+  byId('mapSummary').textContent='METR-LA · '+(DAY_RESULT?label('historical')+' · '+DAY_RESULT.date+' · mph':period+' · '+label('across'));
   byId('ranking').textContent=label(DAY_RESULT?'slowest':'highest');
-  byId('rankingHint').textContent=DAY_RESULT?label('rings'):
-    label('aggregate')+' '+label('indexInfo')+(linkedPoints.length && linkedHour!==null?' '+label('rings'):'');
+  byId('rankingHint').textContent=label(DAY_RESULT?'speedInfo':'indexInfo');
+  byId('zin').setAttribute('aria-label',label('zoomIn'));
+  byId('zout').setAttribute('aria-label',label('zoomOut'));
+  canvas.setAttribute('aria-label',byId('mapTitle').textContent+' · '+label('canvasHint'));
   renderBoundary();
   renderClues();
   renderStatus();
@@ -853,6 +866,7 @@ function applyLanguage(){
 }
 function setLang(next){
   if(!languages.includes(next))return;
+  if(window.i18next){i18next.changeLanguage(next);return;}
   lang=next;
   try{localStorage.setItem('congLang',lang);}catch(e){}
   applyLanguage();
@@ -864,13 +878,17 @@ if(!document.querySelector('.langsw')){
   sw.innerHTML='<button data-lang="zh">中</button><button data-lang="en">EN</button><button data-lang="vi">VI</button>';
   document.querySelector('.map-head').append(sw);
 }
-document.querySelectorAll('.langsw button').forEach(button=>{button.onclick=()=>setLang(button.dataset.lang);});
-window.addEventListener('storage',event=>{
-  if(event.key==='congLang' && languages.includes(event.newValue)){
-    lang=event.newValue;
-    applyLanguage();
-  }
-});
+if(window.i18next){
+  i18next.on('languageChanged',()=>{lang=i18next.resolvedLanguage;applyLanguage()});
+}else{
+  document.querySelectorAll('.langsw button').forEach(button=>{button.onclick=()=>setLang(button.dataset.lang);});
+  window.addEventListener('storage',event=>{
+    if(event.key==='congLang' && languages.includes(event.newValue)){
+      lang=event.newValue;
+      applyLanguage();
+    }
+  });
+}
 
 if(DAY_RESULT){
   document.body.classList.add('observed');
@@ -883,6 +901,11 @@ if(DAY_RESULT){
 }else{
   if(linkedHour!==null)hour=linkedHour;
   if(linkedPoints.length===1)selected=DATA.nodes.indexOf(linkedPoints[0]);
+}
+if(window.i18next && Number.isInteger(history.state?.hour) && history.state.hour>=0 && history.state.hour<24){
+  hour=history.state.hour;
+  const index=DATA.nodes.findIndex(n=>n.id===history.state.sensor);
+  if(index>=0)selected=index;
 }
 byId('hour').value=hour;
 byId('hourbox').textContent=String(hour).padStart(2,'0')+':00';

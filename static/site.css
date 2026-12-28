@@ -1,16 +1,22 @@
-/* Navigation shared by chat and the street map. */
+/* One navigation bar for the chat, dashboard, street map and data guide. */
 :root{--brand:#982c40;--brand-tint:#fbf1f3;--deep:#182b38;--quiet:#566674;--edge:#e4e8eb}
-header.site-head{display:flex;position:relative;inset:auto;align-items:center;gap:clamp(12px,2vw,32px);width:100%;height:auto;min-height:66px;flex:none;margin:0;padding:0 clamp(18px,2.4vw,40px);box-sizing:border-box;background:white;border-bottom:1px solid var(--edge);color:var(--deep);font:15px/1.45 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;z-index:42}
-.site-head strong{display:flex;align-items:center;gap:10px;font-size:18px;line-height:1.2;white-space:nowrap}
+header.site-head{display:flex;position:sticky;inset:0 auto auto;align-items:center;gap:20px;width:100%;height:auto;min-height:66px;flex:none;margin:0;padding:0 clamp(18px,2.4vw,40px);box-sizing:border-box;background:white;border-bottom:1px solid var(--edge);color:var(--deep);font:15px/1.45 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;z-index:42}
+.site-head .brand-home{display:inline-flex;align-items:center;gap:9px;min-width:0;text-decoration:none;color:var(--deep);background:none;border:0}
+.site-head .brand-home svg{width:32px;height:32px;color:var(--brand);flex:none}
+.site-head .brand-home:hover strong{color:var(--brand)}
+.site-head strong{font-size:18px;line-height:1.2;white-space:nowrap}
 .site-head nav{display:flex;align-self:stretch;gap:clamp(12px,2vw,32px);margin-left:8px;align-items:stretch}
 .site-head nav a{display:flex;align-items:center;position:relative;padding:0 3px;text-decoration:none;color:var(--quiet);font:inherit;font-weight:500;background:none;border:none;white-space:nowrap}
+.site-head nav a svg{margin-right:6px}
+.site-head nav a[aria-current] svg{display:none}
+.site-head nav a:first-child:not([aria-current]){color:var(--brand)}
 .site-head nav a:hover,.site-head nav a[aria-current]{color:var(--brand)}
 .site-head nav a[aria-current]:after{content:"";position:absolute;bottom:0;left:0;right:0;height:3px;border-radius:2px 2px 0 0;background:var(--brand)}
-.site-head .langsw{margin-left:auto;display:flex;gap:2px;padding:3px;border:none;border-radius:11px;background:#f4f5f6}
-.site-head .langsw button{font:inherit;font-size:14px;line-height:1.25;padding:7px 10px;color:var(--quiet);border:0;border-radius:8px;background:transparent;cursor:pointer}
+.site-head .langsw{flex:none;margin-left:auto;display:flex;gap:2px;padding:3px;border:none;border-radius:11px;background:#f4f5f6}
+.site-head .langsw button{min-height:32px;min-width:34px;font:inherit;font-size:14px;line-height:1.25;padding:7px 10px;color:var(--quiet);border:0;border-radius:8px;background:transparent;cursor:pointer}
 .site-head .langsw button.on{background:#fff;color:var(--brand);box-shadow:0 1px 4px #192c3d19;font-weight:600}
 .site-head .langsw button:hover{color:var(--brand)}
-.ui-en,.ui-vi,html[lang=en] .ui-zh,html[lang=vi] .ui-zh{display:none}html[lang=en] .ui-en,html[lang=vi] .ui-vi{display:inline}
+
 :focus-visible{outline:3px solid #26787099;outline-offset:3px}
 @media(max-width:1120px){
  header.site-head{gap:12px;font-size:14px;padding:0 16px}
@@ -24,17 +30,31 @@ header.site-head{display:flex;position:relative;inset:auto;align-items:center;ga
 }
 @media(max-width:540px){
  header.site-head{padding:8px 12px 0;column-gap:6px}
- .site-head nav{justify-content:space-between;gap:10px}
+ .site-head .brand-home{flex:1 1 0;gap:6px}
+ .site-head .brand-home svg{width:26px;height:26px}
+ .site-head nav{justify-content:space-between;gap:4px}
+ .site-head nav a svg{margin-right:3px;width:15px}
  .site-head nav a{font-size:14px}
  .site-head strong{font-size:16px;white-space:normal;min-width:0;flex:1 1 0}
  .site-head .langsw button{font-size:13px;padding:6px 7px}
 }
+@media(max-width:395px){
+ .site-head nav a{font-size:13px;white-space:normal;text-align:center;line-height:1.2;flex:0 1 auto}
+ .site-head .brand-home svg{display:none}
+ .site-head strong{font-size:15px}
+}
+@media(max-width:350px){
+ .site-head .langsw button{min-width:30px}
+ .site-head nav a svg{display:none}
+}
+.assistant-app .auto-reply{display:flex;align-items:center;gap:9px;padding:4px 2px 10px;cursor:pointer;white-space:normal}
+.assistant-app .auto-reply input{accent-color:var(--brand);width:17px;height:17px;flex:none;margin:0}
 /* The chat keeps a single navigation row. The welcome panel reuses the active composer. */
 body.assistant-app{height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:#fff;--ink:var(--deep);--ink2:#41535f;--muted:var(--quiet);--red:var(--brand);--red-deep:#752031;color:var(--deep);font-size:16px}
 body.assistant-app #viewnav,body.assistant-app .input-foot{display:none}
 body.assistant-app .wrap{width:100%;min-height:0;height:auto;flex:1;overflow:hidden}
 .assistant-app .site-head{gap:20px}
-.assistant-app .site-head strong{margin-right:10px}
+.assistant-app .site-head #asideToggle{margin-right:-8px}
 .assistant-app .site-head #asideToggle,.assistant-app .hd-more>summary{display:grid;place-content:center;box-sizing:border-box;color:var(--ink2);border:0;border-radius:9px;width:35px;height:35px;min-width:35px;font-size:0;cursor:pointer;background-color:transparent;padding:0}
 .assistant-app .site-head #asideToggle:hover,.assistant-app .hd-more>summary:hover,.assistant-app .hd-more[open]>summary{background-color:#f0f2f4}
 .assistant-app #asideToggle:before{content:"";display:block;border:2px solid currentColor;border-radius:5px;width:18px;height:15px;background:linear-gradient(currentColor,currentColor) 5px center/1.5px 100% no-repeat}
@@ -109,7 +129,7 @@ body.assistant-app:not(.aside-collapsed) aside{display:flex;flex-direction:colum
 .assistant-app .example-panel{border:0;padding:0;margin-top:12px}
 .assistant-app .example-panel>summary{display:flex;align-items:center;justify-content:center;gap:10px;font-size:14px;padding:10px;color:var(--quiet)}
 .assistant-app .exgroup .gl,.assistant-app .exgroup .chip{font-size:14px}
-@media(max-width:1120px){.assistant-app .site-head{column-gap:12px}.assistant-app .site-head strong{margin-right:0}.assistant-app .site-head nav{gap:13px}}
+@media(max-width:1120px){.assistant-app .site-head{column-gap:12px}.assistant-app .site-head #asideToggle{margin-right:0}.assistant-app .site-head nav{gap:13px}}
 @media(max-width:960px){
  .assistant-app .site-head{row-gap:2px}
  body.assistant-app:not(.aside-collapsed) aside{position:fixed;top:var(--nav-height,88px);left:0;bottom:0;width:min(320px,86vw);box-shadow:10px 8px 28px #12303c15}

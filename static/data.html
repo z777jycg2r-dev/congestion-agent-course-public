@@ -6,23 +6,22 @@
 <title>数据说明</title>
 <link rel="stylesheet" href="/site.css">
 <style>
-body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.6 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-.catalog{max-width:1240px;margin:auto;padding:32px clamp(16px,3vw,44px) 52px;font-variant-numeric:tabular-nums}
+body{margin:0;background:#f6f8fa;color:var(--deep);font:15px/1.6 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+.catalog{max-width:1416px;margin:auto;padding:20px clamp(16px,2.4vw,40px) 52px;font-variant-numeric:tabular-nums}
 .catalog,.catalog *{box-sizing:border-box}
 .catalog [hidden]{display:none!important}
 .catalog :is(h1,h2,h3,p,dl,dd){margin:0}
-.catalog h1{font-size:clamp(26px,2.35vw,34px);letter-spacing:-.025em;line-height:1.25}
-.catalog h2{font-size:22px;line-height:1.35;overflow-wrap:anywhere}
+.catalog h1{font-size:clamp(21px,2vw,23px);letter-spacing:-.025em;line-height:1.25}
+.catalog h2{font-size:19px;line-height:1.35;overflow-wrap:anywhere}
 .catalog h3{font-size:16px;margin-top:18px}
-.catalog .heading,.catalog .links,.catalog .identity,.catalog .tags{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.catalog .heading,.catalog .identity,.catalog .tags{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .catalog .heading,.catalog .identity{justify-content:space-between}
 .catalog .heading{margin-bottom:22px}
-.catalog .links{gap:8px 18px}
 .catalog a{color:#982c40;font-weight:550;text-decoration:none}
 .catalog a:hover{text-decoration:underline;text-underline-offset:4px}
 .catalog :focus-visible{outline:3px solid #08796c;outline-offset:4px}
 .catalog .stamp,.catalog .sub,.catalog footer{color:#526471;font-size:14px}
-.catalog .notice,.catalog .card{background:white;border:1px solid #dedfd9;border-radius:12px;padding:22px 24px;min-width:0;overflow-wrap:anywhere}
+.catalog .notice,.catalog .card{background:white;border:1px solid var(--edge);border-radius:14px;padding:22px 24px;min-width:0;overflow-wrap:anywhere}
 .catalog .notice{margin-bottom:18px}
 .catalog .notice.notes{border-inline-start:4px solid #08796c}
 .catalog .notice.error{border-inline-start:4px solid #982c40}
@@ -64,11 +63,7 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.6 system-ui,-apple-sy
 <main class="catalog">
   <div class="heading">
     <h1 id="title">数据说明</h1>
-    <nav class="links">
-      <a href="/" id="home">智能问答</a>
-      <a href="/maps" id="maps">地图切换</a>
-      <a href="/maps?view=chicago" id="chicago">芝加哥地图</a>
-    </nav>
+    <a href="/maps?view=chicago" id="chicago" hidden>芝加哥地图</a>
   </div>
   <div class="notice" id="warn" role="status">目录加载中…</div>
   <div class="grid" id="grid"></div>
@@ -79,12 +74,7 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.6 system-ui,-apple-sy
   'use strict';
   const $=id=>document.getElementById(id);
   const languages=['zh','en','vi'];
-  let lang=new URLSearchParams(location.search).get('lang');
-  try{
-    if(languages.includes(lang))localStorage.setItem('congLang',lang);
-    else lang=localStorage.getItem('congLang');
-  }catch(e){}
-  if(!languages.includes(lang))lang='zh';
+  let lang=i18next.resolvedLanguage;
   const t=(zh,en,vi)=>[zh,en,vi][languages.indexOf(lang)];
   let catalog=null, failed=false;
   const has=v=>v!=null&&v!=='';
@@ -175,13 +165,9 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.6 system-ui,-apple-sy
   function render(){
     document.documentElement.lang=lang==='zh'?'zh-CN':lang;
     document.title=$('title').textContent=t('数据说明','Data guide','Hướng dẫn dữ liệu');
-    $('home').textContent=t('智能问答','Agent Q&A','Hỏi đáp');
-    $('maps').textContent=t('地图切换','Maps','Bản đồ');
+    $('chicago').hidden=!Object.keys(catalog?.datasets||{}).some(key=>key.startsWith('chicago_'));
     $('chicago').textContent=t('芝加哥地图','Chicago map','Bản đồ Chicago');
-    document.querySelectorAll('.langsw [data-lang]').forEach(b=>{
-      b.classList.toggle('on',b.dataset.lang===lang);
-      b.setAttribute('aria-pressed',String(b.dataset.lang===lang));
-    });
+    $('chicago').href='/maps?view=chicago&lang='+lang;
     const warn=$('warn');
     warn.replaceChildren();
     warn.hidden=false;
@@ -207,12 +193,7 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.6 system-ui,-apple-sy
     $('stamp').textContent=catalog.generated_at?t('目录生成时间','Catalog generated','Thời gian tạo')+' · '+catalog.generated_at:'';
     $('source').textContent=t('来源为当前服务的数据目录。地图快照与查询的时间范围可能不同。','Source: current service catalog. Map snapshots and queries may cover different dates.','Nguồn dữ liệu từ danh mục của dịch vụ. Bản đồ và truy vấn có thể có khoảng thời gian khác nhau.');
   }
-  document.querySelectorAll('.langsw [data-lang]').forEach(b=>b.onclick=()=>{
-    if(!languages.includes(b.dataset.lang))return;
-    lang=b.dataset.lang;
-    try{localStorage.setItem('congLang',lang)}catch(e){}
-    render();
-  });
+  i18next.on('languageChanged',()=>{lang=i18next.resolvedLanguage;render()});
   async function load(){
     failed=false;
     catalog=null;

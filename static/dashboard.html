@@ -6,96 +6,98 @@
 <title>洛杉矶交通看板 · METR-LA</title>
 <link rel="stylesheet" href="/site.css">
 <style>
-body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-.dash{--ink:#182b38;--muted:#526471;--accent:#982c40;--teal:#08796c;--line:#dedfd9;--soft:#f9eff1;
-  max-width:1416px;margin:auto;padding:32px clamp(16px,3vw,48px) 56px;font-variant-numeric:tabular-nums}
+body{margin:0;background:#f6f8fa;color:var(--deep);font:15px/1.5 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+.dash{--teal:#0f766e;max-width:1416px;margin:auto;padding:24px clamp(16px,2.4vw,40px) 48px;font-variant-numeric:tabular-nums}
 .dash,.dash *{box-sizing:border-box}
 .dash [hidden]{display:none!important}
 .dash :is(h1,h2,h3,p,dl,dd,fieldset){margin:0}
 .dash :is(button,input){color:inherit;font:inherit}
 .dash :is(button,summary){cursor:pointer}
 .dash :focus-visible{outline:3px solid var(--teal);outline-offset:3px}
-.dash a{color:var(--accent);text-underline-offset:4px}
-.dash h1{font-size:clamp(26px,2.35vw,34px);line-height:1.25;letter-spacing:-.025em}
-.dash h2{font-size:20px;line-height:1.35;letter-spacing:-.012em}
+.dash a{color:var(--brand);text-underline-offset:4px}
+.dash h1{font-size:22px;line-height:1.3;letter-spacing:-.015em}
+.dash h2{font-size:18px;line-height:1.35;letter-spacing:-.01em}
 .dash h3{font-size:16px}
 .dash .heading,.dash .title,.dash .panel-head,.dash .sd-head,.dash .map-action{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
 .dash .heading,.dash .panel-head,.dash .sd-head{justify-content:space-between}
-.dash .fstate{font-size:14px;color:var(--teal);border-left:1px solid #c8cdc9;padding-inline-start:12px;font-weight:600}
-.dash .scope{color:var(--muted);margin:12px 0 22px;font-size:15px}
-.dash .scope strong{color:var(--ink);font-weight:600}
+.dash .heading{margin-bottom:18px}
+.dash .fstate{font-size:14px;color:var(--teal);font-weight:600}
+.dash .scope{color:var(--quiet);margin-top:5px;font-size:14px}
+.dash .scope strong{font-weight:600}
 .dash .filterbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:0;min-width:0;border:0}
-.dash .btn,.dash .fdate,.dash .maplink{min-height:42px;border:1px solid #cfd4d2;border-radius:8px;background:white;
-  padding:8px 15px;font-size:15px;font-weight:550;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none}
-.dash .fdate{padding:4px 9px;color:var(--muted);font-size:14px;font-weight:400}
-.dash .fdate input{border:0;background:transparent;font-size:15px;color:var(--ink);min-width:0;max-width:100%;padding:3px 0}
-.dash .btn:hover,.dash .btn.on{border-color:var(--accent);color:var(--accent);background:var(--soft)}
-.dash .primary,.dash a.maplink{color:white;border-color:var(--accent);background:var(--accent)}
+.dash .btn,.dash .fdate,.dash .maplink{min-height:40px;border:1px solid #d3dbe1;border-radius:9px;background:white;
+  padding:8px 14px;font-size:15px;font-weight:550;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none}
+.dash .fdate{padding:4px 10px;color:var(--quiet);font-size:14px;font-weight:400}
+.dash .fdate input{border:0;background:transparent;font-size:15px;color:var(--deep);min-width:0;max-width:100%;padding:3px 0}
+.dash .btn:hover,.dash .btn.on{border-color:var(--brand);color:var(--brand);background:var(--brand-tint)}
+.dash .primary,.dash a.maplink{color:white;border-color:var(--brand);background:var(--brand)}
 .dash .primary:hover,.dash a.maplink:hover{color:white;background:#7d2236}
 .dash .plain{background:none;border-color:transparent;padding-inline:10px}
 .dash .flat-lang{display:flex;gap:4px}
-.dash .feedback{border-inline-start:3px solid var(--accent);padding:10px 16px;margin:0 0 18px;background:var(--soft)}
-.dash .panel,.dash .kpi,.dash .folds{background:white;border:1px solid var(--line);border-radius:12px;min-width:0;box-shadow:0 2px 3px #182b3804}
-.dash .grid,.dash .panels{display:grid;gap:18px}
+.dash .feedback{border-inline-start:3px solid var(--brand);padding:10px 16px;margin:0 0 18px;background:var(--brand-tint)}
+.dash .panel,.dash .kpi,.dash .folds{background:white;border:1px solid var(--edge);border-radius:14px;min-width:0}
+.dash .grid,.dash .panels{display:grid;gap:16px}
 .dash .grid{grid-template-columns:repeat(4,minmax(0,1fr))}
-.dash .kpi{display:flex;flex-direction:column;justify-content:space-between;gap:10px;padding:20px 22px}
-.dash .lab{font-weight:550;color:var(--muted);display:flex;align-items:center;justify-content:space-between;gap:8px;line-height:1.35}
+.dash .kpi{display:flex;flex-direction:column;justify-content:space-between;gap:8px;padding:16px 20px}
+.dash .lab{font-weight:550;color:var(--quiet);display:flex;align-items:center;justify-content:space-between;gap:8px;line-height:1.35}
 .dash .lab svg{flex:none;width:21px;height:21px;color:#647783}
-.dash .val{font-size:clamp(29px,2.65vw,38px);line-height:1.15;font-weight:650;letter-spacing:-.035em}
+.dash .val{font-size:clamp(26px,2.35vw,32px);line-height:1.2;font-weight:650;letter-spacing:-.025em}
 .dash .speed .val,.dash .speed svg{color:var(--teal)}
-.dash .unit{font-size:14px;letter-spacing:0;color:var(--muted);font-weight:500}
+.dash .unit{font-size:14px;letter-spacing:0;color:var(--quiet);font-weight:500}
 .dash .panels{grid-template-columns:minmax(0,1.55fr) minmax(375px,1fr);align-items:start}
-.dash .panels,.dash .sensor-detail,.dash .hourly,.dash .folds{margin-top:20px}
-.dash .panel{padding:22px 24px}
-.dash .hint,.dash .sd-meta,.dash .method{color:var(--muted);font-size:14px;line-height:1.55}
-.dash .hint{margin-top:6px}
+.dash .panels,.dash .sensor-detail,.dash .hourly,.dash .folds{margin-top:16px}
+.dash .panel{padding:18px 20px}
+.dash .hint,.dash .sd-meta,.dash .method{color:var(--quiet);font-size:14px;line-height:1.55}
+.dash .hint{margin-top:5px}
+.dash .daily .hint{display:flex;flex-wrap:wrap;gap:3px 16px;justify-content:space-between}
+.dash #lineRange{color:var(--deep);font-weight:500}
 .dash .daily{height:100%;display:flex;flex-direction:column}
 .dash .chart{position:relative;min-width:0;margin-top:14px;height:215px}
 .dash .daily .chart{flex:1;min-height:332px}
 .dash .chart svg{display:block;width:100%;height:100%;position:absolute;inset:0;overflow:visible;touch-action:pan-y}
-.dash .chart text{font:13px system-ui,sans-serif;fill:var(--muted);font-variant-numeric:tabular-nums}
+.dash .chart text{font:13px system-ui,sans-serif;fill:var(--quiet);font-variant-numeric:tabular-nums}
 .dash .chart .guide{stroke:#dfe5e3;stroke-width:1}
 .dash .chart .curve{stroke:var(--teal);stroke-width:2.3;stroke-linecap:round;stroke-linejoin:round;fill:none}
 .dash .chart .pt{fill:var(--teal)}
-.dash .chart .pt-hl{fill:var(--accent);stroke:#fff;stroke-width:2}
+.dash .chart .pt-hl{fill:var(--brand);stroke:#fff;stroke-width:2}
 .dash #line{cursor:crosshair}
 .dash .tip{position:absolute;pointer-events:none;z-index:1;padding:9px 12px;max-width:100%;width:max-content;font-size:14px;
-  background:var(--ink);color:white;border-radius:7px;white-space:pre-line;box-shadow:0 3px 10px #182b381f}
+  background:var(--deep);color:white;border-radius:7px;white-space:pre-line;box-shadow:0 3px 10px #182b381f}
 .dash .topbars{display:grid;gap:1px;margin:12px -6px}
 .dash .tbrow{display:grid;grid-template-columns:24px 64px 1fr 56px;align-items:center;gap:8px;text-align:left;
   padding:5px 6px;width:100%;border:0;border-radius:6px;background:white;font-size:15px;line-height:1.42}
-.dash .rank{color:var(--muted);font-size:13px}
+.dash .rank{color:var(--quiet);font-size:13px}
 .dash .track{height:10px;background:#edf1f1;border-radius:3px;overflow:hidden}
-.dash .fill{display:block;background:#55798a;height:100%;border-radius:3px}
+.dash .fill{display:block;background:var(--teal);height:100%;border-radius:3px}
 .dash .tbrow .v,.dash .num{text-align:right}
 .dash .tbrow:hover{background:#f1f5f5}
-.dash .tbrow.sel{background:var(--soft);color:var(--accent)}
-.dash .sel .fill{background:var(--accent)}
-.dash .tbdetail,.dash .fold+.fold{border-top:1px solid var(--line)}
+.dash .tbrow.sel{background:var(--brand-tint);color:var(--brand);box-shadow:inset 3px 0 var(--brand)}
+.dash .sel .fill{background:var(--brand)}
+.dash .tbdetail,.dash .fold+.fold{border-top:1px solid var(--edge)}
 .dash summary{font-weight:550;padding:16px 22px;display:flex;justify-content:space-between;align-items:center;gap:8px;list-style:none}
 .dash summary::-webkit-details-marker{display:none}
 .dash summary::after{content:'';height:8px;width:8px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-4px 4px 0 0;flex:none}
 .dash details[open]>summary::after{transform:rotate(225deg);margin-top:5px}
-.dash summary:hover,.dash .tbdetail summary{color:var(--accent)}
+.dash summary:hover,.dash .tbdetail summary{color:var(--brand)}
 .dash .tbdetail summary{padding:13px 0 0;font-size:15px}
 .dash .method{margin:12px 0}
 .dash .table-scroll{overflow-x:auto}
 .dash table{width:100%;border-collapse:collapse;font-size:14px}
-.dash th,.dash td{padding:8px 5px;text-align:left;border-bottom:1px solid var(--line)}
-.dash th{color:var(--muted);font-weight:550;line-height:1.35}
+.dash th,.dash td{padding:8px 5px;text-align:left;border-bottom:1px solid var(--edge)}
+.dash th{color:var(--quiet);font-weight:550;line-height:1.35}
 .dash .sd-meta{display:flex;flex-wrap:wrap;gap:10px 28px;margin:10px 0 16px}
-.dash .sd-meta b{display:block;color:var(--ink);font-size:17px;font-weight:600}
+.dash .sd-meta b{display:block;color:var(--deep);font-size:17px;font-weight:600}
 .dash .map-action{margin-top:16px}
 .dash .map-action .hint{margin:0;flex:1 1 220px}
-.dash .hl-note{font-size:14px;margin-top:16px;padding:12px 16px;border-left:3px solid var(--accent);background:#fbf5f5;max-height:210px;overflow:auto}
+.dash .hl-note{font-size:14px;margin-top:12px;padding:9px 12px;border-left:3px solid var(--brand);background:var(--brand-tint);max-height:210px;overflow:auto}
 .dash .hl-note ol{margin:4px 0;padding-inline-start:22px}
 .dash .hl-note li{padding:3px 0}
-.dash .empty{display:grid;place-content:center;text-align:center;color:var(--muted);min-height:160px;padding:18px;gap:16px;justify-items:center}
-.dash .fold-body{padding:0 22px 22px;color:var(--muted)}
+.dash .empty{display:grid;place-content:center;text-align:center;color:var(--quiet);min-height:160px;padding:18px;gap:16px;justify-items:center}
+.dash .fold-body{padding:0 22px 22px;color:var(--quiet)}
 .dash .fold-body p+p{margin-top:8px}
 .dash .sitemap{display:flex;gap:14px 28px;flex-wrap:wrap}
 .dash .meta{display:grid;grid-template-columns:auto 1fr;gap:10px 24px;overflow-wrap:anywhere}
-.dash dt{font-weight:600;color:var(--ink)}
+.dash dt{font-weight:600;color:var(--deep)}
 @media(max-width:1100px){
   .dash .panels{grid-template-columns:1fr 1fr}
   .dash .kpi,.dash .panel{padding:18px}
@@ -117,7 +119,9 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
   .dash .filterbar button{grid-column:span 2;padding:8px 3px;min-height:44px}
   .dash .meta{grid-template-columns:1fr;gap:4px}
   .dash .meta dd+dt{margin-top:12px}
-  .dash .scope{font-size:14px;margin-bottom:16px}
+  .dash{padding:16px 12px 32px}
+  .dash .heading{margin-bottom:12px}
+  .dash .title{gap:6px 10px}
   .dash .kpi{padding:14px;gap:8px}
   .dash .lab{font-size:14px}
   .dash .lab svg{display:none}
@@ -126,7 +130,10 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
   .dash .panel{padding:16px}
   .dash .panels,.dash .sensor-detail,.dash .hourly,.dash .folds{margin-top:14px}
   .dash .daily .chart{min-height:220px}
-  .dash h2{font-size:18px}
+  .dash .panel-head{gap:4px 8px}
+  .dash .panel-head h2{flex:1}
+  .dash .sd-meta{gap:8px 16px}
+  .dash .sd-meta b{font-size:15px}
   .dash .tbrow{gap:5px;grid-template-columns:19px 62px 1fr 50px}
   .dash summary{padding:14px 16px}
   .dash .fold-body{padding:0 16px 16px}
@@ -143,7 +150,10 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
 <!--site-header-->
 <main class="dash">
   <div class="heading">
-    <div class="title"><h1 data-i18n="dashTitle">洛杉矶交通看板</h1><span class="fstate" id="fState" role="status"></span></div>
+    <div>
+      <div class="title"><h1 data-i18n="dashTitle">洛杉矶交通看板</h1><span class="fstate" id="fState" role="status"></span></div>
+      <p class="scope" id="scopeStrip"><strong>METR-LA</strong> · <span data-i18n="scopeBanner"></span></p>
+    </div>
     <form class="filters" id="filters">
       <fieldset class="filterbar" id="filterbar" disabled>
         <button type="button" class="btn on" id="fAll" data-i18n="filterAll"></button>
@@ -154,7 +164,6 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
       </fieldset>
     </form>
   </div>
-  <p class="scope" id="scopeStrip"><strong>METR-LA</strong> · <span data-i18n="scopeBanner"></span></p>
   <p id="warning" class="feedback" role="alert" hidden></p>
   <section id="status" class="panel empty" role="status">
     <span id="statusText" data-i18n="loading"></span>
@@ -165,7 +174,7 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
     <div class="panels">
       <section class="panel daily">
         <div class="panel-head"><h2 data-i18n="dailyTitle"></h2><span class="unit">mph</span></div>
-        <p class="hint" data-i18n="dailyHint"></p>
+        <p class="hint"><span id="lineRange"></span><span data-i18n="dailyHint"></span></p>
         <div class="chart" id="lineWrap"><svg id="line" tabindex="0"></svg><div class="tip" id="tip" hidden></div></div>
         <div class="hl-note" id="hlNote" hidden></div>
       </section>
@@ -202,11 +211,11 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
   <div class="folds">
     <details class="fold"><summary data-i18n="foldCaliber"></summary><dl class="fold-body meta" id="meta"></dl></details>
     <details class="fold"><summary data-i18n="foldPurpose"></summary>
-      <div class="fold-body"><p data-i18n="purposeLead"></p><p data-i18n="purposeNot"></p></div>
+      <div class="fold-body"><p data-i18n="purposeLead"></p><p data-i18n="purposeNot"></p><p data-i18n="hlHelp"></p></div>
     </details>
     <details class="fold"><summary data-i18n="foldNav"></summary>
       <nav class="fold-body sitemap">
-        <a href="/" data-i18n="navAgent"></a><a href="/?view=data" data-i18n="navData"></a>
+        <a href="/?view=agent" data-i18n="navAgent"></a><a href="/?view=data" data-i18n="navData"></a>
         <a href="/maps" data-i18n="navMap"></a><a href="/recurrence" data-i18n="navRec"></a>
         <a href="/la-map" data-i18n="navMaps"></a><a href="/data" data-i18n="navDataNotes"></a>
       </nav>
@@ -219,9 +228,9 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
   const words = {
     dashTitle:['洛杉矶交通看板','Los Angeles traffic','Giao thông Los Angeles'],
     scopeBanner:[
-      '历史观测，非实时。速度暂按 mph 计，原始单位未核实。可用率仅反映发布数据中有效记录占预期记录的比例。',
-      'Historical observations only. Speeds assume mph, which the source does not confirm. Availability measures valid slots in the published data against expected slots.',
-      'Dữ liệu lịch sử, không theo thời gian thực. Đơn vị tạm dùng là mph, chưa được xác minh. Tỷ lệ khả dụng tính bằng số mẫu hợp lệ đã công bố chia cho số mẫu dự kiến.'
+      '历史观测 · 速度暂按 mph 计，单位未核实',
+      'Historical data · mph assumed, unit unverified',
+      'Dữ liệu lịch sử · Tạm dùng mph, chưa xác minh đơn vị'
     ],
     filterAll:['全期','All dates','Toàn kỳ'],filterFrom:['从','From','Từ'],filterTo:['至','To','Đến'],
     filterApply:['应用','Apply','Áp dụng'],filterReset:['重置','Reset','Đặt lại'],
@@ -237,37 +246,37 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
     sensors:['登记测点','Registered sensors','Cảm biến đã đăng ký'],
     mean:['平均速度','Mean speed','Tốc độ trung bình'],
     valid:['有效观测','Valid observations','Số mẫu hợp lệ'],
-    availability:['发布数据可用率','Data availability','Tỷ lệ khả dụng'],
+    availability:['数据可用率','Data availability','Tỷ lệ dữ liệu khả dụng'],
     dailyTitle:['每日平均速度','Daily mean speed','Tốc độ trung bình ngày'],
-    dailyHint:['选择日期查看当天排名，缺测处留空。','Select a day for its ranking. Gaps indicate missing data.','Chọn ngày để xem xếp hạng. Khoảng trống là dữ liệu thiếu.'],
-    topTitle:['平均速度最低的测点','Slowest sensors','Cảm biến có tốc độ thấp nhất'],
-    topHint:['前 10 名 · 覆盖率 ≥ {min} · 选择测点查看详情','Top 10 · Coverage ≥ {min} · Select a sensor for details','Top 10 · Độ phủ ≥ {min} · Chọn cảm biến để xem chi tiết'],
+    dailyHint:['选点查看当日排名，缺测处留空','Select a day for rankings. Gaps mark missing data.','Chọn ngày để xem xếp hạng. Chỗ trống là dữ liệu thiếu.'],
+    topTitle:['均速最低的测点','Sensors with lowest mean speeds','Cảm biến có tốc độ trung bình thấp nhất'],
+    topHint:['前 10 名 · 覆盖率 ≥ {min} · 选测点看详情','Top 10 · Coverage ≥ {min} · Select a sensor for details','10 hạng đầu · Độ phủ ≥ {min} · Chọn cảm biến để xem chi tiết'],
     tableToggle:['排名明细与计算规则','Ranking details and method','Chi tiết và cách xếp hạng'],
     barHint:[
       '按有效观测均速从低到高排列，同速按测点编号排序。条形标尺固定为 0–{max} mph。已排除 {n} 个覆盖率低于 {min} 的测点。',
       'Ranked by mean valid speed, lowest first. Ties use sensor ID. Bars span 0–{max} mph. Sensors below {min} coverage excluded from ranking: {n}.',
       'Xếp theo tốc độ trung bình tăng dần, nếu bằng nhau thì theo mã cảm biến. Thang đo 0–{max} mph. Đã loại {n} cảm biến có độ phủ dưới {min}.'
     ],
-    thId:['测点编号','Sensor ID','Mã cảm biến'],thMean:['均速','Mean','Tốc độ TB'],thValid:['有效观测','Valid','Mẫu hợp lệ'],
+    thId:['测点编号','Sensor ID','Mã cảm biến'],thMean:['均速','Mean speed','Tốc độ TB'],thValid:['有效观测','Valid readings','Mẫu hợp lệ'],
     coverage:['覆盖率','Coverage','Độ phủ'],
-    sdTitlePrefix:['测点','Sensor','Cảm biến'],sdClose:['关闭','Close','Đóng'],
+    sdTitlePrefix:['已选测点','Selected sensor','Cảm biến đã chọn'],sdClose:['关闭','Close','Đóng'],
     sdWindow:['所选日期','Selected dates','Ngày đã chọn'],
-    sdTrend:['测点全期日均速度，底色标出所选日期。','Daily mean speed over the full period. Shading marks the selected dates.','Tốc độ trung bình ngày trên toàn kỳ. Vùng tô màu biểu thị khoảng đã chọn.'],
+    sdTrend:['全期日均速度（mph）· 底色标出所选日期','Daily mean speed (mph) · Shading marks the selected dates','Tốc độ trung bình ngày (mph) · Vùng tô màu là khoảng đã chọn'],
     sdMap:['在地图上查看 →','View on map →','Xem trên bản đồ →'],
     sdSingle:['单日地图定位到该测点当天均速最低的小时。','The map opens at this sensor’s slowest hour that day.','Bản đồ mở tại giờ có tốc độ thấp nhất trong ngày của cảm biến.'],
-    sdMapNote:['地图定位到该测点，颜色采用 W1 跨日汇总，与所选日期的均速口径不同。','The map locates this sensor. Colors reflect W1 hourly aggregates across days, independent of the selected dates.','Bản đồ định vị cảm biến. Màu biểu thị dữ liệu gộp theo giờ trong W1, độc lập với khoảng ngày đã chọn.'],
+    sdMapNote:['地图颜色按 W1 跨日分小时汇总，不随所选日期变化。','Map colors use hourly averages across W1, independent of the selected dates.','Màu trên bản đồ dùng trung bình theo giờ trong tuần W1, không phụ thuộc vào ngày đã chọn.'],
     hourTitle:['各小时平均速度','Mean speed by hour','Tốc độ trung bình theo giờ'],
-    hourHint:['合并所选日期同一小时的有效观测，沿用原始钟面时间，时区未核实。','Valid readings pooled by clock hour across the selected dates. Source time zone unverified.','Gộp các mẫu hợp lệ cùng giờ trong khoảng đã chọn. Giữ giờ gốc, chưa xác minh múi giờ.'],
-    linked:['问答所选日期','Dates from Q&A','Ngày từ phần hỏi đáp'],
-    low:['低速日','Low speed','Tốc độ thấp'],high:['高速日','High speed','Tốc độ cao'],dayRole:['指定日','Selected day','Ngày chỉ định'],
+    hourHint:['所选日期按小时汇总 · 原始时间，时区未核实','Selected dates grouped by recorded hour · Time zone unverified','Gộp theo giờ ghi nhận trong khoảng đã chọn · Chưa xác minh múi giờ'],
+    linked:['链接指定日期','Dates from link','Ngày trong liên kết'],
+    low:['低速日','Low-speed day','Ngày có tốc độ thấp'],high:['高速日','High-speed day','Ngày có tốc độ cao'],dayRole:['指定日','Selected day','Ngày đã chọn'],
     out:['不在当前窗口','Outside range','Ngoài khoảng ngày'],
-    hlHelp:['酒红点标出所选日期。低覆盖率可能影响均值，指标按整个日期范围汇总。','Wine markers indicate selected days. Low coverage can affect means. Metrics include the entire date range.','Điểm đỏ rượu đánh dấu ngày đã chọn. Độ phủ thấp có thể ảnh hưởng đến trung bình. Chỉ số tính trên cả khoảng ngày.'],
+    hlHelp:['红点标记链接指定的日期。指标按筛选范围汇总，覆盖率低可能影响均值。','Red dots mark linked days. Metrics cover the filtered period. Low coverage can affect means.','Chấm đỏ đánh dấu ngày trong liên kết. Các chỉ số tính trên cả khoảng đã lọc. Độ phủ thấp có thể ảnh hưởng đến giá trị trung bình.'],
     foldCaliber:['数据口径与版本','Data definitions and version','Tiêu chí và phiên bản dữ liệu'],
     foldPurpose:['如何解读看板','Reading the dashboard','Cách đọc bảng phân tích'],
     purposeLead:[
-      '看板覆盖全网登记测点。日期筛选会更新均速、有效观测、可用率和排名，登记测点数保持不变。均速按所有有效观测做算术平均，缺测不插值。选择测点只更新测点详情。',
-      'The dashboard covers the full sensor network. Dates update the metrics and rankings, while the registry count stays fixed. Means use all valid observations without interpolation. Selecting a sensor changes its detail panel only.',
-      'Bảng bao gồm toàn bộ mạng cảm biến. Lọc ngày cập nhật các chỉ số và xếp hạng, số cảm biến đăng ký giữ nguyên. Trung bình cộng tính từ mọi mẫu hợp lệ, không nội suy. Chọn cảm biến chỉ thay đổi phần chi tiết.'
+      '日期筛选更新全网指标和排名，登记测点数不变。均速取全部有效读数的算术平均。选择测点只更新详情。',
+      'Dates filter network metrics and rankings. The sensor count stays fixed. Speed averages use all valid readings. Selecting a sensor updates only its details.',
+      'Bộ lọc ngày cập nhật chỉ số toàn mạng và thứ hạng. Số cảm biến không đổi. Tốc độ trung bình tính từ mọi mẫu hợp lệ. Chọn cảm biến chỉ cập nhật phần chi tiết.'
     ],
     purposeNot:[
       '测点低速不能代表整条道路的拥堵程度。数据不含车流量或事故、天气等成因证据，可用率也不能说明现场设备的采集完整性。',
@@ -277,15 +286,18 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
     foldNav:['相关页面','Related pages','Trang liên quan'],
     navAgent:['智能体问答','Agent Q&A','Hỏi đáp'],navData:['数据视图','Data view','Chế độ dữ liệu'],navMap:['交互地图','Interactive map','Bản đồ tương tác'],
     navRec:['跨日时段','Cross-day patterns','Khung giờ liên ngày'],navMaps:['洛杉矶路段地图','LA road map','Bản đồ đường LA'],navDataNotes:['数据说明','Data guide','Hướng dẫn dữ liệu'],
-    version:['数据版本','Data version','Phiên bản'],range:['数据范围','Scope','Phạm vi'],slots:['个 5 分钟槽','five-minute slots','khoảng 5 phút'],
+    version:['数据版本','Data version','Phiên bản'],range:['数据范围','Scope','Phạm vi'],slots:['个 5 分钟时段','five-minute intervals','khoảng 5 phút'],
+    validRule:['仅计有限正数，缺测不插值。','Only finite positive readings count. Missing values are not interpolated.','Chỉ tính giá trị dương hữu hạn. Không nội suy dữ liệu thiếu.'],
+    availabilityNote:['发布数据中的有效观测数 ÷ 预期观测数','Valid readings in the published data divided by expected readings','Số mẫu hợp lệ đã công bố chia cho số mẫu dự kiến'],
+    comparison:['全网与 12 个测点的抽样统计分母不同，不宜直接比较。','Network figures and the 12-sensor sample use different denominators. Avoid direct comparisons.','Số liệu toàn mạng và mẫu 12 cảm biến có mẫu số khác nhau, không nên so sánh trực tiếp.'],
     unit:['速度单位','Speed unit','Đơn vị'],rule:['有效性','Validity','Điều kiện hợp lệ'],zone:['时区','Time zone','Múi giờ'],
     notes:['可比范围','Comparability','Phạm vi so sánh'],cause:['成因','Causes','Nguyên nhân']
   };
   const $ = id => document.getElementById(id);
   const languages = ['zh','en','vi'];
   const query = new URLSearchParams(location.search);
-  let LANG = query.get('lang');
-  try {
+  let LANG = window.i18next?.resolvedLanguage || query.get('lang');
+  if(!window.i18next) try {
     if(languages.includes(LANG)) localStorage.setItem('congLang', LANG);
     else LANG = localStorage.getItem('congLang');
   } catch(e) {}
@@ -300,13 +312,15 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
     document.querySelector('.heading').insertAdjacentHTML('beforeend',
       '<div class="flat-lang langsw" id="langsw"><button class="btn" data-lang="zh">中</button><button class="btn" data-lang="en">EN</button><button class="btn" data-lang="vi">VI</button></div>');
   }
-  let status='loading', warning='', linkedWindow=false;
+  let status='loading', warning='', linkedWindow=false, fullDate, tickDate;
   let CUR=null, DAILY=null, SEL=null, WIN={i0:0,i1:0,mode:'all'};
   const HL_DAYS=[], HL_ROLES={};
   const SCALE_MAX=70, COV_MIN=.25;
 
   function translate(){
     document.documentElement.lang=LANG==='zh'?'zh-CN':LANG;
+    fullDate=new Intl.DateTimeFormat(document.documentElement.lang,{timeZone:'UTC',year:'numeric',month:'short',day:'numeric'});
+    tickDate=new Intl.DateTimeFormat(document.documentElement.lang,{timeZone:'UTC',month:'short',day:'numeric'});
     document.title=T('dashTitle')+' · METR-LA';
     document.querySelectorAll('.dash [data-i18n]').forEach(el=>el.textContent=T(el.dataset.i18n));
     document.querySelectorAll('.langsw [data-lang]').forEach(b=>{
@@ -314,18 +328,27 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
       b.classList.toggle('on',on);
       b.setAttribute('aria-pressed',String(on));
     });
+    if(window.i18next) document.querySelectorAll('.sitemap a').forEach(link=>{
+      const target=new URL(link.href);
+      target.searchParams.set('lang',LANG);
+      link.href=target.pathname+target.search;
+    });
     if(status) $('statusText').textContent=$('meta').textContent=T(status);
     else renderAll();
   }
-  document.querySelectorAll('.langsw [data-lang]').forEach(b=>b.onclick=()=>{
-    if(!languages.includes(b.dataset.lang))return;
-    LANG=b.dataset.lang;
-    try{localStorage.setItem('congLang',LANG)}catch(e){}
-    translate();
-  });
-  window.addEventListener('storage',e=>{
-    if(e.key==='congLang' && languages.includes(e.newValue)){LANG=e.newValue;translate()}
-  });
+  if(window.i18next){
+    i18next.on('languageChanged',()=>{LANG=i18next.resolvedLanguage;translate()});
+  }else{
+    document.querySelectorAll('.langsw [data-lang]').forEach(b=>b.onclick=()=>{
+      if(!languages.includes(b.dataset.lang))return;
+      LANG=b.dataset.lang;
+      try{localStorage.setItem('congLang',LANG)}catch(e){}
+      translate();
+    });
+    window.addEventListener('storage',e=>{
+      if(e.key==='congLang' && languages.includes(e.newValue)){LANG=e.newValue;translate()}
+    });
+  }
   function computeWindow(){
     var nS=DAILY.n_sensors, spd=DAILY.slots_per_day;
     var pSum=new Array(nS).fill(0), pCnt=new Array(nS).fill(0);
@@ -365,9 +388,9 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
     const s=Object.assign({},CUR.scope,CUR.scope_i18n?.[LANG]);
     const rows=[
       ['version',CUR.source_file+' · MD5 '+String(CUR.source_md5||'').slice(0,12)],
-      ['range',[s.sensors,s.date_from+' – '+s.date_to,fmt(s.n_slots)+' '+T('slots')].join(' · ')],
-      ['unit',s.speed_unit],['rule',s.valid_rule],['availability',s.completeness_note],
-      ['zone',s.timezone],['notes',[s.not_comparable_with,s.index_proxy].filter(Boolean).join(' · ')],['cause',s.cause]
+      ['range',[T('sensors')+' '+fmt(DAILY.n_sensors),fullDate.formatRange(new Date(s.date_from),new Date(s.date_to)),fmt(s.n_slots)+' '+T('slots')].join(' · ')],
+      ['unit',s.speed_unit],['rule',T('validRule')],['availability',T('availabilityNote')],
+      ['zone',s.timezone],['notes',T('comparison')],['cause',s.cause]
     ];
     $('meta').innerHTML=rows.map(([key,v])=>'<dt>'+T(key)+'</dt><dd>'+esc(v||'—')+'</dd>').join('');
   }
@@ -393,13 +416,23 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
         '<span class="rank">'+(i+1)+'</span><span>'+esc(r.sensor)+'</span>'+
         '<span class="track"><span class="fill" style="width:'+width+'%"></span></span><b class="v">'+fmt(r.mean,2)+'</b></button>';
     }).join('') : '<div class="empty">'+T(w.kpi.total_valid_observations?'noRanking':'noData')+'</div>';
-    $('bars').innerHTML=top.length?'<table><thead><tr><th>#</th><th>'+T('thId')+'</th><th class="num">'+T('thMean')+
+    $('bars').innerHTML=top.length?'<table><thead><tr><th>#</th><th>'+T('thId')+'</th><th class="num">'+T('thMean')+' (mph)'+
       '</th><th class="num">'+T('thValid')+'</th><th class="num">'+T('coverage')+'</th></tr></thead><tbody>'+
       top.map((r,i)=>'<tr><td>'+(i+1)+'</td><td>'+esc(r.sensor)+'</td><td class="num">'+fmt(r.mean,2)+'</td><td class="num">'+
         fmt(r.n_valid)+'</td><td class="num">'+percent(r.coverage)+'</td></tr>').join('')+'</tbody></table>':'';
-    $('topbars').querySelectorAll('.tbrow').forEach(b=>b.onclick=()=>showSensor(b.dataset.s,Number(b.dataset.j),w));
+    $('topbars').querySelectorAll('.tbrow').forEach((b,i)=>{
+      b.title=T('thId')+' '+b.dataset.s+' · '+fmt(top[i].mean,2)+' mph · '+T('coverage')+' '+percent(top[i].coverage);
+      b.setAttribute('aria-label',(i+1)+' · '+b.title);
+      b.onclick=()=>showSensor(b.dataset.s,Number(b.dataset.j),w);
+    });
   }
   function selectBar(){
+    if(window.i18next){
+      const target=new URL(location.href);
+      if(SEL)target.searchParams.set('sensor',SEL.sensor);
+      else target.searchParams.delete('sensor');
+      if(target.href!==location.href) history.replaceState(history.state,'',target);
+    }
     $('topbars').querySelectorAll('.tbrow').forEach(b=>{
       const on=b.dataset.s===SEL?.sensor;
       b.classList.toggle('sel',on);
@@ -408,7 +441,7 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
   }
   function dateRange(){
     const start=DAILY.days[WIN.i0],end=DAILY.days[WIN.i1];
-    return start===end?start:start+' – '+end;
+    return fullDate.formatRange(new Date(start),new Date(end));
   }
   function showSensor(sensor,j,w,keep=false){
     SEL={sensor,j};
@@ -422,6 +455,7 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
     link.hidden=!count;
     link.href=single ? '/la-real-map?observation='+day+'&sensor='+encodeURIComponent(sensor)
                      : '/la-map?sensor='+encodeURIComponent(sensor)+'&date='+day+'&date_to='+DAILY.days[WIN.i1];
+    if(window.i18next) link.href+='&lang='+LANG;
     $('sdMapNote').textContent=T(count?(single?'sdSingle':'sdMapNote'):'noData');
     $('sensorDetail').hidden=false;
     drawTrend('sdLine',DAILY.days.map((label,i)=>{
@@ -442,9 +476,9 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
       const r=byDay.get(day);
       const roles=(HL_ROLES[day]||[]).map(k=>T(k)).join(' / ');
       const info=!r?T('out'):r.mean==null?T('noData'):[fmt(r.mean,2)+' mph',T('thValid')+' '+fmt(r.n_valid),T('coverage')+' '+percent(r.coverage)].join(' · ');
-      return '<li>'+[roles,day,info].filter(Boolean).join(' · ')+'</li>';
+      return '<li>'+[roles,fullDate.format(new Date(day)),info].filter(Boolean).join(' · ')+'</li>';
     });
-    note.innerHTML='<b>'+T('linked')+'</b><ol>'+items.join('')+'</ol>'+T('hlHelp');
+    note.innerHTML='<b>'+T('linked')+'</b><ol>'+items.join('')+'</ol>';
   }
   function showWarning(key){
     warning=key;
@@ -453,7 +487,8 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
   }
   function renderAll(){
     const w=computeWindow(),n=w.kpi.n_days;
-    $('fState').textContent=n===1 ? DAILY.days[WIN.i0] : T('days',{n});
+    $('fState').textContent=n===1 ? T('day') : T('days',{n});
+    $('lineRange').textContent=dateRange();
     $('fAll').classList.toggle('on',WIN.mode==='all');
     $('fAll').setAttribute('aria-pressed',String(WIN.mode==='all'));
     showWarning(warning);
@@ -474,11 +509,27 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
     WIN={i0,i1,mode};
     linkedWindow=false;
     SEL=null;
+    if(window.i18next){
+      const target=new URL(location.href);
+      target.searchParams.delete('sensor');
+      if(mode==='all'){
+        target.searchParams.delete('date_from');
+        target.searchParams.delete('date_to');
+      }else{
+        target.searchParams.set('date_from',DAILY.days[i0]);
+        target.searchParams.set('date_to',DAILY.days[i1]);
+      }
+      history.replaceState(history.state,'',target);
+    }
     warning='';
     syncDates();
     renderAll();
   }
   $('fAll').onclick=$('fReset').onclick=()=>setWindow(0,DAILY.days.length-1,'all');
+  $('filters').addEventListener('invalid',event=>{
+    event.preventDefault();
+    showWarning('badDates');
+  },true);
   $('filters').onsubmit=event=>{
     event.preventDefault();
     const start=$('dFrom').value,end=$('dTo').value;
@@ -524,11 +575,11 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
     const x=i=>left+(right-left)*(rows.length===1 ? 0.5 : i/(rows.length-1));
     const y=v=>bottom-(bottom-top)*(v-lo)/(hi-lo);
     const ticks=[], marks=[], paths=[];
-    const label=i=>hourly?String(rows[i].hour).padStart(2,'0')+':00':rows[i].label;
+    const label=i=>hourly?String(rows[i].hour).padStart(2,'0')+':00':fullDate.format(new Date(rows[i].label));
     const last=rows.length-1;
     if(sensor){
       const start=x(WIN.i0),end=x(WIN.i1);
-      ticks.push('<rect x="'+(start-3)+'" y="'+top+'" width="'+(end-start+6)+'" height="'+(bottom-top)+'" fill="#f8edf0"/>');
+      ticks.push('<rect x="'+(start-3)+'" y="'+top+'" width="'+(end-start+6)+'" height="'+(bottom-top)+'" fill="var(--brand-tint)"/>');
     }
     for(let v=lo;v<=hi+1e-8;v+=step){
       const py=y(v);
@@ -538,7 +589,7 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
     for(let i=0;i<count;i++){
       const j=count===1?0:Math.round(last*i/(count-1));
       const anchor=count===1?'middle':i===0?'start':i===count-1?'end':'middle';
-      const text=hourly||count===1?label(j):label(j).slice(5);
+      const text=hourly||count===1?label(j):tickDate.format(new Date(rows[j].label));
       ticks.push('<text text-anchor="'+anchor+'" x="'+x(j)+'" y="'+(H-8)+'">'+esc(text)+'</text>');
     }
     let segment=[];
@@ -559,9 +610,9 @@ body{margin:0;background:#f6f5f1;color:#182b38;font:16px/1.55 system-ui,-apple-s
       if(last===0)marks.push('<text x="'+x(i)+'" y="'+(y(r.mean)<top+26?y(r.mean)+25:y(r.mean)-15)+'" text-anchor="middle">'+fmt(r.mean,2)+' mph</text>');
     });
     finish();
-    svg.innerHTML='<defs><linearGradient id="wash-'+id+'" x2="0%" y2="100%"><stop stop-color="#08796c" stop-opacity=".15"/><stop offset="1" stop-color="#08796c" stop-opacity=".01"/></linearGradient></defs>'+
+    svg.innerHTML='<defs><linearGradient id="wash-'+id+'" x2="0%" y2="100%"><stop stop-color="var(--teal)" stop-opacity=".15"/><stop offset="1" stop-color="var(--teal)" stop-opacity=".01"/></linearGradient></defs>'+
       ticks.join('')+paths.join('')+marks.join('')+
-      '<g class="cursor" visibility="hidden" pointer-events="none"><path stroke="#526471" stroke-dasharray="4 4" d="M0 '+top+'V'+bottom+'"/><circle r="5" fill="#182b38" stroke="#fff" stroke-width="2"/></g>';
+      '<g class="cursor" visibility="hidden" pointer-events="none"><path stroke="var(--quiet)" stroke-dasharray="4 4" d="M0 '+top+'V'+bottom+'"/><circle r="5" fill="var(--deep)" stroke="#fff" stroke-width="2"/></g>';
     const cursor=svg.querySelector('.cursor');
     let index=rows.findIndex(r=>Number.isFinite(r.mean));
     function detail(i){

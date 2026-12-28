@@ -26,14 +26,6 @@ display:flex;align-items:center;justify-content:center;font-size:15px;font-weigh
 padding:5px 11px;border-radius:20px;white-space:nowrap}
 .dot{width:7px;height:7px;border-radius:50%;background:#7fe0a8;box-shadow:0 0 0 2px rgba(127,224,168,.25)}
 .dot.off{background:#ffd27f;box-shadow:0 0 0 2px rgba(255,210,127,.25)}
-.langsw{display:flex;align-items:center;background:rgba(255,255,255,.16);
-border-radius:20px;padding:2px;gap:2px}
-.langsw button{border:0;background:transparent;color:rgba(255,255,255,.78);
-font-size:11px;font-weight:700;padding:3px 10px;border-radius:16px;cursor:pointer;
-letter-spacing:.3px;font-family:inherit}
-.langsw button.on{background:#fff;color:var(--red)}
-.langsw button:hover:not(.on){color:#fff}
-
 /* ---------- 布局 ---------- */
 .wrap{display:flex;max-width:1440px;margin:0 auto;height:calc(100vh - 105px)}
 aside{width:294px;flex:0 0 294px;border-right:1px solid var(--line);background:#fafbfc;
@@ -354,6 +346,7 @@ body.view-data #viewnav .vn-note.vn-agent{display:none}
 body.view-data #viewnav .vn-note.vn-data{display:inline}
 .vn-empty{max-width:1440px;margin:0 auto;padding:18px 26px;color:var(--ink2);font-size:13px}
 .vn-empty[hidden]{display:none}
+#dataEmptyGo{background:var(--brand);color:#fff;font:inherit;border:none;border-radius:8px;padding:7px 12px;margin-left:8px;cursor:pointer}
 body.view-data .msg.q{display:none}
 body.view-data .msg.a>.avatar{display:none}
 body.view-data .acard>.orig{display:none}
@@ -369,8 +362,7 @@ body{background:#fff}
 header{height:58px;background:#fff;color:var(--ink);border-bottom:1px solid var(--line);box-shadow:none;padding:0 24px}
 .hd-mark{width:28px;height:28px;border:0;border-radius:8px;background:var(--red);color:#fff;font-size:10px;letter-spacing:0}
 .hd-title{font-size:16px}.hd-sub{display:none}
-.hd-r{gap:8px}.langsw{background:var(--bg)}.langsw button{color:var(--muted)}
-.langsw button.on{background:#fff;color:var(--red);box-shadow:0 1px 3px rgba(16,24,40,.08)}
+.hd-r{gap:8px}
 .hd-more{position:relative}.hd-more>summary{list-style:none;cursor:pointer;color:var(--ink2);font-size:12px;padding:6px 10px;border:1px solid var(--line);border-radius:16px;white-space:nowrap}
 .hd-more>summary::-webkit-details-marker{display:none}.hd-more>summary:before{content:'··· ';font-size:11px}
 .hd-more-body{position:absolute;left:0;top:calc(100% + 4px);z-index:50;width:min(290px,calc(100vw - 20px));padding:12px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 34px rgba(16,24,40,.14)}
@@ -441,22 +433,19 @@ body.has-history:not(.view-data) .chat-in{padding-top:0}
 body.has-history .example-shell,body.has-history .msg:has(.hero){display:none}
 .proof{padding:14px 16px;background:#f7f8fa;border-radius:10px;margin:12px 0}.proof summary{font-weight:600;cursor:pointer}.proof p{margin:8px 0}.proof a,.sources a{color:#89243b}.sources a{margin-right:14px}
 
-/* 2026-12-13 修复：header 三语 span 按 html[lang] 显隐（7ff353f 引入 span 但缺配套规则） */
-html[lang="en"] .ui-zh, html[lang="en"] .ui-vi,
-html[lang="vi"] .ui-zh, html[lang="vi"] .ui-en,
-html[lang="zh-CN"] .ui-en, html[lang="zh-CN"] .ui-vi { display: none !important; }
 </style><link rel="stylesheet" href="/site.css"></head>
 <body class="assistant-app aside-collapsed"><script src="/vendor/chart.umd.js"></script><script src="/threads.js"></script>
 <link rel="stylesheet" href="/viz/chart.css">
 <script src="/vendor/html-to-image-1.11.13.js"></script>
 <script src="/viz/mount.js"></script><script src="/viz/weekly.js"></script>
 <script src="/viz/forecast.js"></script><script src="/viz/roads.js"></script>
-<header class="site-head" data-noi18n>
+<!--site-header-->
+<div id="chatControls" hidden>
     <button type="button" class="vn-tools" id="asideToggle" aria-expanded="false">对话侧栏</button>
-    <strong><span class="ui-zh">交通拥堵研判智能体</span><span class="ui-en">Traffic analysis agent</span><span class="ui-vi">Trợ lý phân tích giao thông</span></strong><nav><a href="/" aria-current="page"><span class="ui-zh">智能体问答</span><span class="ui-en">Agent Q&A</span><span class="ui-vi">Hỏi đáp</span></a><a href="/dashboard"><span class="ui-zh">分析看板</span><span class="ui-en">Dashboard</span><span class="ui-vi">Bảng phân tích</span></a><a href="/la-real-map"><span class="ui-zh">真实街道底图</span><span class="ui-en">Real street map</span><span class="ui-vi">Bản đồ đường phố</span></a><a href="/data"><span class="ui-zh">数据说明</span><span class="ui-en">Data guide</span><span class="ui-vi">Dữ liệu</span></a></nav><div id="langsw" class="langsw"><button type="button" data-lang="auto">Auto</button><button type="button" data-lang="zh">中</button><button type="button" data-lang="en">EN</button><button type="button" data-lang="vi">VI</button></div>
     <details class="hd-more" id="hdMore">
       <summary data-noi18n>更多选项</summary>
       <div class="hd-more-body">
+        <label class="auto-reply"><input type="checkbox" id="autoReply"><span>回答跟随提问语言</span></label>
         <button type="button" class="data-view-toggle" id="dataViewToggle" aria-pressed="false">数据视图</button>
         <button class="hdbtn" id="expAll">导出全部结果</button>
         <div class="pill" id="pillLlm"><i class="dot"></i><span id="llmTxt" data-noi18n>加载中…</span></div>
@@ -464,7 +453,7 @@ html[lang="zh-CN"] .ui-en, html[lang="zh-CN"] .ui-vi { display: none !important;
         <details class="scope-details"><summary>数据说明</summary><div class="scope-bar" id="scopeBar" data-noi18n></div></details>
       </div>
     </details>
-</header>
+</div>
 <nav id="viewnav">
   <div class="vn-in">
 
@@ -478,7 +467,7 @@ html[lang="zh-CN"] .ui-en, html[lang="zh-CN"] .ui-vi { display: none !important;
     </div>
   </div>
 </nav>
-<div id="dataEmpty" class="vn-empty" hidden>还没有结果卡：请先在「智能体问答」里问一句（例如「W1 最堵的是哪条路」）。<button type="button" id="dataEmptyGo" style="margin-left:8px;padding:3px 10px;border:1px solid #2f6fed;background:#2f6fed;color:#fff;border-radius:5px;cursor:pointer">去智能体问答提问</button></div>
+<div id="dataEmpty" class="vn-empty" data-noi18n hidden><span>暂无分析结果</span> <button type="button" id="dataEmptyGo">去提问</button></div>
 <div class="wrap">
   <aside aria-label="对话侧栏">
     <button type="button" id="newThread">＋ 新对话</button>
@@ -492,8 +481,8 @@ html[lang="zh-CN"] .ui-en, html[lang="zh-CN"] .ui-vi { display: none !important;
 
     <div class="chat" id="chat"><div class="chat-in" id="chatIn"></div></div>
     <div class="inputbar">
-      <div class="in"><button type="button" id="attachBtn" title="添加文件（CSV 等）" aria-label="添加文件">+</button><textarea id="t" placeholder="输入问题，或把 CSV 拖到此处"></textarea>
-      <button id="send" disabled>发送</button></div>
+      <div class="in"><button type="button" id="attachBtn" title="添加文件（CSV 等）" aria-label="添加文件">+</button><textarea data-noi18n id="t" placeholder="输入问题，或把 CSV 拖到此处"></textarea>
+      <button data-noi18n id="send" disabled>发送</button></div>
       <input type="file" id="csvUpload" accept=".csv,text/csv,.json,.txt" multiple hidden>
       <div class="upload-status-line"><span id="uploadStatus" role="status"></span><button type="button" id="defaultDataset" hidden>切回默认数据</button></div>
 
@@ -505,6 +494,8 @@ html[lang="zh-CN"] .ui-en, html[lang="zh-CN"] .ui-vi { display: none !important;
   const header=document.querySelector('.site-head');
   const menu=document.getElementById('hdMore');
   const drawer=document.getElementById('asideToggle');
+  header.prepend(drawer);
+  header.append(menu);
   const compact=matchMedia('(max-width:960px)');
   if(window.ResizeObserver)new ResizeObserver(()=>{
     document.body.style.setProperty('--nav-height',header.offsetHeight+'px');
@@ -538,20 +529,17 @@ const num=(x,d=3)=>typeof x==='number'?x.toFixed(d):(x==null?'—':String(x));
      原 enAnswer()/viAnswer() 模板重排已删除、不再抢发或覆盖正文；
      ③ 界面词条仍由 i18n 词典本地化，正文不参与词典替换；
    ④ 越南语词典在 i18n_vi.json，由 Python 侧注入 VI_DATA，键集合由 check_i18n.py 校验。 */
-/* 语言真源优先级：URL ?lang= > localStorage > 默认中文。
-   URL 带语言时同步写回 localStorage，保证后续无参数跳转也记住。 */
-var LANG=(function(){
-  var fromUrl=new URLSearchParams(location.search).get('lang');
-  if(fromUrl==='zh'||fromUrl==='en'||fromUrl==='vi'){try{localStorage.setItem('congLang',fromUrl)}catch(e){}return fromUrl;}
-  try{var v=localStorage.getItem('congLang');return (v==='en'||v==='vi')?v:'zh'}catch(e){return 'zh'}
-})();
+/* The shared header selects a supported locale before the chat loads. */
+var LANG=i18next.resolvedLanguage;
 // Keep a manual reply language across reloads. The first visit follows the question.
 var LANG_MODE=(function(){
   try{
     const mode=localStorage.getItem('congAnswerMode');
     if(mode==='manual'||mode==='auto')return mode;
-  }catch(e){}
-  return LANG!=='zh'||new URLSearchParams(location.search).get('lang')==='zh'?'manual':'auto';
+    const initial=LANG==='zh' && !new URLSearchParams(location.search).has('lang')?'auto':'manual';
+    localStorage.setItem('congAnswerMode',initial);
+    return initial;
+  }catch(e){return 'manual';}
 })();
 /* 全站语言保持：给所有站内链接自动附加当前 lang，覆盖导航/知识库/报告/返回等所有跳转。 */
 function applyLangToLinks(){
@@ -895,6 +883,8 @@ EXACT['METR-717462 有没有异常尖峰？']=Q_EN['METR-717462 有没有异常�
 EXACT['预测 METR-717462 未来15分钟']=Q_EN['预测 METR-717462 未来15分钟'];
 EXACT_VI['METR-717462 有没有异常尖峰？']=Q_VI['METR-717462 有没有异常尖峰？'];
 EXACT_VI['预测 METR-717462 未来15分钟']=Q_VI['预测 METR-717462 未来15分钟'];
+EXACT['15/30/60min 基线对照']='15, 30 and 60 min baseline comparison';
+EXACT_VI['15/30/60min 基线对照']='So sánh mô hình cơ sở ở 15, 30 và 60 phút';
 var GROUP_EN={'研判':'Assessment','时段':'Time of day','异常':'Anomalies','预测':'Forecast',
 '措施':'Measures','查询':'Query','可视化':'Visualisation','单日':'Daily',
 '边界':'Limits','复合':'Composite','档案':'Road dossier','元问题':'Meta'};
@@ -2147,7 +2137,7 @@ function addA(d){
   }else chat.scrollTop=chat.scrollHeight;
   return b;
 }
-function addErr(e){addMsg('a','<div class="acard"><div class="atext">请求失败：'+esc(e)+'</div></div>');}
+function addErr(e){addMsg('a','<div class="acard"><div class="atext">'+esc(threadLabel('请求失败。','Request failed. ','Yêu cầu thất bại. '))+esc(e)+'</div></div>');}
 
 function applyStatic(){
   const more=document.querySelector('#hdMore>summary');
@@ -2164,14 +2154,12 @@ function applyStatic(){
   document.documentElement.lang=LANG==='en'?'en':(LANG==='vi'?'vi':'zh-CN');
   document.title=LANG==='en'?'Traffic Congestion Analysis Agent':
     (LANG==='vi'?(VI_UI.title||'Trợ lý phân tích ùn tắc giao thông'):'交通拥堵研判智能体');
-  document.querySelectorAll('#langsw button').forEach(function(b){
-    const auto=b.dataset.lang==='auto';
-    const active=auto?LANG_MODE==='auto':LANG_MODE==='manual'&&b.dataset.lang===LANG;
-    b.classList.toggle('on',active);
-    b.setAttribute('aria-pressed',String(active));
-    b.title=auto?threadLabel('回答跟随提问语言','Match the question language','Trả lời theo ngôn ngữ câu hỏi'):
-      threadLabel('界面和后续回答语言','Interface and future replies','Giao diện và câu trả lời tiếp theo');
-  });
+  document.querySelector('#dataEmpty span').textContent=threadLabel('暂无分析结果','No results yet','Chưa có kết quả');
+  document.getElementById('dataEmptyGo').textContent=threadLabel('去提问','Ask a question','Đặt câu hỏi');
+  const automatic=document.getElementById('autoReply');
+  automatic.checked=LANG_MODE==='auto';
+  automatic.nextElementSibling.textContent=i18next.t('auto');
+  document.getElementById('send').textContent=document.getElementById('send').title;
   applyLangToLinks();
 }
 /* 三视图切换：只改显示，不移动结果卡、不改数字、不影响导出与语言回放。
@@ -2225,7 +2213,7 @@ function setView(v,persist=true){
     var nav=document.querySelector('.site-head nav');
     ok(nav && nav.querySelectorAll('a').length===4 && !!document.getElementById('dataViewToggle'),
        'shared navigation and data view toggle');
-    ok(nav && nav.querySelector('a[href="/"]') && nav.querySelector('a[href="/la-real-map"],a[href="/maps"]'),
+    ok(nav && nav.querySelector('a[href^="/?"]') && nav.querySelector('a[href^="/la-real-map"],a[href^="/maps"]'),
        'agent and map links available');
     ok(typeof setView==='function'&&typeof EXACT==='object','setView + EXACT available');
     ok(!!EXACT['数据视图']&&!!EXACT['智能体问答']&&!!EXACT['交互地图'],
@@ -2235,7 +2223,7 @@ function setView(v,persist=true){
     setView('data',false);
     ok(document.body.classList.contains('view-data'),'data view toggles body class');
     var toggle=document.getElementById('dataViewToggle');
-    ok(document.querySelector('.site-head nav a[href="/"][aria-current="page"]') &&
+    ok(document.querySelector('.site-head nav a[href^="/?"][aria-current="page"]') &&
        toggle.textContent===L('智能体问答') && toggle.getAttribute('aria-pressed')==='true',
        'agent stays active + toggle offers return');
     ok(!!e&&!e.hidden,'empty hint visible when no history');
@@ -2277,15 +2265,9 @@ let languageRevision=0;
 function setLang(next,force){
   if(!force){
     languageRevision++;
-    LANG_MODE=next==='auto'?'auto':'manual';
-    if(next==='auto')next=LANG;
+    LANG_MODE='manual';
     try{localStorage.setItem('congAnswerMode',LANG_MODE)}catch(e){}
-    // A stale query parameter must not revert a manual selection on refresh.
-    const url=new URL(location.href);
-    if(url.searchParams.has('lang')){
-      url.searchParams.set('lang',next);
-      history.replaceState(history.state,'',url);
-    }
+    if(i18next.resolvedLanguage!==next){i18next.changeLanguage(next);return;}
   }
   if(next===LANG&&!force){applyStatic();return;}
   document.querySelectorAll('.gmap').forEach(function(x){
@@ -2293,7 +2275,7 @@ function setLang(next,force){
   const mapSlider=mapRoute && chatIn.querySelector('.gm-slider');
   if(routeMap && mapSlider)routeMap.hour=Number(mapSlider.value);
   delocalize();
-  LANG=next;try{localStorage.setItem('congLang',LANG)}catch(e){}
+  LANG=next;
   applyStatic();
   if(CURINFO){renderAside(CURINFO);renderScopeBar(CURINFO);}
   // A redraw would destroy the in-flight question and alter PENDING_Q.
@@ -2306,9 +2288,23 @@ function setLang(next,force){
   if(last)chat.scrollTop=last.getBoundingClientRect().top-
     chat.getBoundingClientRect().top+chat.scrollTop-10;
 }
-document.querySelectorAll('#langsw button').forEach(function(b){
-  // 语言切换不应被「发送按钮禁用」或线程切换挡住；仅避免切换中重复点击。
-  b.onclick=function(){if(!switchingThread)setLang(b.dataset.lang);};
+i18next.on('languageChanged',()=>{
+  languageRevision++;
+  try{LANG_MODE=localStorage.getItem('congAnswerMode')||'manual'}catch(e){LANG_MODE='manual'}
+  setLang(i18next.resolvedLanguage,true);
+  listThreads().catch(historyNotice);
+});
+document.getElementById('autoReply').onchange=event=>{
+  languageRevision++;
+  LANG_MODE=event.target.checked?'auto':'manual';
+  try{localStorage.setItem('congAnswerMode',LANG_MODE)}catch(e){}
+};
+window.addEventListener('storage',event=>{
+  if(event.key==='congAnswerMode' && ['auto','manual'].includes(event.newValue)){
+    languageRevision++;
+    LANG_MODE=event.newValue;
+    document.getElementById('autoReply').checked=LANG_MODE==='auto';
+  }
 });
 
 function renderHero(info){
@@ -2325,7 +2321,7 @@ function renderHero(info){
     (groups[g]=groups[g]||[]).push(x.q)});
   let chips='';Object.keys(groups).forEach(g=>{
     chips+='<div class="exgroup"><div class="gl">'+esc(g)+'</div><div class="chips">'+
-      groups[g].map(q=>'<button class="chip" data-q="'+esc(q)+'">'+
+      groups[g].map(q=>'<button class="chip" data-q="'+esc(chipText(q))+'">'+
         esc(chipText(q))+'</button>').join('')+'</div></div>';
   });
   const mark='<svg viewBox="0 0 48 48" fill="none" stroke="#982c40" stroke-width="4" stroke-linecap="round" aria-hidden="true">'+
@@ -2381,7 +2377,7 @@ async function ask(q){
     if(!response.ok)throw new Error('HTTP '+response.status);
     const data=await response.json();
     if(requestSession!==SESSION_ID || switchingThread){pending.remove();return;}
-    if(selectedDataset && data.dataset_id!==selectedDataset.id)throw Error('数据集已变更，请重新上传。');
+    if(selectedDataset && data.dataset_id!==selectedDataset.id)throw Error(threadLabel('数据集已变更，请重新上传。','The dataset changed. Upload it again.','Dữ liệu đã thay đổi. Vui lòng tải lại.'));
     if(data.error)throw new Error(data.error);
     pending.remove();
     // A manual change while the answer was in flight wins over the earlier command.
@@ -2437,10 +2433,10 @@ function renderScopeBar(info){
      // 改成「分析窗口」，真实可查范围交给下面 coverage 三行分别说明。
      {city:'城市',set:'数据集',win:'分析窗口',sample:'样本',nrt:'无实时'}));
   var parts=[];
-  if(m.city)parts.push('<span class="sc">'+t.city+' <b>'+esc(m.city)+'</b></span>');
+  if(m.city)parts.push('<span class="sc">'+t.city+' <b>'+esc(L(m.city))+'</b></span>');
   if(m.source)parts.push('<span class="sc">'+t.set+' <b>'+esc(m.source)+'</b></span>');
   if(m.window)parts.push('<span class="sc">'+t.win+' <b>'+esc(m.window)+'</b></span>');
-  if(m.sampling)parts.push('<span class="sc warn">'+t.sample+' <b>'+esc(m.sampling)+'</b></span>');
+  if(m.sampling)parts.push('<span class="sc warn">'+t.sample+' <b>'+esc(L(m.sampling))+'</b></span>');
   parts.push('<span class="sc warn">'+t.nrt+'</span>');
   // 2026-12-13 R3：三层口径显式分隔，避免"14天/28天/119天"自相矛盾。
   var cov=info&&info.coverage;
@@ -2454,7 +2450,7 @@ function renderScopeBar(info){
     // 这一行不再重复同一对日期，只留另外两层口径，避免同一数字打印两遍。
     if(r.from&&r.to)line.push(ct.raw+' '+r.from+'~'+r.to);
     if(f.from&&f.to)line.push(ct.dash+' '+f.from+'~'+f.to+(f.sensors?' ('+f.sensors+')':''));
-    if(line.length)parts.push('<span class="sc" data-noi18n style="display:block;font-size:10px;margin-top:4px">'
+    if(line.length)parts.push('<span class="sc" data-noi18n style="display:block;margin-top:4px">'
       +esc(line.join(' · '))+' · '+ct.mix+'</span>');
   }
   el.innerHTML=parts.join('');

@@ -1180,12 +1180,10 @@ class Handler(BaseHTTPRequestHandler):
             map_route = "/la-real-map"
             if self.agent.ds.source != "METR-LA":
                 map_route = "/maps"
-                header = (header.decode().replace('href="/la-real-map"', 'href="/maps"')
-                          .replace("真实街道底图", "交互地图").replace("Real street map", "Sensor map")
-                          .replace("Bản đồ đường phố", "Bản đồ").encode())
+                header = header.replace(b'href="/la-real-map"', b'href="/maps"')
             active = {"/maps": map_route, "/la-map": map_route, "/index": "/"}.get(path, path)
             link = f'href="{active}"'.encode()
-            data = data.replace(b"<!--site-header-->", header.replace(link, link + b' aria-current="page"', 1))
+            data = data.replace(b"<!--site-header-->", header.replace(link, link + b' aria-current="page"', 1), 1)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
@@ -1256,7 +1254,8 @@ class Handler(BaseHTTPRequestHandler):
             if body is None:
                 return self._send(404, {"error":"missing view"})
             self._send(200, body, ("text/css" if u.path.endswith(".css") else "text/javascript")+"; charset=utf-8")
-        elif u.path in ("/vendor/maplibre-gl.css", "/vendor/maplibre-gl.js", "/vendor/chart.umd.js"):
+        elif u.path in ("/vendor/maplibre-gl.css", "/vendor/maplibre-gl.js", "/vendor/chart.umd.js",
+                        "/vendor/i18next-27.2.17.min.js", "/vendor/i18next-browser-languagedetector-8.3.2.min.js"):
             mime = "text/css" if u.path.endswith(".css") else "text/javascript"
             self._send(200, _read_static_binary(os.path.join(_HERE,"static",u.path[1:])),mime)
         elif u.path == "/threads.js":

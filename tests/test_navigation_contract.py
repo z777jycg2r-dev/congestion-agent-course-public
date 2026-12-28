@@ -25,6 +25,35 @@ def dataset():
     return from_metr_la("data/METR-LA.h5")
 
 
+@pytest.mark.parametrize("path,active", [
+    ("/", "/"), ("/dashboard", "/dashboard"), ("/data", "/data"),
+    ("/maps", "/la-real-map"), ("/la-map", "/la-real-map"), ("/la-real-map", "/la-real-map")
+])
+def test_primary_pages_share_navigation_and_local_language_assets(dataset, path, active):
+    handler = Mock(path=path + "?lang=vi", agent=SimpleNamespace(ds=dataset))
+    handler._send = Handler._send.__get__(handler)
+    Handler.do_GET(handler)
+    handler.send_response.assert_called_once_with(200)
+    html = handler.wfile.write.call_args.args[0].decode()
+    assert html.count('<header class="site-head"') == 1
+    header = html.split('<header class="site-head"', 1)[1].split("</header>", 1)[0]
+    assert header.count('aria-current="page"') == 1
+    assert f'href="{active}" aria-current="page"' in header
+    assert 'href="/?view=agent"' in header
+    assert header.count('id="langsw"') == 1
+    for lang in ("zh", "en", "vi"):
+        assert header.count(f'data-lang="{lang}"') == 1
+    scripts = [src.split('"', 1)[0] for src in html.split('<script src="')[1:]
+               if src.startswith("/vendor/i18next")]
+    assert len(set(scripts)) == len(scripts) == 2
+    for src in scripts:
+        handler.reset_mock()
+        handler.path = src
+        Handler.do_GET(handler)
+        handler.send_response.assert_called_once_with(200)
+        assert handler.wfile.write.call_args.args[0] == (STATIC / src[1:]).read_bytes()
+
+
 @pytest.mark.parametrize("page", ["dashboard", "map"])
 def test_page_is_not_a_query_or_result_reference(page):
     outputs = [action_plan.open_view(page, lang) for lang in ("zh", "en", "vi")]
