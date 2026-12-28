@@ -1,6 +1,7 @@
 """Offline language and evidence checks for failed, already-bound turns."""
 
 import sqlite3
+from copy import deepcopy
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -8,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from engine import auxiliary, conversation, knowledge, retrieval, unified_graph
+from engine.adapters import from_metr_la
 from engine.agent import TrafficAgent, _language_trace
 from engine.i18n_answer import localize_boundary
 
@@ -165,6 +167,7 @@ def test_forecast_failure_has_no_chart_handle(monkeypatch, lang, params, reason)
     evaluate = Mock(return_value={"error": "not enough records"})
     monkeypatch.setattr(auxiliary.tools, "evaluate_forecast", evaluate)
     agent = SimpleNamespace(
+        tool_catalog={"predict_traffic": "Historical backtest"},
         ds=SimpleNamespace(
             source="METR-LA",
             cutoff=datetime(2012, 5, 14),
@@ -191,7 +194,12 @@ def test_forecast_failure_has_no_chart_handle(monkeypatch, lang, params, reason)
     }
     reply = unified_graph.validate(state)
     assert not reply["error"]
-    out = reply["output"]
+    assert "output" not in reply and reply["decision"].route == "forecast"
+    evaluate.assert_not_called()
+    agent._fire_exec.assert_not_called()
+    validated = reply["validated"]
+    assert validated["tool"] == "predict_traffic" and validated["params"] == params
+    out = auxiliary.forecast(dict(state, **reply), validated["params"])
     assert_local(out, lang)
     assert out["trace"]["constraint_error"] == reason
     assert (
@@ -201,3 +209,145 @@ def test_forecast_failure_has_no_chart_handle(monkeypatch, lang, params, reason)
     )
     assert out["result"]["needs_user"]
     agent._fire_exec.assert_not_called()
+
+
+@pytest.fixture(scope="module")
+def fallback_dataset():
+    return from_metr_la("data/METR-LA.h5")
+
+
+@pytest.fixture
+def fallback_agent(fallback_dataset, monkeypatch):
+    monkeypatch.setenv("SESSION_DB", "")
+    monkeypatch.setenv("PROD_LA_ONLY", "1")
+    monkeypatch.setenv("REQUIRE_MODEL", "1")
+    return TrafficAgent(fallback_dataset, llm=Mock(spec=["chat_json"]))
+
+
+@pytest.mark.parametrize("fault", ["timeout", "invalid_schema", "not_configured"])
+def test_failed_plan_preserves_active_ranking(fallback_agent, fault):
+    agent = fallback_agent
+    model = agent.llm
+    model.chat_json.return_value = {"turn": {"op": "query", "change": {
+        "metric": "speed", "day": "2012-04-17", "hours": [17, 19],
+        "group": "sensors", "order": "asc", "limit": 4,
+    }}}
+    first = agent.answer("“4月17日17点到19点最慢的四个测点是哪些？”", session_id="stable")
+    second = first["result"]["items"][1]
+    assert second["sensor"] == "718045" and round(second["speed"], 2) == 10.28
+    before = deepcopy(agent._last["stable"])
+    if fault == "timeout":
+        model.chat_json.side_effect = TimeoutError("timeout")
+    elif fault == "invalid_schema":
+        model.chat_json.return_value = {"intent_type": "broken"}
+    else:
+        agent.llm = None
+    capture, execute = Mock(), Mock()
+    failed = agent.answer(
+        "能查看4月10日8点的实测地图吗？只问能否，不要打开。",
+        session_id="stable", on_exec=capture, action_executor=execute,
+        action_context={"result_id": first["result_id"], "tool": first["tool"]},
+    )
+    assert failed["planner_status"] == "failed"
+    assert failed["trace"]["fault_type"] == fault
+    assert failed["trace"]["query_executed"] is False
+    assert not failed.get("actions") and not failed.get("result_id")
+    capture.assert_not_called()
+    execute.assert_not_called()
+    assert agent._last["stable"] == before
+
+    agent.llm = model
+    model.chat_json.side_effect = None
+    model.chat_json.return_value = {"turn": {
+        "op": "read", "source": "active", "positions": [2],
+        "selection_quote": "原来排第二的那个",
+    }}
+    follow = agent.answer("原来排第二的那个呢？", session_id="stable")
+    assert follow["result"]["items"] == [second]
+    assert "718045" in follow["answer"] and "10.28" in follow["answer"]
+
+
+def test_invalid_plan_cannot_replay_result_action(fallback_agent):
+    execute = Mock()
+    fallback_agent.llm.chat_json.return_value = {"intent_type": "broken"}
+    out = fallback_agent.answer(
+        "把它画出来", action_executor=execute,
+        action_context={"result_id": "r1", "tool": "daily_slowest_sensor"},
+    )
+    assert out["trace"]["fault_type"] == "invalid_schema"
+    assert not out.get("actions") and not out.get("result_id")
+    execute.assert_not_called()
+
+
+def test_missing_model_limits_offline_reader_to_optional_cli(fallback_agent, monkeypatch):
+    agent = fallback_agent
+    agent.llm = None
+    question = "“2012年4月10日的实测地图”"
+    capture, execute = Mock(), Mock()
+    required = agent.answer(question, on_exec=capture)
+    monkeypatch.setenv("REQUIRE_MODEL", "0")
+    web = agent.answer(question, on_exec=capture, action_executor=execute)
+    for out in (required, web):
+        assert out["trace"]["fault_type"] == "not_configured"
+        assert out["trace"]["query_executed"] is False
+        assert not out.get("actions") and not out.get("result_id")
+    capture.assert_not_called()
+    execute.assert_not_called()
+    cli = agent.answer(question)
+    assert cli["trace"]["query_executed"] is True
+    assert cli["result"]["kind"] == "daily_speed_map"
+    assert cli["result"]["date"] == "2012-04-10"
+
+
+def test_failure_does_not_infer_a_knowledge_request(fallback_agent):
+    model = fallback_agent.llm
+    model.chat_json.side_effect = TimeoutError("timeout")
+    out = fallback_agent.answer("红圈是什么意思")
+    assert out["trace"]["fault_type"] == "timeout"
+    assert out["trace"]["query_executed"] is False
+    assert out["via"] == "model_unavailable"
+    assert not out.get("actions") and not out.get("result_id")
+    model.chat_json.assert_called_once()
+    model.chat_json.side_effect = None
+    model.chat_json.return_value = {"intent_type": "knowledge"}
+    article = fallback_agent.answer("红圈是什么意思")
+    assert article["result"]["sources"] == ["daymap"]
+
+
+@pytest.mark.parametrize("question", ["“导出本次对话”", "「导出本次对话」", '"导出本次对话"'])
+def test_authorization_receives_original_quotes(fallback_agent, question):
+    model = fallback_agent.llm
+    model.chat_json.side_effect = [{"request": {"task": "export_chat"}}, {"grant": "none"}]
+    out = fallback_agent.answer(question)
+    plan, authorization = model.chat_json.call_args_list
+    assert question in plan.args[0][-1]["content"]
+    assert authorization.args[0][-1]["content"] == question
+    assert not out.get("actions") and not out.get("result_id")
+
+
+def test_coverage_dispatch_does_not_stage_a_map(fallback_agent):
+    text = "可以按日期查看单日地图。"
+    out = fallback_agent._unified_dispatch({
+        "agent": fallback_agent, "question": "能看单日地图吗？只问功能，不要打开。",
+        "lang": "zh", "validated": {"intent_type": "scope_answer",
+                                   "topic": "coverage", "response": text},
+    })
+    assert out["answer"] == text and out["via"] == "conversation"
+    assert out["result"]["kind"] == "dataset_scope"
+    assert not out["result"].get("pending_map") and not out.get("actions")
+    fallback_agent.llm.chat_json.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["timeout", "invalid", "absent"])
+@pytest.mark.parametrize("question", ["你有预测的功能吗", "可以做回测吗？", "能复核预测误差吗？"])
+def test_unbound_capability_cannot_become_a_research_paper(fallback_agent, fault, question):
+    if fault == "timeout":
+        fallback_agent.llm.chat_json.side_effect = TimeoutError("timeout")
+    elif fault == "invalid":
+        fallback_agent.llm.chat_json.return_value = {"intent_type":"invalid"}
+    else:
+        fallback_agent.llm = None
+    out = fallback_agent.answer(question)
+    assert out["via"] == "model_unavailable"
+    assert not out["trace"]["query_executed"] and not out.get("actions")
+    assert not out["result"].get("sources")

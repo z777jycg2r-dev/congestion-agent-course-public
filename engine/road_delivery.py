@@ -635,7 +635,7 @@ def facts(result, rules, lang, *, compact=False):
                 )
             )
         if any(extras):
-            labels.append(t("其余降速时段", "Other declines", "Giờ giảm khác"))
+            labels.append(t("其他降幅靠前的时段", "Other top declines", "Giờ giảm mạnh khác"))
             for row, other in zip(rows, extras):
                 row.append(other or "—")
     if rules.cite and (sources := road_draft.catalog(result, lang)):

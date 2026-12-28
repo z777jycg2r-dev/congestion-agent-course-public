@@ -100,7 +100,7 @@ def _ranking(result, t):
                     item["name"]
                     + " · "
                     + t(
-                        "其余降速时段", "Other declining hours", "Các giờ giảm tốc khác"
+                        "其他降幅靠前的时段", "Other top declines", "Các giờ giảm tốc nổi bật khác"
                     )
                     + " · "
                     + " / ".join(

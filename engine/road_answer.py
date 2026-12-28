@@ -197,6 +197,8 @@ def evidence(state, result):
         sample_rule=(
             f"Same sensor, weekday, hour. Each side needs ≥{result['min_samples_per_hour']}/{result['expected_samples_per_hour']} positive readings. "
             f"Require ≥{result['coverage_threshold']:.0%} pair coverage independently for each road and each candidate hour. "
+            "Road coverage gates the road ranking. Hour coverage gates ONLY peak-hour selection. "
+            "Valid pairs from hours below this threshold STILL count towards the whole window. "
             "Every valid pair counts ONCE. Average speeds inside each sensor-hour, then take the unweighted arithmetic mean of paired differences. Reading count is only a gate. No W1/W0 index."
         ),
         groups=result["eligible"] + len(result["excluded_roads"]),
@@ -638,7 +640,7 @@ def _require_complete(client):
         raise ValueError("unfinished model response")
 
 
-def _audit(client, info, question, draft):
+def _audit(client, info, question, draft, *, records=()):
     body = dict(
         language=info["language"],
         question=question,
@@ -650,9 +652,20 @@ def _audit(client, info, question, draft):
         options=info["evidence"]["actions"],
         draft=draft,
     )
+    prompt = _AUDIT
+    if records:
+        body["read_only_records"] = [row.text for row in records]
+        prompt += (
+            " The server appends read_only_records verbatim after the draft. Check the explanation "
+            "against these rows, counting them toward the requested content. Return only the corrected "
+            "explanation, without copying, editing or selecting rows. For each road and interval, "
+            "comparable days include only date pairs with valid observations paired in that scope. "
+            "Dates without a valid pair are outside that denominator. Keep calendar days, comparable "
+            "days and sensor-hour pairs distinct, even in qualitative statements."
+        )
     review = client.chat(
         [
-            dict(role="system", content=_AUDIT),
+            dict(role="system", content=prompt),
             dict(role="user", content=json.dumps(body, ensure_ascii=False)),
         ],
         temperature=0.0,
@@ -1205,12 +1218,13 @@ def _render(state, out, plan):
             trace["composition"] = "verified_table" if rules.form=="table" else "verified_coverage"
             out["answer"] = answer
             return out
-    if (
-        not writing and purpose != "relation" and "method" in sections
+    verified_method = (
+        purpose != "relation" and "method" in sections
         and sections <= {"method", "explain"}
         and rules.form in ("normal", "text")
         and not any((rules.sentences, rules.chars, rules.lines, plan.measure))
-    ):
+    )
+    if verified_method and not writing:
         trace["composition"] = "verified_method"
         return out
     # A requested comparison or explanation can need concepts outside the
@@ -1443,7 +1457,8 @@ def _render(state, out, plan):
     elif plan.measure == "window_drop" or window_only:
         book["focus_basis"] = "window"
     return _write(state, out, plan, rules, book, sources, actions,
-                  cap=cap, limited=limited, window_only=window_only)
+                  cap=cap, limited=limited, window_only=window_only,
+                  verified_method=verified_method)
 
 
 def _subject_frame(text, validation, sections, rules):
@@ -1507,7 +1522,7 @@ def _join_records(text, records, rules, book):
 
 
 def _write(state, out, plan, rules, book, sources, actions, *, inspection=None,
-           cap=None, limited=True, window_only=False):
+           cap=None, limited=True, window_only=False, verified_method=False):
     result, trace, lang = out["result"], out["trace"], state["lang"]
     ctx = result["road_context"]
     sections = set(ctx["sections"])
@@ -1734,17 +1749,19 @@ Output only body and citation_ids in JSON. The application renders sources separ
             # The editor has no tool privileges and no authority to change a
             # projection. Run deterministic validation on its proposed edit too.
             if (
-                not records and rules.form in ("text", "normal")
+                rules.form in ("text", "normal")
                 and not rules.chars
                 and not rules.sentences
                 and not rules.lines
-                and len(text) > 80
+                and (records or len(text) > 80)
                 and not result["preview"]
             ):
                 try:
-                    edit = _audit(state["agent"].llm, info, state["question"], text)
-                    revised = road_draft.read(edit, sources).body
-                    if (revised != text and not _check(revised, rules, validation, ())
+                    edit = _audit(state["agent"].llm, info, state["question"],
+                                  draft.body if records else text, records=records)
+                    revised, edit_error = _join_records(
+                        road_draft.read(edit, sources).body, records, rules, validation)
+                    if (not edit_error and revised != text
                             and not _replayed(revised, history)):
                         text = revised
                         trace["editor"] = "revised"
@@ -1833,6 +1850,11 @@ Output only body and citation_ids in JSON. The application renders sources separ
         out["answer"] = road_delivery.message(local(lang, "无法从当前核查范围核实，请明确日期和时段。",
             "Please specify the dates and hours to verify this inspection.",
             "Vui lòng nêu ngày và giờ để kiểm tra."), rules, lang)
+        return out
+    # A rejected draft has not replaced this turn's cited calculation card.
+    if (verified_method and "road_week" in sources and road_delivery.allows_sources(plan.delivery)
+            and road_delivery.fits(out.get("answer"), rules)):
+        trace.update(composition="verified_method", citation_ids=["road_week"])
         return out
     answer = None
     if (window_only and rules.form in ("normal", "text")

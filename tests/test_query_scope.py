@@ -105,9 +105,11 @@ def test_prompt_respects_catalog():
 def test_required_model_offline_uses_same_failure_contract(monkeypatch, agent):
     monkeypatch.setenv("REQUIRE_MODEL", "1")
     a = TrafficAgent(agent.ds)
-    a.answer("2012年5月12号拥堵地图", session_id="isolated")
+    unavailable = a.answer("2012年5月12号拥堵地图", session_id="isolated")
+    assert not unavailable["trace"]["query_executed"] and not unavailable.get("actions")
+    assert unavailable["trace"]["fault_type"] == "not_configured"
     r = a.answer("你没有上下文吗", session_id="isolated")
-    assert r["result"]["kind"] == "memory_facts" and "2012-05-12" in r["answer"]
+    assert r["result"]["kind"] == "memory_facts" and "2012-05-12" not in r["answer"]
     assert not r["trace"]["model_judged"] and r["trace"]["fault_type"] == "not_configured"
     r = a.answer("上周最畅通的一天，画地图", session_id="isolated")
     assert not r["trace"]["query_executed"]

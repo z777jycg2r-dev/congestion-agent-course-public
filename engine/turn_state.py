@@ -566,9 +566,9 @@ def information(state, plan, *, trace=None):
             "Chỉ có dữ liệu lịch sử, không có giao thông trực tiếp.",
         ),
         "export_help": (
-            "1. 选中要导出的结果卡。\n2. 发送“把这张结果卡导出为 CSV”。\n3. 在浏览器下载列表中保存文件。",
-            "1. Select the result card.\n2. Ask to export that card as CSV.\n3. Save the browser download.",
-            "1. Chọn thẻ kết quả.\n2. Yêu cầu xuất thẻ thành CSV.\n3. Lưu tệp tải xuống.",
+            "可在「依据与导出」中保存单张结果卡或导出整段会话诊断。此处仅提供说明。",
+            "Use Sources & export to save one card or export chat diagnostics. No download started.",
+            "Mở Nguồn và xuất để lưu một kết quả hoặc xuất chẩn đoán cuộc trò chuyện. Chưa tải xuống.",
         ),
     }
     return local(lang, *facts[key])

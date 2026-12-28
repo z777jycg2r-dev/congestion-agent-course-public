@@ -656,7 +656,7 @@ EXAMPLES = [
     ("研判", "哪条路绝对最堵？"),
     ("时段", "早高峰一般是几点最堵？"),
     ("异常", "METR-717462 有没有异常尖峰？"),   # 2026-12-13 R4：带对象，示例句自身可执行
-    ("预测", "预测 METR-717462 未来15分钟"),   # 30/60min 样本不足，文案对齐为 15min
+    ("预测", "回测测点 717462 提前 15 分钟预测拥堵指数的误差"),
     ("措施", "高峰低速反复出现有什么疏导建议？"),
     ("查询", "查询 METR-717462 的数据"),
     ("单日", "有没有特定年份特定日期一天的变化情况"),
@@ -1671,27 +1671,10 @@ class Handler(BaseHTTPRequestHandler):
             # 空问题必须明确报错：静默当成「没匹配到工具」会让人误以为模型听不懂话
             self._send(400, {"error": "empty question: POST JSON {'q': '...'}"})
             return
-        # 结构化动作链：只处理“对上一份真实结果做操作/复述”的追问。
-        # 没有可信结果时不猜、不拿当前查询冒充上一份结果。
-        # 2026-12-13：并入 7ff353f 的知识库/道路别名新查询门控，
-        # 这类新查询优先于旧 action_plan 结构化动作链。
-        # 2026-12-13：「导出对话历史/本次会话」是前端自动导出能力，
-        # 不能落到 action_plan 当成「导出当前结果卡」。这里确定性回答。
-        _unified = (self.agent._llm_enabled() and
-                    os.environ.get("UNIFIED_GRAPH", "1").strip() != "0")
-        _meta_export = knowledge.is_chat_export(q)
-        if _meta_export and not _unified:
-            ans, res = self.agent._meta_export_answer(q)
-            _tr = res["_trace"]
-            effective, source = _resolve_answer_lang(q, lang, lang_mode)
-            _tr.update(_language_trace(ans, lang, lang_mode, effective, source))
-            self._send(200, {"tool": "general", "answer": ans, "result": res, "trace": _tr,
-                             "via": "meta-export", "synth_via": "deterministic",
-                             "planner_status": "fallback", "tool_status": "not_run",
-                             "synthesis_status": "deterministic",
-                             "route": {"tool": "general", "params": {}, "via": "meta-export"}})
-            return
-        new_query = _action_plan.explicit_day_order(q) or (road_search._DATE_IN_QUERY.search(q) and re.search(r"地图|map|bản đồ",q,re.I)) or knowledge.lookup_terms(q) is not None or self.agent.sensor_hour_date(q) or (
+        # All model turns, including chat downloads, pass through LangGraph.
+        # The offline reader is restricted to the supplied result card.
+        _unified = self.agent._llm_enabled()
+        new_query = _unified or _action_plan.explicit_day_order(q) or (road_search._DATE_IN_QUERY.search(q) and re.search(r"地图|map|bản đồ",q,re.I)) or knowledge.lookup_terms(q) is not None or self.agent.sensor_hour_date(q) or (
             self.agent.ds.source == "METR-LA" and (road_search.query_choices(q) or road_search.date_reply(q)))
         if not _unified and not new_query and _action_plan.should_handle(q, trusted_context):
             self._send(200, _action_response(q, trusted_context, {"action":"answer_from_context", "arguments":{}}))

@@ -621,8 +621,7 @@ def resolve(state, plan, *, checkpoint=None):
         style=plan.style,
         delivery=plan.delivery.model_dump(mode="json", exclude_defaults=True),
         options=plan.options,
-        hour_limit=plan.hour_limit
-        or (3 if sections == ["hours"] and len(items) == 1 else 1),
+        hour_limit=plan.hour_limit or 1,
     )
     if purpose:
         context["purpose"] = purpose

@@ -55,20 +55,28 @@ class Release(unittest.TestCase):
 
     def test_capability_scopes_keep_map_out_of_sample_12(self):
         self.agent.llm = Mock()
-        self.agent.llm.chat_json.return_value = {
-            "intent_type": "scope_answer", "tool": None,
-            "params": {}, "confidence": 0.9,
-        }
+        explanation = "可以在地图和看板查看 207 个测点的历史速度，在 12 个抽样测点上分析拥堵指数。"
+        self.agent.llm.chat_json.side_effect = [{
+            "request": {
+                "task": "capabilities", "list_requested": False,
+                "focus_tools": ["visualize_map", "dashboard_stats", "compare_periods"],
+                "response": explanation,
+            }
+        }, {"supported": True, "unstated_assumptions": []}]
         out = self.agent.answer("你能算什么数据")
         scopes = out["result"]["capability_scopes"]
         self.assertIn("visualize_map", scopes["full_207_locations_with_sample_calibration"][0])
         self.assertNotIn("地图", "；".join(scopes["sample_12_congestion_index"]))
         self.assertTrue(out["trace"]["model_judged"])
-        self.assertEqual(out["synthesis_status"], "structured-facts")
-        self.agent.llm.chat_json.assert_called_once()
+        self.assertFalse(out["trace"]["query_executed"])
+        self.assertFalse(out.get("actions"))
+        self.assertTrue(out["result"]["llm"]["single_pass_planner_response"])
+        self.assertEqual(self.agent.llm.chat_json.call_count, 2)
+        from engine.grounded import ScopeVerdict
+        self.assertIs(self.agent.llm.chat_json.call_args.kwargs["schema"], ScopeVerdict)
         self.agent.llm.chat.assert_not_called()
-        self.assertIn("地图", out["answer"])
-        self.assertIn("\n2. ", out["answer"])
+        self.assertEqual(out["answer"], explanation)
+        self.assertEqual(out["result"]["listed_tools"], [])
         self.assertNotIn("旧版诊断流程", out["answer"])
 
     def test_chat_uses_single_pass_planner_response(self):
@@ -131,7 +139,7 @@ class Release(unittest.TestCase):
     def test_model_planned_scope_and_boundaries_keep_precise_kinds(self):
         self.agent.llm = Mock()
         cases = [
-            ("有哪些城市的数据", "scope_answer", "la_scope"),
+            ("有哪些城市的数据", "scope_answer", "dataset_scope"),
             ("现在洛杉矶哪里堵", "refuse_out_of_scope", "realtime_unavailable"),
             ("能预测边界后一天吗", "refuse_out_of_scope", "forecast_boundary"),
             ("芝加哥路况", "refuse_out_of_scope", "region_unavailable"),
@@ -144,7 +152,18 @@ class Release(unittest.TestCase):
                     "intent_type": intent, "tool": None,
                     "params": {}, "confidence": 0.9,
                 }
+                if intent == "scope_answer":
+                    self.agent.llm.chat_json.side_effect = [
+                        {"intent_type": intent, "topic": "coverage",
+                         "response": "仅支持洛杉矶 METR-LA 历史数据。"},
+                        {"supported": True, "unstated_assumptions": []},
+                    ]
                 out = self.agent.answer(question)
+                self.agent.llm.chat_json.side_effect = None
+                if intent == "scope_answer":
+                    self.assertIn("洛杉矶", out["answer"])
+                    self.assertFalse(out.get("actions"))
+                    self.assertEqual(out["trace"]["decision"]["route"], "conversation")
                 self.assertEqual(out["result"]["kind"], kind)
                 self.assertFalse(out["trace"]["query_executed"])
                 self.assertNotIn("芝加哥", out["answer"] + str(
@@ -170,14 +189,14 @@ class Release(unittest.TestCase):
         self.assertTrue(out["result"]["pending_map"])
         self.assertFalse(out["trace"]["query_executed"])
         self.agent.llm.chat_json.return_value = {
-            "intent_type": "query_tool", "tool": "daily_slowest_sensor",
-            "params": {"date": "2012-05-13"}, "confidence": 0.9,
+            "intent_type": "query_tool", "tool": "dashboard_stats",
+            "params": {"metric": "daily", "date": "2012-05-13"}, "confidence": 0.9,
         }
         out = self.agent.answer("5月13日")
         self.assertEqual(out["via"], "day-map")
         self.assertEqual(out["result"]["date"], "2012-05-13")
 
-    def test_failed_planner_can_use_stored_result_action_fallback(self):
+    def test_failed_planner_cannot_replay_stored_actions(self):
         self.agent.llm = Mock()
         self.agent.llm.chat_json.return_value = {"intent": "invalid"}
         calls = []
@@ -193,10 +212,11 @@ class Release(unittest.TestCase):
             "把它画出来",
             action_context={"result_id": "r1", "tool": "daily_slowest_sensor"},
             action_executor=execute)
-        self.assertEqual(calls, [("把它画出来", "r1")])
-        self.assertEqual(out["result_id"], "r1")
+        self.assertEqual(calls, [])
+        self.assertFalse(out.get("actions"))
+        self.assertFalse(out["trace"]["query_executed"])
         self.assertFalse(out["trace"]["model_judged"])
-        self.assertEqual(out["trace"]["model_unavailable_fallback"], "invalid_schema")
+        self.assertEqual(out["trace"]["fault_type"], "invalid_schema")
         self.assertEqual(out["planner_status"], "failed")
 
     def test_failed_planner_still_reports_real_memory(self):
@@ -235,33 +255,71 @@ class Release(unittest.TestCase):
         self.assertFalse(knowledge.is_chat_export("下载此结果 JSON"))
 
     def test_chat_export_with_existing_card(self):
+        chat = dict(intent_type="meta_export", tool=None, params={}, confidence=0.95)
         for question, intent in [("导出本次对话的json", "meta_export"),
                                  ("下载聊天记录", "result_action"),
                                  ("Export this conversation as JSON", "result_action")]:
             self.agent.llm = Mock()
-            self.agent.llm.chat_json.return_value = dict(
-                intent_type=intent, tool=None, params={}, confidence=0.95)
+            first = dict(chat, intent_type=intent)
+            # A wrong card plan needs a repaired chat plan before authorization.
+            plans = [first] if intent == "meta_export" else [first, chat]
+            self.agent.llm.chat_json.side_effect = [*plans, {"grant": "export_chat"}]
             executor = Mock()
             out = self.agent.answer(question, action_context={"result_id": "existing"},
                                     action_executor=executor)
             self.assertEqual(out["via"], "meta-export")
-            self.assertEqual(out["trace"]["model_judged"], intent == "meta_export")
+            self.assertTrue(out["trace"]["model_judged"])
+            self.assertEqual(out["trace"]["decision"]["accepted_intent"], "meta_export")
+            self.assertEqual(out["trace"]["planner_attempts"], len(plans))
+            self.assertEqual(self.agent.llm.chat_json.call_count, len(plans) + 1)
+            self.assertIs(out["trace"]["action_authorized"], True)
+            self.assertEqual(out["trace"]["effect_count"], 1)
+            self.assertEqual([a["type"] for a in out["actions"]], ["export_chat"])
+            self.assertNotIn("result_id", out["actions"][0])
             self.assertFalse(out["trace"]["query_executed"])
             executor.assert_not_called()
+            if intent == "result_action":
+                self.agent.llm.chat_json.side_effect = [first, first]
+                denied = self.agent.answer(question, action_context={"result_id": "existing"},
+                                           action_executor=executor)
+                self.assertFalse(denied.get("actions"))
+                self.assertEqual(denied["trace"]["effect_count"], 0)
+                self.assertFalse(denied["trace"]["query_executed"])
+                executor.assert_not_called()
         for q in ["下载此结果 JSON", "导出这张结果卡", "如何导出本次对话", "导出 JSON"]:
             self.assertFalse(knowledge.explicit_chat_export(q))
 
     def test_meta_export_keeps_frontend_download_contract(self):
         self.agent.llm = Mock()
-        self.agent.llm.chat_json.return_value = {
+        plan = {
             "intent_type": "meta_export", "tool": None,
             "params": {}, "confidence": 0.9,
         }
-        out = self.agent.answer("给我本次的json")
+        question = "给我本次的json"
+        self.agent.llm.chat_json.side_effect = [plan, {"grant": "export_chat"}]
+        out = self.agent.answer(question)
         self.assertEqual(out["via"], "meta-export")
         self.assertEqual(out["result"]["kind"], "meta_export")
         self.assertTrue(out["trace"]["model_judged"])
-        self.agent.llm.chat_json.assert_called_once()
+        self.assertEqual(self.agent.llm.chat_json.call_count, 2)
+        self.assertEqual(self.agent.llm.chat_json.call_args.args[0][-1],
+                         {"role": "user", "content": question})
+        self.assertEqual(out["trace"]["planner_attempts"], 1)
+        self.assertIs(out["trace"]["action_authorized"], True)
+        self.assertFalse(out["trace"]["query_executed"])
+        self.assertEqual(out["trace"]["effect_count"], 1)
+        action, = out["actions"]
+        self.assertEqual(action["type"], "export_chat")
+        self.assertTrue(action["action_id"])
+        for grant in ({"grant": "none"}, {"grant": "export_result"}, TimeoutError()):
+            self.agent.llm.chat_json.reset_mock()
+            self.agent.llm.chat_json.side_effect = [plan, grant]
+            denied = self.agent.answer(question)
+            self.assertEqual(self.agent.llm.chat_json.call_count, 2)
+            self.assertIs(denied["trace"]["action_authorized"], False)
+            self.assertEqual(denied["trace"]["effect_count"], 0)
+            self.assertEqual(denied["actions"], [])
+            self.assertNotEqual(denied["via"], "meta-export")
 
     def test_day(self):
         out = self.agent.answer("给我看2012-05-01的路况地图")
@@ -286,17 +344,35 @@ class Release(unittest.TestCase):
 
     def test_wsgi(self):
         with patch.dict(os.environ,SJTU_LLM="0"):
-            from wsgi_app import application
-        for q in ["洛杉矶101附近哪里比较慢","101","2012-05-13"]:
+            import wsgi_app as wsgi
+
+        def post(q, sid):
             env = {}
             setup_testing_defaults(env)
-            body = json.dumps(dict(q=q,session_id="release-check",road_search={})).encode()
-            env.update(REQUEST_METHOD="POST",PATH_INFO="/api/ask",CONTENT_TYPE="application/json",
+            body = json.dumps(dict(q=q, session_id=sid, road_search={})).encode()
+            env.update(REQUEST_METHOD="POST", PATH_INFO="/api/ask", CONTENT_TYPE="application/json",
                        CONTENT_LENGTH=str(len(body)))
             env["wsgi.input"] = io.BytesIO(body)
-            data = json.loads(b"".join(application(env,lambda status,headers: self.assertTrue(status.startswith("200")))))
-        self.assertEqual(data["result"]["matches"][0]["sensor_id"],"764858")
+            return json.loads(b"".join(wsgi.application(
+                env, lambda status, headers: self.assertTrue(status.startswith("200")))))
+
+        with patch.object(wsgi._agent, "llm", None):
+            blocked = post("能看4月10日上午8点的地图吗？只咨询。", "no-planner")
+            self.assertFalse(blocked["trace"]["query_executed"])
+            self.assertFalse(blocked.get("actions"))
+            self.assertEqual(blocked["trace"]["fault_type"], "not_configured")
+
+        client = Mock()
+        client.chat_json.return_value = dict(intent_type="query_tool", tool="dashboard_stats",
+                                              params={"metric": "daily"}, confidence=.99)
+        with (patch.object(wsgi._agent, "llm", client),
+              patch.object(wsgi.web.Handler, "llm", client),
+              patch.dict(wsgi._agent.runtime, llm=True)):
+            for q in ["洛杉矶101附近哪里比较慢", "101", "2012-05-13"]:
+                data = post(q, "release-check")
+        self.assertEqual(data["result"]["matches"][0]["sensor_id"], "764858")
         self.assertTrue(data["result_id"])
+        self.assertTrue(data["trace"]["model_judged"])
 
     @patch("engine.llm_client.OpenAI")
     def test_deepseek_json_only(self, factory):
@@ -353,21 +429,23 @@ class Release(unittest.TestCase):
         self.assertEqual(out["result"]["road"], "101")
 
     def test_direct_tools_isolated_from_model(self):
-        """A2 契约变更（2026-12-21）：带模型时理解权交模型；模型超时时
-        必须降级到确定性路径且结果正确。业务断言全部保留，验证更强的行为。
-        """
+        """Explicit offline direct tools still work. Timeout never starts a new query."""
+        qs = ["洛杉矶101附近哪里比较慢","101","5月13日","那5月14日呢"]
+        for q in qs:
+            out = self.agent.answer(q, session_id="same")
+        self.assertEqual(out["result"]["road"], "101")
+        self.assertEqual(out["result"]["date"], "2012-05-14")
+        point = self.agent.answer("这个点的速度曲线", session_id="same")
+        self.assertEqual(point["result"]["sensor_id"], "768066")
         self.agent.llm = Mock()
         self.agent.llm.chat_json.side_effect = TimeoutError("timeout")
         with patch.dict(os.environ, REQUIRE_MODEL="1"):
-            for q in ["洛杉矶101附近哪里比较慢","101","5月13日","那5月14日呢"]:
-                out = self.agent.answer(q, session_id="same")
-            self.assertEqual(out["result"]["road"], "101")
-            self.assertEqual(out["result"]["date"], "2012-05-14")
-            point = self.agent.answer("这个点的速度曲线", session_id="same")
-            self.assertEqual(point["result"]["sensor_id"], "768066")
-            # 新契约：模型超时被记录，但确定性路径仍给出正确结果（上面三条断言）
+            for q in qs + ["这个点的速度曲线", "你好", "这条路的速度曲线"]:
+                out = self.agent.answer(q, session_id="other")
+                self.assertEqual(out["trace"]["fault_type"], "timeout")
+                self.assertFalse(out["trace"]["query_executed"])
+                self.assertFalse(out.get("actions"))
             self.assertEqual(self.agent.answer("你好")["via"], "model_unavailable")
-            self.assertFalse(self.agent.answer("这条路的速度曲线", session_id="other")["trace"]["query_executed"])
 
     def test_no_silent_widening(self):
         for scope in ["传感器12345", "405", "传感器999999"]:

@@ -4,11 +4,14 @@ from decimal import Decimal
 
 from engine.turn_plan import Layout
 
+# The international mile is exactly 1,609.344 metres. The ledger stays in mph.
+_KM_PER_MILE = Decimal("1.609344")
+
 LABELS = {
     "sensor": ("编号", "Sensor", "Mã cảm biến"),
     "day": ("日期", "Date", "Ngày"),
     "hours": ("时段", "Hours", "Giờ"),
-    "speed": ("均速 (mph)", "Speed (mph)", "Tốc độ (mph)"),
+    "speed": ("均速", "Speed", "Tốc độ"),
     "count": ("样本", "Readings", "Số mẫu"),
     "w1": ("W1 均值", "W1 mean", "TB W1"),
     "w0": ("W0 均值", "W0 mean", "TB W0"),
@@ -23,12 +26,14 @@ def local(lang, zh, en, vi):
     return {"zh": zh, "en": en, "vi": vi}[lang]
 
 
-def value(row, key, digits):
+def value(row, key, digits, speed_unit=None):
     v = row.get(key)
     if v is None:
         raise ValueError("unavailable column")
     if key not in ("w1", "w0", "paired_w0", "paired_w1", "delta", "speed"):
         return str(v)
+    if key == "speed" and speed_unit == "km/h":
+        v = Decimal(str(v)) * _KM_PER_MILE
     if digits is None:
         digits = {"speed": 2, "delta": 4}.get(key, 3)
     return format(v, ("+" if key == "delta" else "") + f".{digits}f")
@@ -42,16 +47,18 @@ def gap(a, b, key, layout, lang, *, signed=False):
         )
 
     diff = number(a) - number(b)
+    if key == "speed" and layout.speed_unit == "km/h":
+        diff *= _KM_PER_MILE
     places = layout.digits if layout.digits is not None else 4
     amount = diff if signed else abs(diff)
     text = format(amount, ("+" if layout.show_sign else "") + f".{places}f")
-    unit = " mph" if key == "speed" else ""
+    unit = " " + (layout.speed_unit or "mph") if key == "speed" else ""
     if layout.style == "value" or signed or layout.with_unit:
-        return text + (unit if layout.with_unit else "")
+        return text + (unit if layout.with_unit or layout.speed_unit else "")
     return local(lang, "相差 ", "Difference: ", "Chênh lệch: ") + text + unit
 
 
-def explain(row, lang, focus="method"):
+def explain(row, lang, focus="method", *, speed_unit=None):
     if focus == "missing_slots":
         # A single unpaired slot can be absent in both weeks. Count pairs
         # from the join and timestamps from each week's missing observations.
@@ -74,7 +81,8 @@ def explain(row, lang, focus="method"):
                 "Mean over valid speed readings, excluding missing values.",
                 "Trung bình các quan sát hợp lệ, bỏ qua dữ liệu thiếu.",
             )
-            return f"{subject} · {row['day']} {row['hours']} · {row['speed']:.2f} mph · n={row['count']}\n{note}"
+            speed = value(row, "speed", 2, speed_unit)
+            return f"{subject} · {row['day']} {row['hours']} · {speed} {speed_unit or 'mph'} · n={row['count']}\n{note}"
         return (
             local(lang, "有效观测数", "Valid readings", "Số mẫu hợp lệ")
             + f" · {row['count']}"
@@ -125,8 +133,19 @@ def project(rows, metric, layout: Layout, lang, *, start_only=None):
     # rankings on their own valid samples, including when reading old cards.
     if metric == "delta":
         cols = ["paired_" + key if key in ("w0", "w1") else key for key in cols]
-    headers = layout.labels or [local(lang, *LABELS[key]) for key in cols]
-    values = [[value(row, key, layout.digits) for key in cols] for row in rows]
+    headers = list(layout.labels) or [local(lang, *LABELS[key]) for key in cols]
+    values = [[value(row, key, layout.digits, layout.speed_unit) for key in cols] for row in rows]
+    plain = layout.style in ("value", "lines") or "separator" in layout.model_fields_set
+    if "speed" in cols and (not layout.labels or layout.speed_unit or layout.with_unit):
+        index = cols.index("speed")
+        unit = layout.speed_unit or "mph"
+        # A free-form heading cannot change the unit of a measured value.
+        headers[index] = local(lang, *LABELS["speed"])
+        if layout.style == "table":
+            headers[index] += f" ({unit})"
+        elif not plain or layout.with_unit or layout.speed_unit:
+            for line in values:
+                line[index] += " " + unit
     if start_only is None:
         start_only = layout.hour_label == "start"
     if start_only and "hours" in cols:
@@ -135,20 +154,15 @@ def project(rows, metric, layout: Layout, lang, *, start_only=None):
             headers[index] = local(lang, "起始时间", "Start time", "Giờ bắt đầu")
         for line in values:
             line[index] = line[index].split("–", 1)[0]
-    if any(len(h) > 32 or any(c in h for c in "\r\n|<>[]") for h in headers):
+    if any(len(h) > 32 or any(c in h for c in "\r\n|<>[]") for h in [*layout.labels, *headers]):
         raise ValueError("unsafe label")
     if layout.style == "table":
         return "\n".join(
             "| " + " | ".join(line) + " |"
             for line in [headers, ["---"] * len(cols), *values]
         )
-    if layout.style in ("value", "lines") or "separator" in layout.model_fields_set:
+    if plain:
         return layout.row_separator.join(layout.separator.join(line) for line in values)
-    if metric == "speed" and "speed" in cols and not layout.labels:
-        index = cols.index("speed")
-        headers[index] = headers[index].replace(" (mph)", "")
-        for line in values:
-            line[index] += " mph"
     return (" / " if layout.style == "sentence" else "\n\n").join(
         " · ".join(f"{h} {v}" for h, v in zip(headers, line)) for line in values
     )
@@ -179,7 +193,7 @@ def comparison(rows, metric, layout, lang):
         )
     summary = f"{rows[index][identity]} {label}"
     if layout.with_gap:
-        summary += " · " + gap(a, b, metric, Layout(digits=layout.digits), lang)
+        summary += " · " + gap(a, b, metric, Layout(digits=layout.digits, speed_unit=layout.speed_unit), lang)
     return summary
 
 
@@ -264,11 +278,11 @@ def narrative(state, rows, scopes, metric, layout):
                 if field == "sensor" and not row.get("sensor"):
                     cells.append(local(lang, "全网", "Network", "Toàn mạng"))
                     continue
-                rendered = value(row, field, layout.digits)
+                rendered = value(row, field, layout.digits, layout.speed_unit)
                 if field == "hours" and layout.hour_label == "start":
                     rendered = rendered.split("–", 1)[0]
                 elif field == "speed":
-                    rendered = local(lang, "均速 ", "mean speed ", "tốc độ trung bình ") + rendered + " mph"
+                    rendered = local(lang, "均速 ", "mean speed ", "tốc độ trung bình ") + rendered + " " + (layout.speed_unit or "mph")
                 elif field == "count":
                     rendered = local(lang, "有效读数 ", "valid readings ", "số mẫu hợp lệ ") + rendered
                 elif field == "sensor":

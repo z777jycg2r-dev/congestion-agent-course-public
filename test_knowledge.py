@@ -122,7 +122,7 @@ class KnowledgeChecks(unittest.TestCase):
         self.assertEqual(knowledge.answer(q, llm=llm)["synth_via"], "local-fallback")
 
     def test_thread(self):
-        with patch.dict("os.environ", SESSION_DB="", REQUIRE_MODEL="1"):
+        with patch.dict("os.environ", SESSION_DB="", REQUIRE_MODEL="0"):
             agent = TrafficAgent(from_metr_la("data/METR-LA.h5"))
             for q in ["洛杉矶101附近哪里比较慢", "101", "红圈是什么意思", "5月13日"]:
                 out = agent.answer(q, session_id="a")

@@ -42,7 +42,7 @@ def agent(*plans, last=None):
 @pytest.mark.parametrize(
     "op",
     [
-        {"intent_type": "clarify"},
+        {"intent_type": "clarify", "tool": "dashboard_stats"},
         {
             "intent_type": "query_tool",
             "tool": "dashboard_stats",
@@ -52,8 +52,10 @@ def agent(*plans, last=None):
     ],
 )
 def test_missing_subgoals_are_completed(op):
-    a = agent(op)
+    a = agent(op, plan(BOTH))
     out = run_unified(a, Q)
+    if op["intent_type"] == "clarify":
+        assert out["trace"]["planner_attempts"] == 2
     t, r = out["trace"], out["result"]
     assert t["completed"] == t["requested"] == 2
     assert t["graph_nodes"].count("verify_task") == 2
@@ -145,4 +147,13 @@ def test_insufficient_data_keeps_last_card():
     assert out["trace"]["task_status"] == "insufficient"
     assert out["trace"]["completed"] == 1
     assert "ranked_days" not in out["result"]
+    a._fire_exec.assert_not_called()
+
+def test_unbound_clarification_cannot_authorize_subtasks():
+    a = agent({"intent_type": "clarify"})
+    a._unified_dispatch.return_value = dict(answer="请确认条件", tool="general",
+                                            result={"needs_user": True}, trace={"query_executed": False})
+    out = run_unified(a, Q)
+    assert not out.get("actions") and not out["trace"]["query_executed"]
+    assert "execute_task" not in out["trace"]["graph_nodes"]
     a._fire_exec.assert_not_called()

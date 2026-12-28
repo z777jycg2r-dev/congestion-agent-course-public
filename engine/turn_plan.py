@@ -115,6 +115,7 @@ class Layout(Contract):
     boolean_only: bool = False
     show_sign: bool = False
     with_unit: bool = False
+    speed_unit: Literal["mph", "km/h"] | None = None
     sort_by: Literal["time", "sensor", "value"] | None = None
     row_separator: Literal["\n", ",", ", ", " ", " / "] = "\n"
     summary: Literal["higher", "lower"] | None = None
@@ -632,6 +633,8 @@ class Request(Contract):
         "export",
         "missing_slots",
         "capabilities",
+        "forecast",
+        "export_chat",
         "revise",
     ]
     format: (
@@ -653,6 +656,17 @@ class Request(Contract):
     answer: Literal["number", "one_sentence", "yes_no", "timestamps", "normal"] = (
         "normal"
     )
+    # Sparse fields on the existing Pydantic boundary. Unset options stay
+    # absent, so a follow-up can inherit the last verified computation.
+    speed_unit: Literal["mph", "km/h"] | None = None
+    response: str | None = Field(default=None, max_length=2000)
+    focus_tools: list[str] = Field(default_factory=list, max_length=16)
+    item_limit: int | None = Field(default=None, ge=1, le=12)
+    list_requested: StrictBool = False
+    road_id: Sensor | None = None
+    horizon_min: StrictInt | None = None
+    model_version: Literal["persistent", "hist_mean"] | None = None
+    view: Literal["forecast_trace", "forecast_metrics", "none"] | None = None
     unit_quote: str | None = Field(default=None, max_length=100)
     operation: Literal["subtract", "gap"] | None = None
     sign: bool = False
@@ -719,18 +733,29 @@ class Request(Contract):
             return {"intent_type": "road_week", "road": plan}
         if self.task in ("data", "other", "map_target", "map_ability"):
             return None
-        if self.task == "capabilities":
+        if self.task == "export_chat":
+            return {"intent_type": "meta_export"}
+        if self.task == "forecast":
             return {
-                "intent_type": "scope_answer",
-                "topic": "capabilities",
-                "format": self.format or "numbered",
-                "confidence": 0.98,
+                "intent_type": "query_tool", "tool": "predict_traffic",
+                "params": self.model_dump(exclude_none=True, include={
+                    "road_id", "horizon_min", "model_version", "view"
+                }),
+            }
+        if self.task in ("capabilities", "export_help"):
+            return {
+                "intent_type": "scope_answer", "topic": "capabilities",
+                "format": self.format or ("numbered" if self.list_requested else "auto"),
+                "list_requested": self.list_requested,
+                "focus_tools": self.focus_tools, "item_limit": self.item_limit,
+                "response": self.response or "",
             }
         if self.task == "revise":
             return {
                 "intent_type": "revise_reply",
                 "format": self.format or "auto",
-                "confidence": 0.98,
+                "focus_tools": self.focus_tools, "item_limit": self.item_limit,
+                "response": self.response or "",
             }
         if self.task == "missing_slots":
             return {"turn": {"op": "explain", "focus": self.task}}
@@ -796,6 +821,12 @@ class Request(Contract):
         # A veto grants no action. If both passes left the reply undefined,
         # resolve only the remaining read-only projection, never the action.
         ui = t.get("ui") or {}
+        # A query and a view consultation have incompatible deliverables.
+        # Keep only the data request when independently grounded in the text.
+        if (self.task == "data" and op in ("query", "edit")
+                and isinstance(ui, dict) and ui.get("mode") == "ask"
+                and resolve_reply and resolve_reply(question) in ("fields", "number")):
+            t.pop("ui")
         veto = op == "ui" and isinstance(ui, dict) and ui.get("mode") == "forbid"
         answer = self.answer
         if (
@@ -819,6 +850,12 @@ class Request(Contract):
                 if scalar or (resolve_reply and resolve_reply(question) == "number"):
                     layout["columns"] = []
                     layout["labels"] = []
+        # Selecting an extremum returns its location and value. Reducing
+        # it to a scalar requires the semantic pass or an explicit quotation.
+        if (t.get("stat") and layout.get("style") == "value" and answer != "number"
+                and not (str(layout.get("value_quote") or "").strip()
+                         and str(layout["value_quote"]) in question)):
+            layout.pop("style")
         if op in ("gap", "subtract"):
             if self.operation:
                 t["op"] = self.operation
@@ -867,6 +904,8 @@ class Request(Contract):
                 layout["row_separator"] = {"comma": ",", "space": " ", "lines": "\n"}[
                     self.join
                 ]
+        if self.speed_unit:
+            layout.update(speed_unit=self.speed_unit, with_unit=True)
         t["layout"] = layout
         return {"turn": t}
 
@@ -876,16 +915,16 @@ task 必选一个：
 knowledge 独立概念定义、交通专业知识、比较知识库概念。对已有道路周分析解释算法、证据、原因或建议仍用road_week。
 navigate 仅用于明确命令进入页面且无任何数据条件，target为dashboard(分析看板)或map(街道地图首页)。要求打开看板看全网概况也是导航。要在图上标记已有查询、指定日期/时段、附带条件或要求取数则用data。禁止、咨询、撤销、假设不算导航。
 road_week 按道路分组的历史速度、周变化、拥堵恶化、在哪个小时最明显、疏导处理或引用该分析。先区分度量和实体粒度。以mph计的跨周速度损失只能由road_week提供，不论是道路、路旁站群、若干测点一组或区域性排名。data只提供单日实测速度或单个传感器的W0/W1指数点变化，禁止用指数替代速度。仅在road对象中填周参数。
-interpretation 只读解释测点观测的含义、适用范围或证据局限，包括对更大范围、成因、其他指标的推论是否成立。无需填入结论、数字或运算。要求实际取数、做差或核算仍用data。
+interpretation 只读解释已有测点观测的含义、适用范围或证据局限，包括对更大范围、成因、其他指标的推论是否成立。无需填入结论、数字或运算。要求实际取数、做差或核算仍用data。
 data 查询、修改、比较、解释数据、排版、翻译整份数据答复、实际执行地图看板（包括满足条件时执行）、排名或其他分析。
 coverage 只问历史速度的起止日期或改写这两个日期，美式月/日/年用format=mdy。
 missing_slots 询问当前测点周数据缺少的配对数或缺失时间及相关配对热图。sample_size 询问当前分析样本量。realtime 只问能否获取实时路况。
 previous_user 严格逐字重复用户上句。availability 问数据有无、缺测原因或请确认你理解的日期/时间/对象。
 translation 翻译引号里的单独短语，给translation译文。dashboard_scope 询问看板展示范围或假如打开会怎样。
 map_target 只问将定位哪里/编号/何时/参数，即使还说不要导航也要答出目标。map_ability 只问能否开地图。
-export 要求实际导出单个结果（format=csv或json），日期是结果限定，禁止开图不等于禁止导出。export_help 询问怎样导出CSV不实际执行。
-other 其余，包括闲聊、资料、导出会话、现有功能和能力介绍。
-以下字段只依据当前要求，未要求就省略。answer=number只要数字(即使问的是多少mph)，one_sentence单句，yes_no只答是非，timestamps只要时间戳。unit_quote=逐字引用明确要求附带单位的短语，仅问多少mph不填。operation=subtract仅有明确减法顺序时，普通相差多少、比其慢多少均用gap绝对差，sign=true显式正负号。winner=higher或lower仅要求指出谁更快/慢，不用于单纯排名或笼统比较。include_difference=true要求同时列差值。sort_by=time或sensor只用于按时间或编号排序。join=comma多条用英文逗号连接，space空格，lines每行一条。pick=正整数指修改时只取之前列表中的第几个，-1表示末个，前者取1。selected=true仅当修改时间等条件仍锁定此前选出的多个测点（不能重新排名）。excluded_quotes数组逐字摘录被明确否定的旧日期、测点或时段，必须连同否定词，不要收录界面操作。"""
+export 要求实际导出单个结果（format=csv或json），日期是结果限定，禁止开图不等于禁止导出。导出咨询和使用说明属于 capabilities，保留对话和单卡的区别。
+other 其余，包括闲聊、资料。
+实际数值请求明确要求速度单位时用 speed_unit="km/h" 或 "mph"，只填目标单位。以下字段只依据当前要求，未要求就省略。answer=number只要数字(即使问的是多少mph)，one_sentence单句，yes_no只答是非，timestamps只要时间戳。unit_quote=逐字引用明确要求附带单位的短语，仅问多少mph不填。operation=subtract仅有明确减法顺序时，普通相差多少、比其慢多少均用gap绝对差，sign=true显式正负号。winner=higher或lower仅要求指出谁更快/慢，不用于单纯排名或笼统比较。include_difference=true要求同时列差值。sort_by=time或sensor只用于按时间或编号排序。join=comma多条用英文逗号连接，space空格，lines每行一条。pick=正整数指修改时只取之前列表中的第几个，-1表示末个，前者取1。selected=true仅当修改时间等条件仍锁定此前选出的多个测点（不能重新排名）。excluded_quotes数组逐字摘录被明确否定的旧日期、测点或时段，必须连同否定词，不要收录界面操作。"""
 SENSOR_EXAMPLES = """
 判定对象只有最后一条用户消息。少填，禁止想当然。除前述道路周分析和知识解释外，查询具体日期、日期偏移、指定测点、更改日期/时段、排名、比较和差值用task=data。除非问题在询问整个数据集的边界，不能用coverage。条件开图不是看板范围。不要擅自决定任何顺序/单位/格式。以下为协议用例：
 问：Only timestamps please. 答：{"request":{"task":"data","answer":"timestamps"}}
@@ -960,8 +999,8 @@ def domain_prompt(weekly, metric):
             "若要判断子集与原统计的关系，用 relation，不再指定新的筛选。"
         )
     return (
-        """你是交通分析对话的语义规划器。仅输出 JSON。当前有已核实的道路周比较结果。用户继续追问、纠错、切换路名或排名、谈措施和成因、要求数据证据、调整时间条件及表达方式时保持该任务。输出 request 对象，task=road_week，road 至少包含 mode、scope_intent 和 sections。禁止复制历史筛选或擅改时段。
-询问路名/路组由哪些测点组成（即使路名是数字）属于road_week解释，需选对应榜的路，禁止转data。追问建议的来源、质疑或复述都要保留advice和按需的delivery.cite。只有明确更换分析对象才选择其他task，并只输出相应task：
+        """你是交通分析对话的语义规划器。仅输出 JSON。当前有已核实的道路周比较结果，仅用于解析引用。用户继续追问、纠错、切换路名或排名、谈措施和成因、要求数据证据、调整时间条件及表达方式时保持该任务。输出 request 对象，task=road_week，road 至少包含 mode、scope_intent 和 sections。禁止复制历史筛选或擅改时段。
+询问路名/路组由哪些测点组成（即使路名是数字）属于road_week解释，需选对应榜的路，禁止转data。追问建议的来源、质疑或复述都要保留advice和按需的delivery.cite。切换目标时选择相应task。咨询产品功能和操作说明独立于历史任务。
 data=另查指定六位数测点的实测数据、另算指数或有数据目标的地图/导出等操作。map_ability=咨询地图。dashboard_scope=询问看板范围。navigate=明确立即跳转到独立页面，并在request写target=dashboard或map，不含数据目标、假设、引用、条件、否定。other=闲聊等或其他操作。knowledge=独立知识问题。禁止跳页的分析问题仍属road_week。
 """
         + ROAD_PROTOCOL

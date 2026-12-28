@@ -18,7 +18,10 @@ def plan(order, **kwargs):
 @pytest.fixture(scope="module")
 def agent():
     model = Mock()
-    model.chat_json.return_value = dict(intent="data_query", has_date=False)
+    # The real graph accepts a typed plan. Unknown envelopes must not
+    # initiate an unplanned road lookup on a failed model turn.
+    model.chat_json.return_value = dict(intent_type="query_tool", tool="dashboard_stats",
+                                        params={"metric": "daily"}, confidence=.99)
     return TrafficAgent(from_metr_la("data/METR-LA.h5"), llm=model)
 
 

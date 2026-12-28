@@ -47,7 +47,7 @@ def _target(product):
     return "map" if product == "hourly_map" else "dashboard"
 
 
-def select(state, goal, raw):
+def select(state, goal, raw, *, daily_map=False):
     agent = state["agent"]
     context = getattr(getattr(agent, "_local", None), "action_context", None) or {}
     if (getattr(getattr(agent, "ds", None), "source", None) != "METR-LA"
@@ -70,7 +70,7 @@ def select(state, goal, raw):
     if not day or day.isoformat() not in dashboard_data.daily()["days"]:
         raise ValueError("unavailable day")
     if goal.product == "hourly_map":
-        if not hours or hours[1] != hours[0] + 1:
+        if (not hours and not daily_map) or (hours and hours[1] != hours[0] + 1):
             raise ValueError("one full hour required")
         if sensor and sensor not in dashboard_data.daily()["sensors"]:
             raise ValueError("unknown sensor")
@@ -80,6 +80,10 @@ def select(state, goal, raw):
                      sensor=sensor, version=agent.ds.version)
 
 
+MAP_LEGEND = ("可查看单日地图上的测点小时均速，缺测点为灰色。",
+    "The daily map shows hourly sensor speeds. Missing readings are gray.",
+    "Bản đồ ngày hiển thị tốc độ trung bình giờ. Điểm thiếu dữ liệu có màu xám.")
+
 def _consult(selection, lang):
     from engine.turn_view import local
     label = str(selection.day)
@@ -87,9 +91,7 @@ def _consult(selection, lang):
         label += f" {selection.hour:02}:00"
         if selection.sensor:
             label += " · " + selection.sensor
-        detail = local(lang, "可查看单日地图上的测点小时均速，缺测点为灰色。",
-                       "The daily map shows hourly sensor speeds. Missing readings are gray.",
-                       "Bản đồ ngày hiển thị tốc độ trung bình giờ. Điểm thiếu dữ liệu có màu xám.")
+        detail = local(lang, *MAP_LEGEND)
     else:
         detail = local(lang, "可查看全网全天的分析看板。", "The dashboard covers the whole network for that day.",
                        "Bảng phân tích hiển thị toàn mạng trong ngày này.")
@@ -130,6 +132,7 @@ def bind(state, candidate, reasons):
     kind = candidate.get("intent_type")
     explicit = kind == "view_goal"
     raw = None
+    mixed = None
     if explicit:
         try:
             goal = ViewGoal.model_validate(candidate.get("goal"))
@@ -138,7 +141,7 @@ def bind(state, candidate, reasons):
     else:
         # Adapters for prior planner protocols. Only lower an unambiguous,
         # complete network map, preserving all other scoped plans as written.
-        if not getattr(state.get("scope"), "start", None):
+        if kind != "structured_turn" and not getattr(state.get("scope"), "start", None):
             return None
         mode = "execute"
         if kind == "navigate":
@@ -154,8 +157,23 @@ def bind(state, candidate, reasons):
                 plan = Turn.model_validate(candidate.get("turn"))
             except ValueError:
                 return None
-            if (plan.op != "ui" or plan.ui.target != "map" or plan.ui.mode not in ("ask","execute")
+            if plan.op == "query" and plan.ui.mode == "execute":
+                # A view's coordinates and metric do not prove that the user
+                # wants a separate measurement. Bind the requested deliverable
+                # first. Ambiguous projections use the existing quoted reader.
+                request = state.get("delivery_request")
+                if (request and request.task == "data"
+                        and (request.answer in ("number", "timestamps") or request.speed_unit)):
+                    return None
+                raw = query_scope.extract(state["question"], bind_clock=True, bind_view=True)
+                if raw.mean or raw.site_count or raw.rank_count:
+                    from engine.intent_planner import _readonly_reply
+                    if _readonly_reply(state["agent"].llm, state["question"]) in ("number", "fields"):
+                        return None
+                mixed = plan
+            elif (plan.op != "ui" or plan.ui.target != "map" or plan.ui.mode not in ("ask","execute")
                     or plan.ui.detail == "cancel"
+                    or not getattr(state.get("scope"), "start", None)
                     or plan.model_dump(exclude_defaults=True, exclude={"op","ui"})
                     or plan.ui.model_dump(exclude_defaults=True, exclude={"mode","target","day","detail"})
                     or plan.ui.day not in (None,state["scope"].start)):
@@ -163,11 +181,13 @@ def bind(state, candidate, reasons):
             mode = plan.ui.mode
         else:
             return None
-        raw = query_scope.extract(state["question"], bind_clock=True, bind_view=True)
-        if (not raw.hours or not raw.start or raw.start != raw.end
-                or raw.model_dump(exclude_defaults=True, exclude={"start","end","hours"})):
-            return None
-        goal = ViewGoal(task="view", product="hourly_map", mode=mode)
+        if mixed is None:
+            raw = query_scope.extract(state["question"], bind_clock=True, bind_view=True)
+            if (not raw.hours or not raw.start or raw.start != raw.end
+                    or raw.model_dump(exclude_defaults=True, exclude={"start","end","hours"})):
+                return None
+        product = "daily_dashboard" if mixed and mixed.ui.target == "dashboard" else "hourly_map"
+        goal = ViewGoal(task="view", product=product, mode=mode)
     try:
         raw = raw or query_scope.extract(state["question"], bind_clock=True, bind_view=True)
         question = _ranking_question(state, goal, raw)
@@ -176,7 +196,17 @@ def bind(state, candidate, reasons):
             # reusable day/hour consultation can come from a ranking.
             reasons.append("weekly_map_scope")
             return {"turn": question, "validated": candidate, "error": None}
-        selection = select(state, goal, raw)
+        selection = select(state, goal, raw, daily_map=mixed is not None)
+        if mixed:
+            # A grant for one location must never release a ranking or another slice.
+            query = mixed.change.resolve()
+            if (query.day != selection.day or query.hours != raw.hours
+                    or query.sensor != selection.sensor or query.sensors
+                    or query.group != ("sensors" if selection.sensor else "network")
+                    or mixed.ui.day not in (None, selection.day)
+                    or mixed.ui.sensor not in (None, selection.sensor)
+                    or mixed.ui.position or mixed.subjects or mixed.cohort == "selected"):
+                raise ValueError("view and query differ")
     except ValueError:
         reasons.append("unbound_view")
         if (state.get("attempts") == 1 and explicit and goal.source == "explicit"
@@ -192,17 +222,20 @@ def bind(state, candidate, reasons):
     if goal.mode == "ask":
         return {"output":_consult(selection,state["lang"]), "validated":candidate, "error":None}
     confirmation = {}
-    if goal.source == "consultation":
+    if goal.mode == "execute":
         target = _target(goal.product)
         action = action_plan.VIEW_ACTIONS[target]
         ref = selection.model_dump(mode="json",exclude={"version"})
         command = dict(type=action,date=ref["day"],hour=ref["hour"],sensor_id=ref["sensor"])
         if not action_plan.authorized(state["agent"].llm,state["question"],action,
-                                      geographic=target=="map", command=command, consultation=ref):
+                                      geographic=target=="map", command=command,
+                                      consultation=ref if goal.source=="consultation" else None):
             reasons.append("consultation_not_confirmed")
             return {"output":action_plan.declined_view(state["lang"],candidate,needs_binding=True),
                     "error":None}
         confirmation["confirmed_action"] = action
+    if mixed:
+        return {**confirmation, "turn":mixed, "validated":candidate, "error":None}
     change = dict(metric="speed",day=selection.day,group="network")
     if selection.hour is not None:
         change["hours"] = [selection.hour,selection.hour+1]

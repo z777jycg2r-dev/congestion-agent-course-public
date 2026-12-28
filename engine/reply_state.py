@@ -30,6 +30,8 @@ class Presentation(BaseModel):
     ] = "auto"
     item_limit: int | None = Field(default=None, ge=1, le=12)
     focus_tools: list[str] = Field(default_factory=list, max_length=16)
+    # Old plans did not distinguish a menu from a formatted explanation.
+    list_requested: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("format", mode="before")
     @classmethod
@@ -111,7 +113,9 @@ def descriptor(out):
         "topic": plan.get("topic") or (r.get("field") if kind == "information" else None) or "auto",
         "truncated": len(out.get("answer") or "") > MAX_TEXT,
         "listed_tools": r.get("listed_tools", []),
+        **{k: r[k] for k in ("list_requested", "focus_tools") if k in r},
         "substantive": kind not in ("model_unavailable", "intent_clarify")
+        and not (kind == "dataset_scope" and t.get("composition") == "fallback")
         and (
             kind not in ("system_runtime", "conversation")
             or plan.get("topic") in ("architecture", "language", "identity", "coverage")
@@ -155,7 +159,8 @@ def planner_context(state):
     def describe(reply):
         return {
             k: reply[k]
-            for k in ("kind", "lang", "topic", "format", "truncated")
+            for k in ("kind", "lang", "topic", "format", "truncated",
+                      "list_requested", "listed_tools", "focus_tools")
             if k in reply
         }
 

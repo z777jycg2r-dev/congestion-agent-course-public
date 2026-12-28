@@ -576,15 +576,18 @@ if (selectedDataset) {
   defaultButton.hidden = false;
 }
 defaultButton.onclick = () => {
+  uploadLifetime.abort();
   sessionStorage.removeItem(datasetKey);
   sessionStorage.removeItem('congRoadDraft');sessionStorage.removeItem('congSid');
   location.reload();
 };
 /* 上传：CSV/数据文件可作为当前数据集；其余文件仅作为本次会话的参考附件（见 attachedFiles）。 */
-var attachedFiles=[];
+var attachedFiles=[],DIAG_JS_ERRORS=[];
+let uploadLifetime=new AbortController();
 async function uploadFiles(files){
   var fileList=Array.from(files||[]);
-  if(!fileList.length)return;
+  if(!fileList.length||switchingThread||uploadInput.disabled||uploadLifetime.signal.aborted)return;
+  const owner=SESSION_ID, {signal}=uploadLifetime;
   const file=fileList[0];
   const isData=/\.csv$/i.test(file.name);
   if(!isData){
@@ -593,8 +596,10 @@ async function uploadFiles(files){
     if(/\.(json|txt|md|log)$/i.test(file.name)){
       try{info.preview=(await file.text()).slice(0,4000);}catch(e){}
     }
+    // File.text() cannot be cancelled. A return to the same thread is a new visit.
+    if(signal.aborted||owner!==SESSION_ID)return;
     attachedFiles.push(info);
-    uploadStatus.textContent=file.name+' · 已添加为参考文件（共 '+attachedFiles.length+' 个）';
+    uploadStatus.textContent=file.name+' · '+threadLabel('附件数','Attachments','Tệp đính kèm')+' '+attachedFiles.length;
     return;
   }
   uploadInput.disabled = true;
@@ -602,8 +607,9 @@ async function uploadFiles(files){
   try {
     const body = new FormData();
     body.append('file', file);
-    const response = await fetch('/api/upload', {method:'POST', body});
+    const response = await fetch('/api/upload', {method:'POST', body, signal});
     const data = await response.json();
+    if(signal.aborted||owner!==SESSION_ID)return;
     if (!response.ok) throw Error(data.error || '上传失败');
     const report = data.report;
     const label = file.name + ' · 接收 ' + report.rows_accepted + ' 行，丢弃 ' + report.rows_dropped + ' 行';
@@ -615,8 +621,10 @@ async function uploadFiles(files){
       const details = report.errors.slice(0, 10).map(e => '第 '+e.line+' 行：'+e.reason);
       alert(label+'\n'+details.join('\n'));
     }
+    uploadLifetime.abort();
     location.reload();
   } catch (err) {
+    if(signal.aborted||owner!==SESSION_ID)return;
     uploadStatus.textContent = (selectedDataset ? selectedDataset.label+' · ' : '') + err.message;
     uploadInput.value = '';
     uploadInput.disabled = false;
@@ -1195,7 +1203,10 @@ function renderResult(tool,r){
   }
   else if(tool==='predict_traffic'){
     const e=r.test_error||{};
-    h+='<div class="res"><div class="res-h">短时预测基线<span>'+num(r.horizon_min||15,0)+'min · 持久值</span></div><div class="res-b">'+
+    const method=r.model_version==='hist_mean'?threadLabel('历史均值','Historical mean','Trung bình lịch sử'):
+      r.model_version==='persistent'?threadLabel('持续值','Persistence','Duy trì'):r.model_version||'—';
+    h+='<div class="res"><div class="res-h">'+threadLabel('短时预测基线','Short-term forecast baseline','Dự báo ngắn hạn cơ sở')+
+      '<span>'+num(r.horizon_min||15,0)+' min · '+esc(method)+'</span></div><div class="res-b">'+
       '<div class="grid3"><div class="kpi"><div class="n blue">'+num(e.MAE,4)+'</div><div class="l">MAE（指数单位）</div></div>'+
       '<div class="kpi"><div class="n blue">'+num(e.RMSE,4)+'</div><div class="l">RMSE</div></div>'+
       '<div class="kpi"><div class="n green">'+num(e.n,0)+'</div><div class="l">测试样本</div></div></div>'+
@@ -1878,11 +1889,10 @@ function exportAll(){
     generated_at:new Date().toISOString(),n_turns:turns.length,turns:turns},null,2),
     'application/json');
 }
-/* 每次提问后自动导出诊断包（无需按钮）：整场对话 + 意图/结果/trace + 附件 + JS 错误，
-   供离线分析问题。文件名含轮次与时间戳，便于对照。 */
-var DIAG_JS_ERRORS=[];
+/* 仅由手动导出诊断或本轮授权的整段会话动作调用。 */
 window.addEventListener('error',function(e){DIAG_JS_ERRORS.push({msg:String(e.message),src:e.filename,line:e.lineno,at:new Date().toISOString()});});
-function autoDiagnose(){
+function autoDiagnose(files=attachedFiles){
+  if(switchingThread||uploadLifetime.signal.aborted)return;
   try{
     var turns=HISTORY.map(function(x,i){var d=x.d||{};
       return {n:i+1,q:x.q,display_q:x.dq,answer:d.answer,tool:d.tool||null,via:d.via||null,
@@ -1897,7 +1907,7 @@ function autoDiagnose(){
     });
     var payload={kind:'congestion_agent_diagnostics',generated_at:new Date().toISOString(),
       session_id:SESSION_ID,lang:LANG,lang_mode:LANG_MODE,lang_history:_lhist,
-      n_turns:turns.length,turns:turns,attached_files:(attachedFiles||[]),
+      n_turns:turns.length,turns:turns,attached_files:files,
       dataset:(selectedDataset?{id:selectedDataset.id,label:selectedDataset.label}:null),
       js_errors:DIAG_JS_ERRORS,page:{url:location.href,
         // 2026-12-14：原先写死 '7ff353f-i18n'，与真实部署版本脱钩，导致每次复核都
@@ -2008,11 +2018,13 @@ function navigationURL(a){
   }
   return null;
 }
-function applyActionPlan(actions){
-  (actions||[]).forEach(function(a){
+function applyActionPlan(actions,trace,files){
+  if(!Array.isArray(actions)||actions.length!==1||trace?.action_authorized!==true||trace.effect_count!==1)return;
+  actions.forEach(function(a){
     if(!a||!a.type)return;
     if(a.type==='switch_view'){setView(a.target||'agent');return;}
     if(a.type==='export_result'){
+      if(!a.result_id || !['json','csv'].includes(a.format||'json'))return;
       for(var i=EXPORTS.length-1;i>=0;i--){
         const source=EXPORTS[i];
         // Acknowledgements reuse the original card ID, but contain no data.
@@ -2023,14 +2035,17 @@ function applyActionPlan(actions){
       }
       return;
     }
-    if(a.type==='open_map'||a.type==='open_dashboard'){
-      if(!a.action_id || completedActions.has(a.action_id))return;
-      const url=navigationURL(a);
-      if(!url)return;
+    if(a.type==='open_map'||a.type==='open_dashboard'||a.type==='export_chat'){
+      if(typeof a.action_id!=='string'||!a.action_id||completedActions.has(a.action_id))return;
+      const diagnostics=a.type==='export_chat';
+      if(diagnostics && Object.keys(a).some(k=>!['type','action_id'].includes(k)))return;
+      const url=diagnostics?null:navigationURL(a);
+      if(!diagnostics && !url)return;
       completedActions.add(a.action_id);
       if(completedActions.size>128)completedActions.delete(completedActions.values().next().value);
       try{sessionStorage.setItem('traffic.completedActions',JSON.stringify([...completedActions]));}catch(e){}
-      location.href=url;
+      if(diagnostics)autoDiagnose(files);
+      else location.href=url;
     }
   });
 }
@@ -2111,10 +2126,12 @@ function addA(d){
     if(!REPLAY)HISTORY.push({q:PENDING_Q,dq:PENDING_DQ,d:d,lang:uiLang});
     return b;
   }
+  const forecastTextOnly=d.tool==='predict_traffic' && d.trace?.intent_plan?.params?.view==='none';
   ac.innerHTML=body+'<div class="evd map-action">'+mapLinkHTML(d)+'</div>'+
     '<details class="answer-meta"><summary data-noi18n>'+esc(threadLabel('依据与导出','Sources & export','Nguồn và xuất'))+'</summary><div class="evd">'+
-    evdTags(d)+expBtns+'</div>'+evidencePanel(d)+procPanel(d)+'</details>'+renderResult(d.tool,d.result)+follow;
-  if(d.visualizations?.length && window.TCAViz){
+    evdTags(d)+expBtns+'</div>'+evidencePanel(d)+procPanel(d)+'</details>'+
+    (forecastTextOnly?'':renderResult(d.tool,d.result))+follow;
+  if(!forecastTextOnly && d.visualizations?.length && window.TCAViz){
     const holder=document.createElement('div');
     holder.dataset.noi18n='';
     ac.querySelector('.atext').after(holder);
@@ -2348,13 +2365,15 @@ function renderHero(info){
 
 async function ask(q){
   q=q.trim();
-  if(!q||send.disabled||switchingThread||!CURINFO)return;
+  if(!q||send.disabled||switchingThread||!CURINFO||uploadLifetime.signal.aborted)return;
   if(document.body.classList.contains('view-data'))setView('agent');
   var QM=LANG==='en'?Q_EN:(LANG==='vi'?Q_VI:null);
   addQ(q,QM?(QM[q]||q):q);
   t.value='';send.disabled=true;
   const pending=addMsg('a','<div class="acard">'+thinkingHTML()+'</div>').parentNode;
   const controller=new AbortController();
+  const requestSession=SESSION_ID, requestFiles=attachedFiles.slice();
+  const lifetime=uploadLifetime.signal;
   const deadline=setTimeout(()=>controller.abort(),180000);
   const waitNotice=setTimeout(()=>{
     pending.querySelector('.th-say').textContent={
@@ -2365,18 +2384,17 @@ async function ask(q){
   },8000);
   try{
     const requestLanguageRevision=languageRevision;
-    const requestSession=SESSION_ID;
     const response=await fetch(apiURL('/api/ask'),{
       method:'POST',headers:{'Content-Type':'application/json',...datasetHeaders()},signal:controller.signal,
-      body:JSON.stringify({q,dataset_id:selectedDataset?.id,lang:LANG,lang_mode:LANG_MODE,session_id:SESSION_ID,context:currentResultContext(),road_search:roadDraft,
-                           attachments:(attachedFiles||[]).map(function(f){return {name:f.name,size:f.size,preview:f.preview||''};})})
+      body:JSON.stringify({q,dataset_id:selectedDataset?.id,lang:LANG,lang_mode:LANG_MODE,session_id:requestSession,context:currentResultContext(),road_search:roadDraft,
+                           attachments:requestFiles.map(function(f){return {name:f.name,size:f.size,preview:f.preview||''};})})
     });
     if(response.status===409 && (await response.clone().json()).error==='conversation_busy'){
       throw new Error({zh:'上一条消息仍在处理。已保留你的问题，请稍后重试。',en:'Your last message is still processing. Your question has been kept for retry.',vi:'Tin nhắn trước vẫn đang được xử lý. Câu hỏi đã được giữ lại để thử lại.'}[LANG]);
     }
     if(!response.ok)throw new Error('HTTP '+response.status);
     const data=await response.json();
-    if(requestSession!==SESSION_ID || switchingThread){pending.remove();return;}
+    if(requestSession!==SESSION_ID || switchingThread || lifetime.aborted){pending.remove();return;}
     if(selectedDataset && data.dataset_id!==selectedDataset.id)throw Error(threadLabel('数据集已变更，请重新上传。','The dataset changed. Upload it again.','Dữ liệu đã thay đổi. Vui lòng tải lại.'));
     if(data.error)throw new Error(data.error);
     pending.remove();
@@ -2385,9 +2403,6 @@ async function ask(q){
     if(requestLanguageRevision===languageRevision && ['zh','en','vi'].includes(requestedLanguage)){
       setLang(requestedLanguage);
     }
-    // 2026-12-13 按需导出：用户明确说「导出本次对话/历史 json」时（后端 via=meta-export），
-    // 此刻才真正下载一次完整诊断包，而不是每次提问都下载。
-    if(data.via==='meta-export'){autoDiagnose();}
     roadDraft=data.result?.road_search||{};
     try{sessionStorage.setItem('congRoadDraft',JSON.stringify(roadDraft));}catch(e){}
     const card=addA(data);
@@ -2396,10 +2411,11 @@ async function ask(q){
       card.querySelector('.acard').setAttribute('data-result-id',data.result_id);
     }
     await lastSave;
-    if(requestSession===SESSION_ID && !switchingThread)applyActionPlan(data.actions);
-    // 2026-12-13：不再每次提问自动下载诊断 JSON；改为按需导出（结果卡「导出诊断」按钮）。
+    if(requestSession===SESSION_ID && !switchingThread && !controller.signal.aborted && !lifetime.aborted)
+      applyActionPlan(data.actions,data.trace,requestFiles);
   }catch(e){
     pending.remove();
+    if(requestSession!==SESSION_ID || switchingThread || lifetime.aborted)return;
     if(!t.value)t.value=q;
     let message=e.message;
     if(e.name==='AbortError'){

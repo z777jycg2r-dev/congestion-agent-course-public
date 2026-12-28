@@ -242,3 +242,12 @@ def test_changes_require_a_current_selection(ask, lock):
     assert names == (
         ["Glendale Freeway"] if lock else ["Glendale Freeway", "Foothill Freeway"]
     )
+
+
+def test_requested_number_of_peak_hours_does_not_depend_on_road_count(ask):
+    single = ask("第二条路降速最多在哪个时段？", sections=["hours"], ranks=[2])
+    assert "Glendale Freeway" in single["answer"] and "08:00" in single["answer"]
+    assert "09:00–10:00" not in single["answer"]
+    multiple = ask("列出这条路降幅最大的三个小时", sections=["hours"], ranks=[2], hour_limit=3)
+    assert "09:00–10:00" in multiple["answer"] and "18:00–19:00" in multiple["answer"]
+    assert "其他降幅靠前" in multiple["answer"]

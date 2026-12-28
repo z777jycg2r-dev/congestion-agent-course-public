@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 from engine import tools
+from engine.forecast import HORIZONS, METHODS
 from engine.turn_view import local
 
 
@@ -84,17 +85,18 @@ def forecast(state, params):
     model = params.get("model_version", old.get("model_version", "persistent"))
     if (
         type(minutes) is not int
-        or minutes not in (15, 30, 60)
+        or minutes not in HORIZONS
         or scope.start
         or scope.hours
-        or model not in ("persistent", "hist_mean")
+        or model not in METHODS
     ):
         return _forecast_failure(state, "unsupported")
     view = params.get("view", "forecast_metrics")
     if view not in ("forecast_metrics", "forecast_trace", "none"):
         return _forecast_failure(state, "parameters")
     evaluation = tools.evaluate_forecast(
-        agent.ds, rid, trace_horizon=minutes if view == "forecast_trace" else None
+        agent.ds, rid, horizons_min=(minutes,) if view == "none" else HORIZONS,
+        trace_horizon=minutes if view == "forecast_trace" else None,
     )
     result = tools.predict_traffic(agent.ds, rid, minutes, model, evaluation=evaluation)
     error = result.get("test_error")
@@ -106,8 +108,12 @@ def forecast(state, params):
         "Congestion index backtest",
         "Kiểm thử chỉ số ùn tắc",
     )
+    method = local(state["lang"], *{
+        "hist_mean": ("历史同槽均值", "Historical slot mean", "Trung bình lịch sử cùng khung giờ"),
+        "persistent": ("持续值", "Persistence", "Giá trị duy trì"),
+    }[result["model_version"]])
     answer = (
-        f"{title} · {sensor} · {minutes} min · {model}\n"
+        f"{title} · {sensor} · {result['horizon_min']} min · {method} ({result['model_version']})\n"
         f"MAE {error['MAE']} · RMSE {error['RMSE']} · n={error['n']}"
     )
     if view == "forecast_metrics" and params.get("view"):
@@ -128,7 +134,7 @@ def forecast(state, params):
         answer=answer,
         tool="predict_traffic",
         via="forecast",
-        _evaluation=evaluation,
+        **({"_evaluation": evaluation} if view != "none" else {}),
         _forecast_view=view,
         result=result,
         result_id=uuid4().hex,

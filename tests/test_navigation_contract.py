@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -276,15 +276,20 @@ def test_browser_navigation_accepts_only_explicit_global_or_bound_actions():
         const destinations=[];
         const location={set href(path){destinations.push(path)}};
     """ + script + "const pages=" + json.dumps(actions) + """ ;
-        applyActionPlan(pages);
-        applyActionPlan(pages);
+        const grant={action_authorized:true,effect_count:1};
+        applyActionPlan(pages,grant);
+        applyActionPlan([pages[0]]);
+        applyActionPlan([pages[0]],{...grant,action_authorized:false});
+        assert.deepEqual(destinations,[]);
+        for(const a of pages){applyActionPlan([a],grant);applyActionPlan([a],grant);}
         const dated={type:'open_dashboard',action_id:'d',date:'2012-04-10'};
         const point={type:'open_map',action_id:'p',tool:'observed_speed',
                      date:dated.date,hour:0,sensor_id:'717462'};
-        applyActionPlan([dated,point,{...point,scope:'global'},
-                         {...pages[0],action_id:null},{...dated,date:null,result_id:'r'}]);
+        for(const a of [dated,point,{...point,scope:'global'},
+                         {...pages[0],action_id:null},{...dated,date:null,result_id:'r'}])applyActionPlan([a],grant);
         assert.deepEqual(destinations,['/dashboard','/la-real-map']);
-        applyActionPlan([{...dated,result_id:'d1'},{...point,result_id:'p1'}]);
+        applyActionPlan([{...dated,result_id:'d1'}],grant);
+        applyActionPlan([{...point,result_id:'p1'}],grant);
         assert.equal(destinations[2],'/dashboard?date_from=2012-04-10&date_to=2012-04-10');
         assert.equal(destinations[3],'/la-real-map?observation=2012-04-10&result_id=p1&sensor=717462&hour=0');
         const network={...point,sensor_id:null,result_id:'network',projection:'hour'};
@@ -486,45 +491,178 @@ def test_map_rejects_wrong_or_partial_hour(dataset, clock):
     assert not out["actions"] and out["result"]["kind"] == "constraint_error"
 
 
-@pytest.mark.parametrize("grant", ["none", "open_map"])
-def test_page_plan_with_concrete_slice_is_checked_as_a_bound_query(dataset, grant):
+def _check_dated_map_authorization(dataset, grant, proposal):
     model = Mock()
     agent = TrafficAgent(dataset, llm=model)
+    session = uuid4().hex
     model.chat_json.side_effect = [
-        dict(request=dict(task="navigate", target="map")), dict(grant=grant)
+        dict(turn=dict(op="query", change=dict(metric="speed", day="2012-04-17",
+                                               hours=[17, 19], order="asc", limit=4))),
+        proposal, dict(grant=grant),
+        dict(turn=dict(op="read", positions=[1], selection_quote="第一名")),
     ]
-    out = agent.answer("请打开 2012 年 5 月 14 日下午三点的地图。", session_id=uuid4().hex)
-    assert out["trace"]["action_authorized"] == (grant == "open_map")
-    assert out["result"]["n_valid"] > 0
+    original = agent.answer("4月17日17点到19点最慢四个测点", session_id=session)
+    assert len(original["result"]["items"]) == 4
+    before = agent.session_snapshot(session)["last"]
+    assert before["result_id"] == original["result_id"]
+    with patch.object(turns.verified_query, "execute", wraps=turns.verified_query.execute) as query:
+        out = agent.answer("请打开 2012 年 5 月 14 日下午三点的地图。", session_id=session)
+    assert out["trace"]["action_authorized"] is (grant == "open_map")
     if grant == "none":
-        assert not out["actions"]
-    else:
-        action, = out["actions"]
-        assert (action["date"], action["hour"]) == ("2012-05-14", 15)
-        assert action["result_id"] == out["result_id"]
+        query.assert_not_called()
+        assert out["trace"]["query_executed"] is False
+        assert out["trace"]["effect_count"] == 0 and not out["actions"]
+        assert "n_valid" not in out["result"] and not out.get("result_id")
+        assert agent.session_snapshot(session)["last"] == before
+        first = agent.answer("只看第一名。", session_id=session)
+        assert not first["trace"]["query_executed"] and not first["actions"]
+        assert first["result"]["items"] == original["result"]["items"][:1]
+        return
+    query.assert_called_once()
+    assert out["trace"]["query_executed"] is True
+    assert out["result"]["n_valid"] > 0
+    action, = out["actions"]
+    assert action["type"] == "open_map"
+    assert (action["date"], action["hour"]) == ("2012-05-14", 15)
+    assert action["result_id"] == out["result_id"]
+
+
+@pytest.mark.parametrize("grant", ["none", "open_map"])
+def test_page_plan_with_concrete_slice_is_checked_as_a_bound_query(dataset, grant):
+    _check_dated_map_authorization(dataset, grant, dict(request=dict(task="navigate", target="map")))
 
 
 @pytest.mark.parametrize("grant", ["none", "open_map"])
 @pytest.mark.parametrize("proposal", [
     dict(intent_type="query_tool",tool="visualize_map",params=dict(hour=9),confidence=.97),
     dict(turn=dict(op="ui", ui=dict(target="map",mode="execute",day="2012-05-14"))),
+    dict(turn=dict(op="query", change=dict(metric="speed", group="network",
+                                            day="2012-05-14", hours=[15, 16]),
+                   ui=dict(target="map", mode="execute", day="2012-05-14"))),
 ])
 def test_map_proposal_cannot_drop_a_dated_hour(dataset, grant, proposal):
+    _check_dated_map_authorization(dataset, grant, proposal)
+
+
+@pytest.mark.parametrize("question,target,verdict,clarification", [
+    ("能查看4月10日8点的实测地图吗？只问能否，不要打开。", "map", dict(grant="none"), []),
+    ("能查看4月10日8点的均速地图吗？只问能否，不要打开。", "map", dict(grant="none"),
+     [dict(reply="ability", quote="只问能否")]),
+    ("能查看4月10日8点的均速地图吗？只问能否，不要打开。", "map", dict(grant="none"),
+     [dict(reply="number", quote="not in the original utterance")]),
+    ("Can I view the 2012-04-10 map at 08:00? Don't open it.", "map", TimeoutError(), []),
+    ("Có thể xem bản đồ lúc 08:00 ngày 2012-04-10 không? Đừng mở.", "map", dict(grant="open_dashboard"), []),
+    ("能查看4月10日的看板吗？不要打开。", "dashboard", dict(grant="none"), []),
+    ("能看4月10日8点的地图吗？不要查均速，不要打开。", "map", dict(grant="none"),
+     [dict(reply="cancel", quote="")]),
+])
+def test_mixed_view_denial_preserves_web_ranking(dataset, monkeypatch, question, target, verdict, clarification):
+    model = Mock()
+    agent = TrafficAgent(dataset, llm=model)
+    session = uuid4().hex
+    monkeypatch.setattr("agent_web._RESULT_STORE", {})
+    monkeypatch.setattr(Handler, "agent", agent)
+    handler = Handler.__new__(Handler)
+    handler._send = Mock()
+    change = dict(metric="speed", group="network", day="2012-04-10")
+    if target == "map":
+        change["hours"] = [8, 9]
+    model.chat_json.side_effect = [
+        dict(turn=dict(op="query", change=dict(metric="speed", day="2012-04-17",
+                       hours=[17, 19], group="sensors", order="asc", limit=4))),
+        dict(turn=dict(op="query", change=change, ui=dict(mode="execute", target=target,
+                                                         day="2012-04-10"))),
+        *clarification,
+        verdict,
+        dict(turn=dict(op="read", source="active", positions=[2], selection_quote="原来排第二的那个")),
+    ]
+    handler._serve_query("4月17日17点到19点最慢的四个测点是哪些？", session, {}, "zh", "manual", False)
+    status, original = handler._send.call_args.args
+    assert status == 200 and len(original["result"]["items"]) == 4
+    context = {"context": {"result_id": original["result_id"]}}
+    before = agent.session_snapshot(session)["last"]
+    with patch.object(turns.verified_query, "execute", wraps=turns.verified_query.execute) as query:
+        handler._serve_query(question, session, context, "zh", "manual", False)
+        status, denied = handler._send.call_args.args
+        assert status == 200 and denied["trace"]["action_authorized"] is False
+        assert query.call_count == 0
+        assert denied["trace"]["query_executed"] is False and not denied["actions"]
+        assert not denied.get("result_id") and "n_valid" not in denied["result"]
+        assert agent.session_snapshot(session)["last"] == before
+        assert model.chat_json.call_count == 3 + len(clarification)
+        handler._serve_query("原来排第二的那个呢？", session, context, "zh", "manual", False)
+        status, second = handler._send.call_args.args
+        assert query.call_count == 0
+    assert status == 200 and not second["trace"]["query_executed"]
+    assert second["result"]["items"] == original["result"]["items"][1:2]
+    assert "718045" in second["answer"] and "10.28" in second["answer"]
+
+
+@pytest.mark.parametrize("question", [
+    "只查4月10日8点全网的平均速度，不要打开地图。",
+    "Give me the network average speed at 08:00 on 2012-04-10. Don't open a map.",
+    "Cho tôi tốc độ trung bình toàn mạng lúc 08:00 ngày 2012-04-10. Đừng mở bản đồ.",
+])
+def test_mixed_view_veto_keeps_an_independent_measurement(dataset, question):
     model = Mock()
     agent = TrafficAgent(dataset, llm=model)
     model.chat_json.side_effect = [
-        proposal,
-        dict(grant=grant),
+        dict(turn=dict(op="query", change=dict(metric="speed", day="2012-04-10",
+                       group="network", hours=[8, 9]), ui=dict(mode="execute", target="map"))),
+        dict(reply="number", quote=question.split(".")[0].split("，")[0]),
+        dict(grant="none"),
     ]
-    out = agent.answer("请打开 2012 年 5 月 14 日下午三点的地图。", session_id=uuid4().hex)
-    assert out["trace"]["action_authorized"] == (grant == "open_map")
-    assert out["result"]["n_valid"] > 0
-    if grant == "none":
-        assert not out["actions"]
-    else:
-        action, = out["actions"]
-        assert (action["date"], action["hour"]) == ("2012-05-14", 15)
-        assert action["result_id"] == out["result_id"]
+    with patch.object(turns.verified_query, "execute", wraps=turns.verified_query.execute) as query:
+        out = agent.answer(question, session_id=uuid4().hex)
+    query.assert_called_once()
+    assert model.chat_json.call_count == 3
+    assert not out["actions"] and out["trace"]["action_authorized"] is False
+    assert out["trace"]["query_executed"] and out["result"]["n_valid"] == 2402
+    assert "49.16" in out["answer"]
+
+
+@pytest.mark.parametrize("target,question,filters", [
+    ("map", "打开4月10日的全网地图", dict(group="network")),
+    ("dashboard", "打开4月10日的全网看板", dict(group="network")),
+    ("map", "打开4月10日8点测点717462的地图", dict(sensor="717462", hours=[8, 9])),
+])
+def test_mixed_view_authorizes_once_before_matching_query(dataset, target, question, filters):
+    model = Mock()
+    agent = TrafficAgent(dataset, llm=model)
+    model.chat_json.side_effect = [
+        dict(turn=dict(op="query", change=dict(metric="speed", day="2012-04-10", **filters),
+                       ui=dict(mode="execute", target=target))),
+        dict(grant=action_plan.VIEW_ACTIONS[target]),
+    ]
+    with patch.object(turns.verified_query, "execute", wraps=turns.verified_query.execute) as query:
+        out = agent.answer(question, session_id=uuid4().hex)
+    assert query.call_count == 1 and model.chat_json.call_count == 2
+    assert out["trace"]["action_authorized"] is True
+    action, = out["actions"]
+    assert action["type"] == action_plan.VIEW_ACTIONS[target]
+    assert action["result_id"] == out["result_id"] and action["date"] == "2012-04-10"
+    assert action.get("sensor_id") == filters.get("sensor")
+    assert action.get("hour") == (8 if "hours" in filters else None)
+
+
+@pytest.mark.parametrize("conflict", [
+    dict(day="2012-04-11"), dict(hours=[9, 10]), dict(sensor="717462"),
+    dict(group="sensors", limit=4),
+])
+def test_mixed_view_cannot_rebind_a_network_hour(dataset, conflict):
+    model = Mock()
+    agent = TrafficAgent(dataset, llm=model)
+    change = dict(metric="speed", day="2012-04-10", hours=[8, 9], group="network")
+    change.update(conflict)
+    model.chat_json.side_effect = [
+        dict(turn=dict(op="query", change=change, ui=dict(mode="execute", target="map"))),
+        dict(grant="open_map"),
+    ]
+    with patch.object(turns.verified_query, "execute") as query:
+        out = agent.answer("打开4月10日8点全网地图", session_id=uuid4().hex)
+    assert query.call_count == 0 and model.chat_json.call_count == 1
+    assert not out["actions"] and not out["trace"]["query_executed"]
+    assert not out.get("result_id") and out["trace"]["action_authorized"] is False
 
 
 def test_dated_map_consultation_does_not_reuse_weekly_index(dataset):
@@ -536,3 +674,177 @@ def test_dated_map_consultation_does_not_reuse_weekly_index(dataset):
     out=turns.process(state,Turn(op="ui",ui=dict(mode="ask",target="map")))
     assert "2012-04-21" in out["answer"] and "10:00" in out["answer"]
     assert not out.get("actions") and not out["trace"]["query_executed"]
+
+
+@pytest.mark.parametrize("plan", [
+    dict(intent_type="meta_export", confidence=.99), dict(request=dict(task="export_chat")),
+])
+@pytest.mark.parametrize("lang,question", [
+    ("zh", "请现在把整段对话导出为诊断 JSON。"),
+    ("en", "Download the diagnostics for this entire conversation now."),
+    ("vi", "Hãy tải xuống bản chẩn đoán JSON của toàn bộ cuộc trò chuyện này."),
+])
+def test_whole_chat_export_requires_a_separate_grant(dataset, lang, question, plan):
+    model = Mock()
+    agent = TrafficAgent(dataset, llm=model)
+    model.chat_json.side_effect = [plan, dict(grant="export_chat")]
+    out = agent.answer(question, lang=lang, lang_mode="manual", session_id=uuid4().hex)
+    action, = out["actions"]
+    assert action == {"type": "export_chat", "action_id": action["action_id"]}
+    assert action["action_id"] and out["trace"]["action_authorized"] is True
+    assert out["trace"]["effect_count"] == 1 and not out["trace"]["query_executed"]
+    assert model.chat_json.call_count == 2
+    assert model.chat_json.call_args.args[0][-1] == {"role": "user", "content": question}
+
+
+@pytest.mark.parametrize("question,verdict", [
+    ("只问是否支持导出对话，不执行。", dict(grant="none")),
+    ("Can I download the conversation? Don't do it.", dict(grant="none")),
+    ("Tôi chỉ hỏi, đừng tải cuộc trò chuyện xuống.", dict(grant="none")),
+    ("只导出这张结果卡。", dict(grant="export_result")),
+    ("导出本次对话", TimeoutError()),
+    ("导出本次对话", dict(grant="export_chat", extra=True)),
+])
+def test_chat_export_rejects_stale_or_wrong_grants(question, verdict):
+    from engine.intent_decision import decide
+    from engine.turn_effects import finalize
+
+    model = Mock()
+    model.chat_json.side_effect = [verdict]
+    plan = {"intent_type": "meta_export"}
+    state = dict(decision=decide(plan, {"validated": plan}, 1, []), lang="zh",
+                 agent=SimpleNamespace(llm=model), question=question, confirmed_action="export_chat")
+    out = dict(via="meta-export", planner_status="ok", result=dict(kind="meta_export"),
+               actions=[dict(type="export_chat")])
+    finalize(state, out)
+    model.chat_json.assert_called_once()
+    assert out["actions"] == [] and not out["trace"]["action_authorized"]
+    assert out["via"] == "export-help" and out["result"]["kind"] == "export_help"
+    assert out["trace"]["effect_count"] == 0 and "未下载" in out["answer"]
+
+
+def test_chat_export_cannot_come_from_a_card_or_planner_outage(dataset):
+    accepted, error = action_plan.validate_action(
+        dict(action="export_chat", arguments={}), dict(result_id="card"))
+    assert not accepted and error["code"] == "unknown_action"
+    model = Mock()
+    model.chat_json.side_effect = TimeoutError()
+    agent = TrafficAgent(dataset, llm=model)
+    for question in ("只问是否支持导出对话，不执行。", "请下载本次对话历史。"):
+        out = agent.answer(question, session_id=uuid4().hex)
+        assert not out.get("actions") and out["trace"]["effect_count"] == 0
+        assert out["via"] != "meta-export"
+
+
+def test_browser_chat_export_is_authorized_once_and_separate_from_card_formats():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    script = html[html.index("const completedActions"):html.index("function addQ(")]
+    run_js("""
+        const assert=require('node:assert/strict'), sessionStorage=new Map();
+        const EXPORTS=[{result_id:'card'}], downloads=[];
+        function autoDiagnose(){downloads.push('chat')}
+        function exportOne(id,kind){downloads.push(kind)}
+    """ + script + """
+        const chat={type:'export_chat',action_id:'one'};
+        const grant={action_authorized:true,effect_count:1};
+        applyActionPlan([chat]);
+        applyActionPlan([chat],{...grant,action_authorized:false});
+        applyActionPlan([chat,chat],grant);
+        applyActionPlan([{...chat,action_id:null}],grant);
+        applyActionPlan([{...chat,result_id:'card'}],grant);
+        const card={type:'export_result',result_id:'card',format:'csv'};
+        applyActionPlan([card]);
+        applyActionPlan([card],{...grant,action_authorized:false});
+        applyActionPlan([card],{...grant,effect_count:0});
+        applyActionPlan([card,card],grant);
+        applyActionPlan([{type:'export_result',result_id:'card',format:'diagnose'}],grant);
+        assert.deepEqual(downloads,[]);
+        applyActionPlan([chat],grant);
+        applyActionPlan([chat],grant);
+        applyActionPlan([{type:'export_result',result_id:'card',format:'csv'}],grant);
+        assert.deepEqual(downloads,['chat','csv']);
+    """)
+
+
+def test_attachments_and_late_reads_are_isolated_by_conversation():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    threads = (STATIC / "threads.js").read_text(encoding="utf-8")
+    script = threads[threads.index("function threadLabel"):threads.index("async function persistTurn")]
+    script += threads[threads.index("async function deleteThread"):threads.index("async function restoreThreads")]
+    script += html[html.index("var attachedFiles="):html.index("uploadInput.onchange")]
+    script += html[html.index("function autoDiagnose"):html.index("function procPanel")]
+    script += html[html.index("const completedActions"):html.index("function addQ(")]
+    script += html[html.index("async function ask(q)"):html.index("send.onclick=")]
+    run_js("""
+        const assert=require('node:assert/strict'), noop=()=>{};
+        const uploadInput={},uploadStatus={},send={},t={focus:noop},window={},location={href:'/'};
+        const document={body:{classList:{contains:()=>false}}},sessionStorage={setItem:noop,removeItem:noop};
+        const selectedDataset=null,LANG='zh',LANG_MODE='manual',languageRevision=0,CURINFO={};
+        const lastSave=Promise.resolve(),listThreads=noop,matchMedia=()=>({matches:false});
+        const readRecords=async()=>[{q:'old',d:{answer:'saved'}}],historyNotice=assert.fail;
+        const redrawConversation=noop,setView=noop,addQ=noop,thinkingHTML=noop;
+        const addMsg=()=>({parentNode:{remove:noop}}),addA=d=>HISTORY.push({q:'test',d});
+        const apiURL=x=>x,datasetHeaders=()=>({}),currentResultContext=()=>null;
+        let SESSION_ID='A',HISTORY=[{q:'A',d:{answer:'first'}}],PENDING_Q='',PENDING_DQ='',roadDraft={};
+        const requests=[],downloads=[],dl=(name,body)=>downloads.push(JSON.parse(body));
+        const fetch=async(url,opts)=>{
+          requests.push(JSON.parse(opts.body));
+          return {ok:true,json:async()=>({trace:{action_authorized:true,effect_count:1},
+            actions:[{type:'export_chat',action_id:String(requests.length)}]})};
+        };
+        const confirm=()=>true,IDBKeyRange={only:id=>id},conversationDB={transaction:()=>{
+          const tx={objectStore:()=>({delete:noop,index:()=>({openCursor:()=>({})})})};
+          queueMicrotask(()=>tx.oncomplete());return tx;
+        }};
+    """ + script + """
+        (async()=>{
+          await uploadFiles([{name:'a.txt',text:async()=>'only-A'}]);
+          DIAG_JS_ERRORS.push({msg:'error-A'});
+          let finish, reject;
+          const read=uploadFiles([{name:'late.txt',text:()=>new Promise(ok=>{finish=ok})}]);
+          const failed=uploadFiles([{name:'fail.txt',text:()=>new Promise((_,no)=>{reject=no})}]);
+          await switchThread(null);
+          const b=SESSION_ID;
+          reject(Error('late failure'));await failed;
+          assert.equal(uploadStatus.textContent,'');
+          await ask('empty');
+          assert.deepEqual(requests[0].attachments,[]);
+          assert.deepEqual(downloads[0].attached_files,[]);
+          assert.deepEqual(downloads[0].js_errors,[]);
+          await uploadFiles([{name:'b.md',text:async()=>'only-B'}]);
+          await ask('B');
+          await switchThread('A');
+          finish('late-A');await read;
+          await ask('A');
+          for(const [i,expected] of [[1,'only-B'],[2,'only-A']]){
+            assert.deepEqual(requests[i].attachments.map(f=>f.preview),[expected]);
+            assert.deepEqual(downloads[i].attached_files.map(f=>f.preview),[expected]);
+          }
+          assert.deepEqual(downloads[2].js_errors,[{msg:'error-A'}]);
+          assert.match(uploadStatus.textContent,/a[.]txt/);
+          await deleteThread(b);
+          assert(!threadExtras.has(b));
+          assert.equal(attachedFiles.length,1);
+          await deleteThread('A');
+          assert.equal(uploadStatus.textContent,'');
+          assert.equal(threadExtras.size,0);
+          await ask('new');
+          assert.deepEqual(requests[3].attachments,[]);
+          assert.deepEqual(downloads[3].attached_files,[]);
+          assert.deepEqual(downloads[3].js_errors,[]);
+        })().catch(err=>{console.error(err);process.exitCode=1});
+    """)
+
+
+def test_data_request_survives_incompatible_view_without_a_metric_keyword(dataset):
+    model = Mock()
+    actor = TrafficAgent(dataset, llm=model)
+    model.chat_json.side_effect = [
+        {"request": {"task": "data", "answer": "number"}},
+        dict(turn=dict(op="query", change=dict(metric="speed", day="2012-04-10",
+                       group="network", hours=[8, 9]), ui=dict(mode="execute", target="map"))),
+        dict(grant="none"),
+    ]
+    out = actor.answer("只告诉我4月10日8点全网的读数，给一个数字，不要开图。", session_id=uuid4().hex)
+    assert out["trace"]["query_executed"] and out["result"]["n_valid"] == 2402
+    assert not out.get("actions") and "49.16" in out["answer"]

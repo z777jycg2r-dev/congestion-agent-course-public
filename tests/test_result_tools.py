@@ -36,7 +36,7 @@ def test_server_data_and_graph_repair():
     assert out["result"]["gap"] == .31
     assert out["result_id"] == "server-card"
     assert out["trace"]["graph_nodes"] == [
-        "load_context","model_plan","validate","repair_plan","validate","read_result","present"]
+        "load_context","model_plan","validate","repair_plan","validate","read_result","present","publish"]
     assert out["trace"]["steps"][1]["error"] == "invalid_json"
     assert out["trace"]["model_judged"]
     a._unified_dispatch.assert_not_called()

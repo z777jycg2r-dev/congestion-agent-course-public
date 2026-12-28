@@ -25,6 +25,26 @@ function historyNotice(){
   document.getElementById('historyStatus').textContent = threadLabel('本机历史存储不可用','Local history is unavailable','Không thể lưu lịch sử');
 }
 function threadLabel(zh,en,vi){return LANG==='zh'?zh:LANG==='en'?en:vi;}
+// Page memory only. Nothing in this map is part of an IndexedDB turn.
+const threadExtras = new Map();
+function activateThread(id){
+  if(id===SESSION_ID)return;
+  uploadLifetime.abort();
+  uploadLifetime=new AbortController();
+  if(HISTORY.length && (attachedFiles.length || DIAG_JS_ERRORS.length)){
+    threadExtras.set(SESSION_ID,{files:attachedFiles,errors:DIAG_JS_ERRORS});
+  }
+  SESSION_ID=id || ('s-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));
+  const saved=threadExtras.get(SESSION_ID);
+  threadExtras.delete(SESSION_ID);
+  attachedFiles=saved?.files||[];
+  DIAG_JS_ERRORS=saved?.errors||[];
+  uploadInput.value='';
+  uploadInput.disabled=false;
+  uploadStatus.textContent=attachedFiles.length?
+    attachedFiles.at(-1).name+' · '+threadLabel('附件数','Attachments','Tệp đính kèm')+' '+attachedFiles.length:
+    (selectedDataset?.label||'');
+}
 async function persistTurn(id, title, turn){
   try{
     const db=await conversationDB;
@@ -62,7 +82,7 @@ async function listThreads(){
 }
 async function deleteThread(id, ev){
   if(ev){ev.preventDefault();ev.stopPropagation();}
-  if(!id)return;
+  if(!id||switchingThread)return;
   const ask=threadLabel('删除这条历史对话？只删本机保存的这一条，删除后不可恢复。',
                         'Delete this conversation? It is stored only on this device and cannot be recovered.',
                         'Xóa hội thoại này? Chỉ lưu trên máy này và không thể khôi phục.');
@@ -80,12 +100,14 @@ async function deleteThread(id, ev){
     // 删的正是当前会话：换一个新会话号并清空对话区，避免"看着已经删了、
     // 其实还在往已删会话里写"这种状态。
     if(id===SESSION_ID){
-      SESSION_ID='s-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
-      HISTORY=[];roadDraft={};PENDING_Q='';PENDING_DQ='';
+      HISTORY=[];
+      activateThread(null);
+      roadDraft={};PENDING_Q='';PENDING_DQ='';t.value='';
       try{sessionStorage.setItem('congSid',SESSION_ID);sessionStorage.removeItem('congRoadDraft');}catch(e){}
       if(typeof setView==='function')setView('agent');
       if(typeof redrawConversation==='function')redrawConversation();
     }
+    threadExtras.delete(id);
     await listThreads();
   }catch(e){historyNotice();}
 }
@@ -96,7 +118,7 @@ async function switchThread(id){
   try{
     await lastSave;
     const turns=id ? await readRecords('turns','thread',id) : [];
-    SESSION_ID=id || ('s-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));
+    activateThread(id);
     HISTORY=turns.map(({q,dq,d})=>({q,dq,d}));
     roadDraft=HISTORY.at(-1)?.d.result?.road_search||{};
     try{sessionStorage.setItem('congSid',SESSION_ID);sessionStorage.setItem('congRoadDraft',JSON.stringify(roadDraft));}catch(e){}

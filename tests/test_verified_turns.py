@@ -278,6 +278,7 @@ def test_veto(ds, verdict):
                 "ui": {"mode": "execute", "target": "map"},
             }
         },
+        {"reply": "number", "quote": "测点764949的平均速度是多少"},
         verdict,
     ]
     d = a.answer(
@@ -434,3 +435,63 @@ def test_disambiguate_nonunique_time(ask):
         other=afternoon["result_id"],
     )
     assert "59.78" in y["answer"] and "28.49" in y["answer"]
+
+
+def test_speed_conversion_projects_the_unrounded_checkpoint(ask):
+    from engine.turn_plan import Request
+
+    q = "2012年4月12日早上8点到9点，测点717462的平均车速折合多少公里每小时？"
+    change = dict(metric="speed", day="2012-04-12", hours=[8, 9], sensor="717462")
+    plan = Request(task="data", answer="number", speed_unit="km/h").bind(
+        {"turn": {"op": "query", "change": change}}, q
+    )
+    out = ask(q, **plan["turn"])
+    result = out["result"]
+    assert result["n_valid"] == 12 and result["mean_mph"] == pytest.approx(13.3900462963)
+    assert result["items"][0]["speed"] == result["mean_mph"]
+    assert out["answer"] == "21.55 km/h"
+    for unit, digits in (("mph", 2), ("km/h", 5)):
+        again = ask("同一结果改用 " + unit, op="reformat",
+                    layout=dict(speed_unit=unit, style="value", digits=digits))
+        assert not again["trace"]["query_executed"] and not again.get("actions")
+        assert again["result"]["items"] == result["items"]
+        scale = 1.609344 if unit == "km/h" else 1
+        assert again["answer"] == f"{result['mean_mph'] * scale:.{digits}f} {unit}"
+
+
+@pytest.mark.parametrize("lang", ["zh", "en", "vi"])
+def test_speed_units_in_tables_and_differences(lang):
+    from engine import turn_view
+    from engine.turn_plan import Layout
+
+    row = dict(sensor="717462", day="2012-04-12", hours="08:00–09:00", speed=10.0, count=12)
+    other = dict(row, speed=15.0, sensor="717804")
+    for style in ("table", "auto", "lines", "sentence"):
+        layout = Layout(style=style, speed_unit="km/h")
+        rendered = (turn_view.narrative({"lang": lang}, [row], [], "speed", layout)
+                    if style == "sentence" else turn_view.project([row], "speed", layout, lang))
+        assert "16.09" in rendered and rendered.count("km/h") == 1 and "mph" not in rendered
+    layout = Layout(style="value", digits=3, speed_unit="km/h")
+    assert turn_view.gap(row, other, "speed", layout, lang, signed=True) == "-8.047 km/h"
+    assert turn_view.gap(row, other, "speed", layout, lang) == "8.047 km/h"
+    assert turn_view.project([row], "speed", Layout(style="value", with_unit=True), lang) == "10.00 mph"
+    assert turn_view.project([row], "speed", Layout(style="value"), lang) == "10.00"
+    assert turn_view.project([{"w1": 1.2}], "w1", layout, lang) == "1.200"
+
+
+@pytest.mark.parametrize("lang", ["zh", "en", "vi"])
+@pytest.mark.parametrize("unit,old,want", [("km/h", "mph", "21.55"), ("mph", "km/h", "13.39")])
+def test_requested_speed_unit_owns_its_heading(lang, unit, old, want):
+    from engine.turn_plan import Layout
+    from engine.turn_view import project
+
+    row = {"sensor": "717462", "speed": 13.390046296296296}
+    layout = Layout(style="table", columns=["sensor", "speed"], speed_unit=unit,
+                    labels=["ID", f"Speed ({old})"])
+    table = project([row], "speed", layout, lang)
+    header, _, line = table.splitlines()
+    assert old not in table and "ID" in header and unit in header and table.count(unit) == 1
+    assert line == f"| 717462 | {want} |"
+    assert layout.labels == ["ID", f"Speed ({old})"]
+    with pytest.raises(ValueError, match="unsafe label"):
+        project([row], "speed", layout.model_copy(update={"labels": ["ID", "<unsafe>"]}), lang)

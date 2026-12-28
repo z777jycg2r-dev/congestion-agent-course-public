@@ -606,3 +606,148 @@ def test_projection_conflict_requires_evidence_for_a_scalar():
         output = request.bind({"turn": {"op": "read", "layout": {"columns": cols}}},
                               text, resolve_reply=lambda q: _readonly_reply(model, q))
         assert output["turn"]["layout"]["columns"] == (cols if reply == "fields" else [])
+
+
+def test_repair_preserves_explicit_delivery_and_cannot_create_effects(ds):
+    model = Mock(spec=["chat_json"])
+    actor = TrafficAgent(ds, llm=model)
+    facts = {"day": "2012-04-12", "sensor": "717462", "hours": [8, 9]}
+    model.chat_json.side_effect = [
+        {"request": dict(task="data", answer="number", speed_unit="km/h")},
+        {"turn": dict(op="query", change=facts)},
+        {"turn": dict(op="query", change=dict(facts, metric="speed"),
+                      layout=dict(style="value"))},
+    ]
+    out = actor.answer("测点717462在2012年4月12日8时到9时平均车速，换算成公里每小时。",
+                       session_id=uuid4().hex)
+    trace = out["trace"]
+    assert "repair_plan" in trace["graph_nodes"]
+    assert trace["graph_nodes"][-1] == "publish"
+    assert trace["effect_count"] == 0
+    assert out["answer"] == "21.55 km/h"
+
+
+@pytest.mark.parametrize("draft", [
+    "已下载整段对话。",
+    "所有207个抽样测点都支持回测。",
+])
+def test_unsupported_product_claim_requires_verified_correction(ds, draft):
+    from engine.grounded import ScopeVerdict
+
+    model = Mock(spec=["chat_json"])
+    actor = TrafficAgent(ds, llm=model)
+    corrected = "支持历史回测，未执行下载。"
+    model.chat_json.side_effect = [
+        {"request": {"task":"capabilities", "response":draft}},
+        {"supported":False, "unstated_assumptions":["unverified"]},
+        {"answer":corrected},
+        {"supported":True, "unstated_assumptions":[]},
+    ]
+    out = actor.answer("我只是问能回测吗？不需要下载。", session_id=uuid4().hex)
+    assert out["answer"] == corrected
+    assert not out.get("actions") and not out["trace"]["query_executed"]
+    assert out["trace"]["review_issue"] == "unverified_scope"
+    assert model.chat_json.call_args_list[1].kwargs["schema"] is ScopeVerdict
+    assert model.chat_json.call_args_list[3].kwargs["schema"] is ScopeVerdict
+
+
+def test_daily_measured_coverage_and_spatial_labels(ds):
+    from engine import speed_metrics, result_tools, dashboard_data
+
+    result = dashboard_data.query(metric="top_lowest", date="2012-06-18")
+    text = result_tools.ranked_answer(result, "zh", "normal")
+    assert "Stadium Way" in text and "771667" in text
+    answer = speed_metrics._summary("2012-06-18", None, None, "zh", {"params": {}})
+    assert "44.11" in answer["answer"]
+    assert "缺测" in answer["answer"]
+    assert all(f"{hour:02}:00" in answer["answer"] for hour in range(11))
+
+
+@pytest.mark.parametrize(("intent", "topic", "question", "answer"), [
+    ("chat", "auto", "我刚才说“4月10日的平均速度”是在举例，别查询。", "明白，这只是例子，本轮不查询。"),
+    ("system_meta", "feedback", "4月10日的平均速度只是举例，别去查。", "明白，这只是例子。"),
+    ("scope_answer", "coverage", "能看单日地图吗？只问功能，不要打开。", "可以在历史日期范围内查看单日实测地图。"),
+])
+def test_conversation_cannot_open_a_query_or_pending_view(ds, intent, topic, question, answer):
+    model = Mock(spec=["chat_json"])
+    actor = TrafficAgent(ds, llm=model)
+    model.chat_json.side_effect = [
+        {"request": {"task": "other"}},
+        {"intent_type": intent, "topic": topic, "response": answer, "confidence": .98},
+        {"supported": True, "unstated_assumptions": []},
+    ]
+    out = actor.answer(question, session_id=uuid4().hex)
+    t = out["trace"]
+    assert t["decision"]["route"] == "conversation"
+    assert t["decision"]["accepted_intent"] == intent
+    assert not t["query_executed"] and not out.get("actions")
+    assert not out["result"].get("pending_map")
+    assert out["answer"] == answer
+
+
+def test_unbound_card_consultation_uses_only_product_facts(ds):
+    model = Mock(spec=["chat_json"])
+    model.chat_json.side_effect = [
+        {"request": {"task": "export", "format": "csv"}},
+        {"quote": "能下载电子表格吗", "reply": "ability"},
+        {"answer": "可以在单张结果下方导出 CSV 表格。"},
+        {"supported": True, "unstated_assumptions": []},
+    ]
+    out = TrafficAgent(ds, llm=model).answer("我分析结束后能下载电子表格吗？", session_id=uuid4().hex)
+    assert "CSV" in out["answer"]
+    assert not out.get("actions") and not out["trace"]["query_executed"]
+    assert out["trace"]["decision"]["accepted_intent"] == "scope_answer"
+    assert not out.get("result_id")
+
+
+@pytest.mark.parametrize("reply, quote, authorized", [
+    ("fields", "哪里通行缓慢", True),
+    ("fields", "不存在的用户指令", False),
+    ("ability", "能不能查", False),
+    ("cancel", "", False),
+])
+def test_mixed_query_consultation_requires_verbatim_read(ds, reply, quote, authorized):
+    model = Mock(spec=["chat_json"])
+    question = ("5月16日哪里通行缓慢？" if authorized else "我只想知道能不能查5月16日的路况。")
+    model.chat_json.side_effect = [
+        {"request": {"task": "data"}},
+        {"turn": {"op": "query", "change": {"day": "2012-05-16", "metric": "speed",
+                     "group": "sensors", "order": "asc"}, "ui": {"mode": "ask", "target": "map"}}},
+        {"quote": quote, "reply": reply},
+    ]
+    out = TrafficAgent(ds, llm=model).answer(question, session_id=uuid4().hex)
+    assert not out.get("actions") and not out["result"].get("show_map")
+    if authorized:
+        assert out["tool"] == "dashboard_stats" and out["result"]["metric"] == "top_lowest"
+        assert out["result"]["date_from"] == out["result"]["date_to"] == "2012-05-16"
+        assert out["result"]["top10"]
+    else:
+        assert not out["trace"]["query_executed"] and not out.get("result_id")
+
+
+@pytest.mark.parametrize("shape", ["hours", "query", "edit"])
+def test_ranked_table_owns_day_not_first_sensor(ds, shape):
+    model = Mock(spec=["chat_json"])
+    actor, sid = TrafficAgent(ds, llm=model), uuid4().hex
+    turn = {"op": shape, "stat": "min", "layout": {"style": "value"}}
+    if shape != "hours":
+        turn["change"] = dict(metric="speed", day="2012-06-18", sensor="771667", group="sensors")
+    model.chat_json.side_effect = [
+        {"intent_type":"query_tool", "tool":"dashboard_stats", "confidence": .99,
+         "params":{"metric":"top_lowest", "date":"2012-06-18"}},
+        {"request":{"task":"data"}}, {"turn":turn},
+    ]
+    first = actor.answer("6月18日有哪些低速测点？", session_id=sid)
+    assert first["result"]["top10"]
+    out = actor.answer("那天哪个小时的均速最低？", session_id=sid)
+    assert "17:00" in out["answer"] and "44.11" in out["answer"]
+    assert not out.get("actions") and "771667" not in out["answer"]
+
+
+@pytest.mark.parametrize("number", [False, True])
+def test_time_extremum_layout_cannot_drop_time_without_user_evidence(number):
+    from engine.turn_plan import Request
+    req = Request(task="data", answer="number" if number else "normal")
+    raw = {"turn":{"op":"hours","stat":"max","layout":{"style":"value"}}}
+    plan = req.bind(raw, "只要最高均速数字" if number else "最快是几点")
+    assert (plan["turn"]["layout"].get("style") == "value") == number

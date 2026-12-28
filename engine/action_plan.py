@@ -17,6 +17,7 @@ ACTIONS = {
     VIEW_ACTIONS["dashboard"]: {"params": (), "ui": True, "requires_result": False},
     VIEW_ACTIONS["map"]: {"params": ("result_id",), "ui": True, "requires_result": True},
     "export_result": {"params": ("result_id", "format"), "ui": True, "requires_result": True},
+    "export_chat": {"params": (), "ui": True, "requires_result": False},
     "switch_view": {"params": ("target",), "ui": True, "requires_result": False},
     "answer_from_context": {"params": ("result_id",), "ui": False, "requires_result": True},
     "clarify": {"params": ("reason",), "ui": False, "requires_result": False},
@@ -213,9 +214,11 @@ def validate_action(plan, context):
         return None, {"code": "invalid_plan", "message": "动作计划不是对象"}
     action = plan.get("action")
     args = plan.get("arguments")
-    if not isinstance(action, str) or action not in ACTIONS:
+    # Whole-chat diagnostics are proposed only by meta_export, never by a card.
+    allowed = ACTIONS.keys() - {"export_chat"}
+    if not isinstance(action, str) or action not in allowed:
         return None, {"code": "unknown_action", "message": "未知动作 %r" % action,
-                      "allowed_actions": sorted(ACTIONS)}
+                      "allowed_actions": sorted(allowed)}
     if not isinstance(args, dict):
         return None, {"code": "invalid_arguments", "message": "参数必须是对象"}
     allowed_params = ACTIONS[action]["params"]
@@ -364,7 +367,8 @@ def authorized(llm, question, action, *, geographic=False, condition=None, page_
     try:
         verdict = llm.chat_json([
             {"role":"system","content":"""你只检查当前用户原话是否明确授权立即执行一项界面操作。""" + binding + scope_rule + """
-返回 {"grant":"none"} 或将 none 换成 open_map、open_dashboard、export_result 导出当前结果、switch_view 切换视图。若上文指定附加字段，授权时必须一并返回。
+返回 {"grant":"none"} 或将 none 换成 open_map、open_dashboard、export_result 导出当前单张结果卡、export_chat 下载当前整段对话诊断 JSON、switch_view 切换视图。若上文指定附加字段，授权时必须一并返回。
+对中文、英文和越南语使用同一标准。export_chat 包含整段历史、工具记录和附件预览，必须明确要求现在导出整段会话或会话诊断。对象不明、仅要部分内容或要求排除其中某项时不能授权整段导出。
 逐个动作判断其授权。先移除仅提及、举例、引用、被否定或取消、询问能力、操作说明的部分，再看剩余的明确指令。
 若且仅若恰有一个明确要求的动作，返回该动作。例如要求保存当前文件并禁止切换视图，唯一授权为export_result。
 没有执行命令，多个肯定动作，条件未验证，或同一项操作存在未消解的矛盾，返回none。

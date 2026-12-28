@@ -177,6 +177,12 @@ def _summary(day, road, sensor, lang, trace, hours=None):
         f"{day} · {scope} · {size_label}\n\n{avg} {mean:.2f} mph，{n:,} {count}。"
         f"\n\n{slow} {low['hour']:02}:00–{low['hour']:02}:59 · {low['mean']:.2f} mph。"
     )
+    if len(valid) < len(rows):
+        missing = ", ".join(f"{row['hour']:02d}:00" for row in rows if not row["n_valid"])
+        note = {"zh": "仅比较有读数的小时。缺测小时",
+                "en": "Only observed hours were compared. Missing hours",
+                "vi": "Chỉ so sánh các giờ có số liệu. Giờ thiếu dữ liệu"}[lang]
+        answer += f"\n\n{note} · {missing}"
     trace["query_executed"] = True
     result = dict(
         date=day,

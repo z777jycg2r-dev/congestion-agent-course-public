@@ -379,12 +379,21 @@ def ranked_answer(r, lang, detail):
     lines = [tr(f"{span}，平均速度{direction}的 {len(rows)} {unit}如下。",
                 f"{span} · {len(rows)} {unit} with the {direction} average speed",
                 f"{span} · {len(rows)} {unit} có tốc độ trung bình {direction}")]
+    locations = {}
+    if not days and detail != "brief":
+        from engine.hourly_speed import _locations
+        locations = _locations()
     for i,row in enumerate(rows,1):
         name = row["date" if days else "sensor_id"]
         speed = row.get("mean")
         if speed is None:
             return None
         text = f"{i}. {name} · {speed:.2f} mph"
+        nearby = locations.get(str(name), {}).get("nearest_road") or {}
+        if nearby.get("name"):
+            text += " · " + tr("邻近 ", "near ", "gần ") + nearby["name"]
+            if nearby.get("d_m") is not None:
+                text += f" ({nearby['d_m']} m)"
         if detail != "brief" and row.get("coverage") is not None:
             text += " · " + tr("覆盖率", "coverage", "độ phủ") + f" {row['coverage']:.1%}"
         if detail == "evidence" and row.get("n_valid") is not None:

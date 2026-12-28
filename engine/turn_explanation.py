@@ -10,7 +10,7 @@ TOPICS = get_args(Interpretation)
 
 # A method is not a record. Give the writer and its independent reviewer the
 # same distinctions, without exposing session history, operands or planner labels.
-_METHODS = ("speed", "pooled", "roads", "weeks", "cause", "incident")
+_METHODS = ("speed", "pooled", "roads", "weeks", "cause", "incident", "daymap")
 _METRICS = {
     "speed": "mean observed speed (mph), a level on a historical day",
     "w0": "mean congestion index in the earlier fixed week",
@@ -145,6 +145,8 @@ def _observation(state, plan):
         return _describe(scope) if _matches(state.get("scope"), plan, scope) else None
 
     observation = grounded.observation_scope(last)
+    if (observation or {}).get("record") == "predict_traffic":
+        return observation if _matches(state.get("scope"), plan, observation) else None
     if not observation or not _matches(
         state.get("scope"), plan, last.get("result") or {}
     ):
@@ -244,6 +246,8 @@ def explain(state, plan, trace):
     observation = _observation(state, plan)
     trace.update(observation=observation, composition="scope-abstain")
     cards = {k: knowledge.NOTES[k]["i18n"][lang] for k in _METHODS}
+    if (observation or {}).get("record") == "predict_traffic":
+        cards["forecast_metrics"] = knowledge._text(knowledge.BACKTEST, lang)
     cards["comparability"] = (
         "Measurement scope",
         (
@@ -282,6 +286,8 @@ def explain(state, plan, trace):
     if answer:
         return answer
     fallback = _fallback(lang, observation)
+    if "forecast_metrics" in cards:
+        fallback = cards["forecast_metrics"][1]
     budget = plan.layout.max_chars
     if not budget or len(fallback) <= budget:
         return fallback

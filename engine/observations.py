@@ -14,6 +14,10 @@ REFERENCE = re.compile(
 NETWORK = re.compile(
     r"全网|整个洛杉矶|所有传感器|全市|network.wide|all sensors|toàn mạng", re.I
 )
+ROAD_REFERENCE = re.compile(r"这条路|那条路")
+ROAD_SUBJECT = re.compile(
+    r"高速|附近|街道|大道|公路|(?<!条)路(?!况)|(?<![a-z])(?:street|avenue|road|freeway|hwy|highway)(?![a-z])", re.I
+)
 SENSOR = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 
 
@@ -84,11 +88,7 @@ def resolve(agent, question, signals, lang):
     # Strip confirmed dates first. Other unbound numbers must never turn
     # into a network-wide statistic (short sensor IDs or highway numbers).
     sensors = SENSOR.findall(subject)
-    if re.search(
-        r"高速|附近|街道|大道|公路|(?<!条)路(?!况)|(?<![a-z])(?:street|avenue|road|freeway|hwy|highway)(?![a-z])",
-        REFERENCE.sub("", subject),
-        re.I,
-    ):
+    if ROAD_SUBJECT.search(REFERENCE.sub("", subject)):
         return clarify(
             {
                 "en": "Which road or sensor do you mean?",
@@ -136,7 +136,7 @@ def resolve(agent, question, signals, lang):
         if not sensor:
             return clarify("请提供要查询的传感器编号。", day)
         road = None
-    elif re.search(r"这条路|那条路", question) and not road:
+    elif ROAD_REFERENCE.search(question) and not road:
         return clarify("请指定道路名称，例如 US 101。")
     metric = Metric.PROFILE
     if not profile and last.get("tool") == Metric.SLOWEST and not sensor:

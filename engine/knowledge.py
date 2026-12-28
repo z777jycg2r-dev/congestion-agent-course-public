@@ -175,6 +175,26 @@ _UI = {
 from engine.traffic_notes import NOTES as TRAFFIC_NOTES
 NOTES.update(TRAFFIC_NOTES)
 
+# This method belongs to a computed result. Keep the indexed literature
+# collection and its digest independent of the user's active result.
+BACKTEST = {
+    "href": "/knowledge/source?id=forecast_metrics",
+    "i18n": {
+        "zh": ("本站拥堵指数历史回测",
+               "本站回测中的 MAE 是平均绝对误差，即预测与实测拥堵指数之差的绝对值的平均数，单位为指数点。"
+               "本站回测中的 RMSE 是均方根误差，即先对预测与实测拥堵指数之差的平方求平均，再开平方，单位为指数点。"
+               "n 是有效预测与观测的配对数。"),
+        "en": ("Local congestion index backtest",
+               "In this backtest, MAE is the mean absolute error, the average absolute difference between predicted and observed congestion indices in index points. "
+               "In this backtest, RMSE is the root mean square error, the square root of the average squared difference between predicted and observed congestion indices in index points. "
+               "The sample size n counts valid prediction–observation pairs."),
+        "vi": ("Kiểm thử chỉ số ùn tắc tại đây",
+               "Trong lần kiểm thử này, MAE là sai số tuyệt đối trung bình giữa chỉ số ùn tắc dự báo và chỉ số quan sát, tính bằng điểm chỉ số. "
+               "Trong lần kiểm thử này, RMSE là căn bậc hai của trung bình bình phương chênh lệch giữa chỉ số ùn tắc dự báo và chỉ số quan sát, tính bằng điểm chỉ số. "
+               "Cỡ mẫu n là số cặp dự báo và quan sát hợp lệ."),
+    },
+}
+
 def norm_lang(lang):
     """只接受 zh/en/vi，其余回退 en（缺译文回退英文的铁律）。"""
     return lang if lang in ("zh", "en", "vi") else "en"
@@ -200,6 +220,11 @@ def ui(key, lang):
 
 
 def source(key):
+    if key == "forecast_metrics":
+        from engine import forecast
+        return "\n\n".join(inspect.getsource(fn) for fn in (
+            forecast._targets, forecast._score, forecast.evaluate_forecast
+        ))
     if key == "road_week":
         from engine import weekly_diagnosis
         return inspect.getsource(weekly_diagnosis)
@@ -339,13 +364,14 @@ def lookup_terms(question):
     return None
 
 
-def _response(terms, lang, last, llm, hits, keys, *, comparison=False):
-    texts = {key: _text(NOTES[key], lang) for key in keys}
-    body, keys, mode = grounded.compose(terms, texts, lang, last, llm, comparison=comparison)
+def _response(terms, lang, last, llm, hits, keys, *, comparison=False, notes=NOTES):
+    texts = {key: _text(notes[key], lang) for key in keys}
+    links = {k: notes[k]["href"] for k in keys if notes[k] is BACKTEST}
+    body, keys, mode = grounded.compose(terms, texts, lang, last, llm, comparison=comparison, links=links)
     if not body:
         prompt = ui("pair" if comparison else "no_source", lang)
         body = f"{prompt} [{ui('all', lang)}](/knowledge?lang={lang})"
-    citations = [{"id": key, "href": NOTES[key]["href"]} for key in keys]
+    citations = [{"id": key, "href": notes[key]["href"]} for key in keys]
     trace = {
         "tool": "knowledge-search", "matched": keys, "retrieval": "fts5-bm25+lsa+rerank",
         "ranking": hits, "query_executed": False, "lang": lang, "composition": mode,
@@ -438,16 +464,19 @@ def answer(question, lang="zh", last=None, llm=None, *, previous_sources=None, c
     out = _answer(question, lang, last, llm, previous_sources, contextual, quotation)
     if out is None and contextual:
         return _response(question, lang, {}, None, [], [])
+    if out and (out["trace"].get("observation") or {}).get("record") == "predict_traffic":
+        out["trace"]["source_result_id"] = last.get("result_id")
+        out["result"]["observation"] = out["trace"]["observation"]
     return out
 
 
-def _local_publication(terms, lang, ranked, texts, diagnostics, *, quotation):
+def _local_publication(terms, lang, ranked, texts, diagnostics, *, quotation, notes=NOTES):
     """An unverified draft cannot donate its sources or erase an independent local hit."""
     first = ranked[0] if ranked else None
     confirmed = first and (first.get("topic") or (
         first.get("matched") and first["score"] >= .40))
     keys = [first["key"]] if confirmed else []
-    out = _response(terms, lang, {}, None, ranked[:3], keys)
+    out = _response(terms, lang, {}, None, ranked[:3], keys, notes=notes)
     out["trace"].update(diagnostics)
     if not keys:
         return out
@@ -479,7 +508,8 @@ def _local_publication(terms, lang, ranked, texts, diagnostics, *, quotation):
 def _answer(question, lang, last, llm, previous_sources, contextual, quotation=False):
     from engine.retrieval import named_topics
 
-    semantic = contextual and (llm is not None or quotation) and bool(question.strip())
+    semantic = contextual and (llm is not None or quotation or
+                               (last or {}).get("tool") == "predict_traffic") and bool(question.strip())
     terms = lookup_terms(question)
     direct = terms is not None
     if terms is None and semantic:
@@ -503,8 +533,26 @@ def _answer(question, lang, last, llm, previous_sources, contextual, quotation=F
             prior = [prior]
         prior = ([k for k in prior if isinstance(k, str) and k in NOTES][:3]
                  if isinstance(prior, (list, tuple)) else [])
-        texts = {key: _text(note, lang) for key, note in NOTES.items()}
         observation = grounded.observation_scope(last)
+        notes = NOTES
+        if (observation or {}).get("record") == "predict_traffic":
+            from engine.query_scope import extract
+
+            # Resolve the local primary source before drafting and auditing,
+            # including on a failed draft. Keep named research topics separate.
+            scope = extract(question)
+            if (not any(row["topic"] and row["key"] != "forecast_metrics" for row in ranked)
+                    and scope.sensor in (None, observation["sensor"])
+                    and scope.model_copy(update={"sensor": None}).can_replay()):
+                if required == "forecast_metrics":
+                    notes = {required: BACKTEST}
+                    ranked = [row for row in ranked if row["key"] == required]
+                    prior = [key for key in prior if key in notes]
+                else:
+                    notes = dict(NOTES, forecast_metrics=BACKTEST)
+            else:
+                observation = None
+        texts = {key: _text(note, lang) for key, note in notes.items()}
         diagnostics = {}
         plan = grounded.contextual_answer(
             question, texts, lang, llm, required, prior,
@@ -519,10 +567,11 @@ def _answer(question, lang, last, llm, previous_sources, contextual, quotation=F
                 plan = None
         if plan and plan[0]:
             keys, summary, compact, measure = plan
-            out = _response(terms, lang, last, None, ranked[:3], keys)
+            out = _response(terms, lang, last, None, ranked[:3], keys, notes=notes)
             # Keep evidence accessible independently of the prose and previous observations.
             if compact or observation:
-                links = [f"[{i}](/knowledge?lang={lang}#{k})" for i, k in enumerate(keys, 1)]
+                links = [f"[{i}]({notes[k]['href']})" if notes[k] is BACKTEST
+                         else f"[{i}](/knowledge?lang={lang}#{k})" for i, k in enumerate(keys, 1)]
                 out["answer"] = summary + " " + " ".join(links)
             else:
                 sections = [grounded.compose(terms, {k: texts[k]}, lang, {}, None,
@@ -531,7 +580,7 @@ def _answer(question, lang, last, llm, previous_sources, contextual, quotation=F
             if measure:
                 out["answer"] += f" [{measure}](/knowledge/source?id=measures)"
             out["result"].update(sources=keys, passages={k: texts[k][1] for k in keys},
-                                 citations=[{"id": k, "href": NOTES[k]["href"]} for k in keys])
+                                 citations=[{"id": k, "href": notes[k]["href"]} for k in keys])
             out["trace"].update(matched=keys, retrieval="semantic-cards",
                                 composition="model-grounded", measure=measure, observation=observation,
                                 **diagnostics)
@@ -543,8 +592,9 @@ def _answer(question, lang, last, llm, previous_sources, contextual, quotation=F
             out = _response(terms, lang, {}, None, ranked[:3], [])
             out["trace"].update(diagnostics)
             return out
-        if not observation or (direct and ranked and ranked[0].get("matched") and ranked[0]["score"] >= .40):
-            out = _local_publication(terms, lang, ranked, texts, diagnostics, quotation=quotation)
+        if (not observation or (required == "forecast_metrics" and notes is not NOTES)
+                or (direct and ranked and ranked[0].get("matched") and ranked[0]["score"] >= .40)):
+            out = _local_publication(terms, lang, ranked, texts, diagnostics, quotation=quotation, notes=notes)
             if observation:
                 out["trace"]["observation"] = observation
             return out

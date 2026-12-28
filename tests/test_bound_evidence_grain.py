@@ -244,6 +244,34 @@ def present_bound(card, question, replies, **road):
     return out, json.JSONDecoder().raw_decode(prompt)[0]
 
 
+@pytest.mark.parametrize("chars", [None, 48])
+def test_rejected_method_drafts_keep_only_a_fitting_cited_calculation(chars):
+    card = ranking(0, 24)
+    row, other = card["items"]
+    wrong = f"{row['name']} 的降速由 99999 对算出。"
+    delivery = dict(form="text", cite=True)
+    if chars:
+        delivery["chars"] = chars
+    out, _ = present_bound(card, f"{row['name']} 的降幅和配对数怎么算？",
+        [wrong, wrong], scope_intent="inspect", names=[row["name"]],
+        sections=["explain", "method"], requirements=["解释降速算法和配对分母"],
+        delivery=delivery)
+    trace, text = out["trace"], out["answer"]
+    assert trace["delivery_reason"] == "writer_rejected"
+    assert trace["writer_attempts"] == len(trace["writer_errors"]) == 2
+    assert trace["source_result_id"] == "prior" and not trace["query_executed"]
+    assert "99999" not in text and other["name"] not in text
+    if chars:
+        assert trace["composition"] != "verified_method" and len(text) <= chars
+        return
+    assert trace["composition"] == "verified_method"
+    assert trace["citation_ids"] == ["road_week"]
+    assert "/knowledge/source?id=road_week" in text and "W1/W0" in text
+    assert row["name"] in text and f'{row["drop"]:.2f} mph' in text
+    assert f'{row["mapped_sites"]} × 7 × 24 = {row["expected_pairs"]}' in text
+    assert f'{row["pairs"]}/{row["expected_pairs"]}' in text
+
+
 @pytest.mark.parametrize("ranks", [[2], [1, 2]])
 def test_written_preview_binds_omitted_dates_to_retained_window(ranks):
     card = ranking(0, 24)
@@ -334,3 +362,52 @@ def test_retry_connects_interpretation_to_verified_pair_without_retyping_counts(
     assert out["trace"]["verified_records"] == ["r1"]
     assert all(part in out["answer"] for part in [body, "0/1", "6/7"])
     assert not out["actions"] and not out["trace"]["query_executed"]
+
+
+def test_editor_corrects_only_the_explanation_of_comparable_days():
+    card = ranking(0, 24)
+    body = "不能。多数可比日反而变快，另有可比日无有效配对。"
+    revised = "不能。多数可比日变快，无有效配对的日期不计入可比日，降速不足以证明施工。"
+    selected = ["r4", "r3"]
+    replies = Mock(side_effect=[
+        "Glendale Freeway 降速 998 mph。",
+        json.dumps(dict(body=body, records=selected, citation_ids=[])),
+        json.dumps(dict(accept=False, answer=revised, records=["r1"])),
+    ])
+    out, _ = present_bound(card, "光凭这点能认定是施工吗？", replies,
+        scope_intent="inspect", ranks=[2], sections=["explain"],
+        requirements=["解释降速与施工的证据边界"], delivery=dict(form="text"))
+    assert replies.call_count == 3
+    menu = json.loads(replies.call_args_list[1].args[0][-1]["content"])["records"]
+    details = [menu[key] for key in selected]
+    assert "无有效配对 2012-06-24, 2012-06-25" in details[0]
+    assert "2/5" in details[1] and "108/161" in details[1]
+    messages = replies.call_args.args[0]
+    review = json.loads(messages[-1]["content"])
+    assert review["draft"] == body and review["read_only_records"] == details
+    assert review["record"]["selected"][0]["peak"]["comparable"] == 5
+    assert review["record"]["selected"][0]["comparable_days"] == 7
+    assert out["answer"] == revised + "\n\n" + "\n".join("- " + row for row in details)
+    assert out["trace"]["editor"] == "revised" and out["trace"]["writer_attempts"] == 2
+    assert set(out["trace"]["verified_records"]) == set(selected)
+    assert not out["trace"]["query_executed"]
+
+
+@pytest.mark.parametrize("review,status", [
+    (json.dumps(dict(accept=True)), "kept"),
+    (json.dumps(dict(accept=False, answer="Glendale Freeway 降速 998 mph。")), "kept"),
+    ('{"accept":false,"answer":"截断', "unavailable"),
+    (TimeoutError(), "unavailable"),
+])
+def test_record_editor_failure_or_acceptance_preserves_checked_delivery(review, status):
+    card = ranking(0, 24)
+    body = "仅凭降速无法确定原因。"
+    replies = Mock(side_effect=["Glendale Freeway 降速 998 mph。",
+        json.dumps(dict(body=body, records=["r3"])), review])
+    out, _ = present_bound(card, "能确定原因吗？", replies, scope_intent="inspect",
+        ranks=[2], sections=["explain"], requirements=["解释证据边界"])
+    assert replies.call_count == 3 and out["trace"]["editor"] == status
+    menu = json.loads(replies.call_args_list[1].args[0][-1]["content"])["records"]
+    assert out["answer"] == body + "\n\n- " + menu["r3"]
+    assert out["trace"]["verified_records"] == ["r3"]
+    assert out["trace"]["writer_attempts"] == 2 and not out["trace"]["query_executed"]

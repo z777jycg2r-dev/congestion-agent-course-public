@@ -44,11 +44,6 @@ try:
 except Exception:
     _condition_parser = None
 
-try:
-    from engine import intent_planner as _intent_planner
-except Exception:
-    _intent_planner = None
-
 # 工具目录：路由提示词用，也用于兜底关键词匹配
 def _dashboard_intent(question):
     """识别「全量/全期看板统计」问句 → (metric, date, sensor_id, top_n)。
@@ -221,27 +216,6 @@ def _false_promise_hit(text):
         if m:
             return m.group(0)
     return ""
-
-
-def _answer_result_mismatch(answer, result):
-    """检出「正文说模型没调通，结果类型却是正常回答」的自相矛盾。
-
-    2026-12-14 留出集实测一次：`数据是谁提供的` 返回
-    via=llm-intent / kind=dataset_scope / query_executed=False，
-    正文却是 planner_unavailable 分支的
-    「这一句没能调用到模型来理解：模型接口超时…」。
-    两次定向验证都没复现（干净历史、手动注入该文案作上一轮历史都不复现），
-    所以这里不做根因断言，只把这条矛盾文案挡在用户之外。
-    返回命中的片段（供 trace 留证），无命中返回空串。
-    """
-    t = str(answer or "")
-    if not t or "没能调用到模型" not in t:
-        return ""
-    kind = (result or {}).get("kind") if isinstance(result, dict) else None
-    # 澄清卡（intent_clarify）说这句是正常的；其它 kind 用它就是自相矛盾。
-    if kind == "intent_clarify":
-        return ""
-    return t[:120]
 
 
 def _site_links_answer(question, last=None):
@@ -3349,9 +3323,9 @@ class TrafficAgent:
     def _chat_download(self, question, lang):
         _, res = self._meta_export_answer(question)
         labels = {
-            "zh": "浏览器将下载当前对话的诊断 JSON，包含此前各轮问答、工具记录和附件预览。分享前请检查隐私信息。若未开始下载，请点结果卡的「证据溯源 → 导出诊断」。",
-            "en": "Your browser will download this chat’s diagnostic JSON with prior turns, tool records and attachment previews. Review it before sharing. If needed, select Export diagnostics on a result card.",
-            "vi": "Trình duyệt sẽ tải JSON chẩn đoán gồm các lượt trước, công cụ và bản xem trước tệp. Hãy kiểm tra trước khi chia sẻ. Nếu cần, chọn Xuất chẩn đoán trên thẻ kết quả.",
+            "zh": "浏览器将下载当前对话的诊断 JSON，包含截至本轮的全部问答、工具记录和附件预览。分享前请检查隐私信息。若未开始下载，请点结果卡的「依据与导出 → 导出诊断」。",
+            "en": "Your browser will download this chat’s diagnostic JSON including this turn, prior turns, tool records and attachment previews. Review it before sharing. If needed, select Export diagnostics on a result card.",
+            "vi": "Trình duyệt sẽ tải JSON chẩn đoán gồm cả lượt này và các lượt trước, công cụ và bản xem trước tệp. Hãy kiểm tra trước khi chia sẻ. Nếu cần, chọn Xuất chẩn đoán trên thẻ kết quả.",
         }
         return {"tool": "general", "params": {}, "answer": labels.get(lang, labels["zh"]),
                 "result": res, "trace": res["_trace"], "via": "meta-export",
@@ -4737,7 +4711,8 @@ class TrafficAgent:
         self._set_session(session_id)
         self._local.action_context = action_context
         self._local.action_executor = action_executor
-        # Pasted queries can include a quotation pair around the whole utterance.
+        # Normalize pasted questions only for locale detection and the offline
+        # reader. Planning and authorization must see the user's quotation.
         routing_question = question.strip()
         for opening, closing in (("“", "”"), ("「", "」"), ("‘", "’"), ('"', '"')):
             if (len(routing_question) >= 2 and routing_question.startswith(opening)
@@ -4754,25 +4729,16 @@ class TrafficAgent:
         for key, value in language_context.items():
             setattr(self._local, key, value)
         try:
-            missing_required = (self.ds.source == "METR-LA" and not self._llm_enabled()
-                                and os.getenv("REQUIRE_MODEL") == "1")
-            # Keep established offline clarification and knowledge flows. Route
-            # memory and constrained time requests through guarded recovery.
-            guarded_offline = False
-            if missing_required and _composite:
-                from engine import day_constraints, query_scope
-                bounds = query_scope.extract(routing_question)
-                guarded_offline = bool(self._signals(routing_question).get("memory_ask")
-                                       or bounds.relative or bounds.hours or bounds.weekdays
-                                       or bounds.start != bounds.end
-                                       or day_constraints.explicit_day_order(routing_question))
-            use_unified = (_composite and (self._llm_enabled() or guarded_offline) and
-                           os.environ.get("UNIFIED_GRAPH", "1").strip() != "0")
+            # The Web handler always supplies its action executor, even on the
+            # first turn without a result card. Keep the optional offline CLI.
+            required = self.ds.source == "METR-LA" and (
+                action_executor is not None or os.getenv("REQUIRE_MODEL") == "1")
+            use_unified = _composite and (self._llm_enabled() or required)
             if use_unified:
                 self._local.on_exec = on_exec
                 try:
                     from engine.unified_graph import run_unified
-                    out = run_unified(self, routing_question, lang, road_context)
+                    out = run_unified(self, question, lang, road_context)
                 finally:
                     self._local.on_exec = None
             else:
@@ -4796,30 +4762,6 @@ class TrafficAgent:
                     else "ok" if out.get("result") else "failed")
                 out.setdefault("synthesis_status",
                                "ok" if out.get("synth_via") == "llm" else "deterministic")
-                # 2026-12-14 R14：输出层一致性兜底。现象：规划成功
-                # （via=llm-intent / kind=dataset_scope / query_executed=False）
-                # 却输出 planner_unavailable 分支的「这一句没能调用到模型来理解：
-                # 模型接口超时…」。两次定向验证（直接调 agent 用干净历史、
-                # 手动把该文案注入上一轮 assistant 历史）都没复现，
-                # 所以不声称已定位根因；只保证这条自相矛盾的正文不会出现在
-                # 用户眼前，命中时改写进 trace 留证。
-                _hit_mm = _answer_result_mismatch(out.get("answer"), out.get("result"))
-                if _hit_mm:
-                    try:
-                        _fa, _fr = self._capability_overview_answer(question, True)
-                    except Exception:
-                        _fa = None
-                    out["answer"] = _fa or (
-                        "这一轮没能生成解释（模型侧没有返回可用内容）。"
-                        "本轮没有执行任何查询，也没有给出任何数字。")
-                    _tmm = out.get("trace")
-                    if not isinstance(_tmm, dict):
-                        _tmm = {}
-                        out["trace"] = _tmm
-                    _tmm["answer_mismatch_replaced"] = {
-                        "orig_head": str(_hit_mm)[:80],
-                        "result_kind": (out.get("result") or {}).get("kind"),
-                        "note": "正文与结果类型自相矛盾，已换成实算文本；根因未定位"}
                 # Diagnose actual final text, including fallbacks, rather than the UI or plan.
                 from engine.i18n_answer import localize_boundary
                 localized = localize_boundary(out, lang, question, self._history, self._last_get)
@@ -4851,6 +4793,9 @@ class TrafficAgent:
     def _remember_turn(self, question, out, _composite=True):
         """Stage the final localized answer once, including early returns."""
         if not isinstance(out, dict) or not _composite:
+            return
+        # Failed plans have no authority to replace a pending or active result.
+        if out.get("planner_status") == "failed" and (out.get("trace") or {}).get("fault_type"):
             return
         with self.session_turn(self._sid()):
             self._state().remember(question, out, self._effective_params(out), self._llm_enabled())
@@ -4886,31 +4831,11 @@ class TrafficAgent:
         validated = decision.validated if decision else state.get("validated")
         if error.get("code") == "planner_unavailable":
             fault = error.get("fault_type") or "model_error"
-            # This is a post-failure fallback, never a pre-model semantic route.
-            # The trace keeps model_judged=false and the precise fault category.
-            from engine import action_plan, direct_queries
-            fallback = (self._chat_download(question, lang)
-                        if knowledge.explicit_chat_export(question) else None)
+            # No binding survived planning. Local explanations can use the
+            # checked context, but cannot invoke a query or action executor.
+            fallback = None
             if knowledge.export_help(question):
                 fallback = self._unified_dispatch(dict(state, decision=None, error=None, validated={"intent_type":"export_help"}))
-            if fallback is None and "incident" in knowledge.search(question):
-                try:
-                    fallback = knowledge.answer(question, lang=lang,
-                                                last=self._last_get(), llm=self.llm)
-                except Exception:
-                    fallback = None
-            # Legacy clients may offer a read-only result resolver for a malformed
-            # plan. Transport failures never authorize playback or a UI action.
-            executor = getattr(self._local, "action_executor", None)
-            context = getattr(self._local, "action_context", None)
-            if (fault == "invalid_schema" and fallback is None and executor and context
-                    and state["scope"].can_replay() and action_plan.should_handle(question, context)):
-                try:
-                    candidate = executor(question, context)
-                    if candidate and candidate.get("result_id") == context.get("result_id"):
-                        fallback = dict(candidate, actions=[])
-                except Exception:
-                    fallback = None
             if fallback is None and sig.get("memory_ask"):
                 try:
                     ans, res = self._memory_answer(question)
@@ -4933,8 +4858,6 @@ class TrafficAgent:
                     "result": {"kind": "region_unavailable", "query_executed": False},
                     "trace": {"query_executed": False, "scope": "METR-LA"},
                     "via": "scope-guard-fallback", "synth_via": "deterministic"}
-            if fallback is None and hasattr(self, "_last_get"):
-                fallback = direct_queries.recover(self, question, sig, lang, state)
             if fallback:
                 fallback.setdefault("trace", {})["model_judged"] = False
                 fallback["trace"]["model_unavailable_fallback"] = fault
@@ -5017,7 +4940,7 @@ class TrafficAgent:
                 return self._unified_trace(query_scope.clarification("subject", lang), validated, "constraint-clarify")
             return self._unified_execute_query(question, validated, sig, lang)
         if intent == "export_help":
-            text = {"zh":"打开回答下方的「证据溯源」，点「导出诊断」保存当前对话，或点「导出 JSON」只保存这张卡。",
+            text = {"zh":"打开回答下方的「依据与导出」，点「导出诊断」保存当前对话，或点「导出 JSON」只保存这张卡。",
                     "en":"Open the source panel and choose Export diagnostics for this chat or Export JSON for one card.",
                     "vi":"Mở mục nguồn và chọn Xuất chẩn đoán cho cuộc trò chuyện hoặc Xuất JSON cho một kết quả."}
             return self._unified_trace(dict(answer=text[lang], tool="general", via="export-help",
@@ -5029,6 +4952,7 @@ class TrafficAgent:
             return self._unified_trace(out, validated, "date-from-ranked-result")
         if intent == "meta_export":
             out = self._chat_download(question, lang)
+            out.update(actions=[{"type": "export_chat"}], planner_status="ok")
             return self._unified_trace(out, validated, "frontend-export-facts")
         if intent == "result_action":
             executor = getattr(self._local, "action_executor", None)
@@ -5059,12 +4983,6 @@ class TrafficAgent:
                              "via": "llm-intent"}, "synth_via": "deterministic"}
             return self._unified_trace(out, validated, "session-checkpoint-facts")
         if intent in ("scope_answer", "system_meta", "chat", "revise_reply"):
-            if intent == "scope_answer":
-                from engine import direct_queries
-                boundary = direct_queries.resolve(self, question, sig, lang, state.get("road_context"),
-                                                  safe_only=True, boundary_only=True)
-                if boundary:
-                    return self._unified_trace(boundary, validated, "typed-scope-facts")
             from engine.conversation import respond
             return respond(state, validated)
         if intent == "knowledge":
@@ -5099,7 +5017,7 @@ class TrafficAgent:
             # example pending_map). Preserve those fields after model planning.
             from engine import direct_queries
             out = direct_queries.resolve(self, question, sig, lang,
-                                         state.get("road_context"), safe_only=True)
+                                         state.get("road_context"), safe_only=True, boundary_only=True)
             if out:
                 return self._unified_trace(out, validated, "typed-clarification")
             ans, res = self._intent_clarify_answer(question, {
@@ -5369,37 +5287,9 @@ class TrafficAgent:
                     "result":{"kind":"region_unavailable","query_executed":False},
                     "trace":{"query_executed":False,"scope":"METR-LA"},"synth_via":"deterministic"}
         from engine import direct_queries
-        # Keep safety boundaries and typed clarification flows ahead of open-ended planning.
-        _model_owns = _composite and self._llm_enabled() and not scope.get('hard_refusal')
-        out = direct_queries.resolve(self, question, scope, lang, road_context,
-                                     safe_only=_model_owns) if _composite else None
-        # Direct tools have already validated scope and parameters. A failed
-        # model request must not block a selection, date reply or known query.
-        _model_judgement = None
-        if not out and self.ds.source == "METR-LA":
-            _model_judgement = self._model_judge(question, lang)
-            failure = (_model_judgement or {}).get("judge_failed")
-            if failure:
-                # A2：模型超时/不可用时，理解权回归规则——完整 direct_queries 兜底。
-                # 这是"模型不可用→规则兜底"既有契约，不是抢占模型理解。
-                try:
-                    from engine import direct_queries as _dq
-                    _fb = _dq.resolve(
-                        self, question, scope, lang, road_context, safe_only=False)
-                    if _fb:
-                        _fb.setdefault("trace", {})["model_unavailable_fallback"] = failure
-                        out = _fb
-                        failure = None
-                except Exception:
-                    pass
-            if failure:
-                message = {"zh":"模型暂时无法完成意图判断，请稍后重试。",
-                           "en":"Intent service unavailable. Please retry.",
-                           "vi":"Không thể xác định ý định. Vui lòng thử lại."}
-                return {"tool":"general", "answer":message.get(lang,message["zh"])+" ("+failure+")",
-                        "via":"model_unavailable", "result":{"kind":"model_unavailable"},
-                        "trace":{"model_judged":False,"fault_type":failure,"query_executed":False},
-                        "planner_status":"failed","tool_status":"not_run","synthesis_status":"not_run"}
+        # Only the optional offline reader reaches this branch. Required
+        # or enabled model turns are handled by the unified graph above.
+        out = direct_queries.resolve(self, question, scope, lang, road_context) if _composite else None
         if not out and fast:
             self._local.fast_mode = True
             try:
@@ -5415,8 +5305,6 @@ class TrafficAgent:
         _via = out.get("via") or ""
         _trace = out.get("trace") if isinstance(out.get("trace"), dict) else {}
         # 2026-12-13：trace.lang 落真实值（缺省 zh），供语种断言与诊断包使用。
-        if _model_judgement:
-            _trace.update(model_judged=True, model_intent=_model_judgement)
         _lang = lang or "zh"
         _trace["lang"] = _lang
         _ans_text = str(out.get("answer") or "")
@@ -5678,404 +5566,6 @@ class TrafficAgent:
         # A2：带模型时最堵日+地图也交给模型规划，规则链只在 no-llm 兜底。
         if _composite and not self._llm_enabled() and self._daymap_chain(question, sig):
             return self._daymap_chain(question, sig, execute=True)
-        # 混合路由主路径（2026-11-24 架构纠偏）：所有数据类对话一律先由模型
-        # 理解，代码按工具清单/参数白名单/硬守门校验后，才允许执行确定性工具。
-        # 不再因为「离线关键词已匹配」就跳过模型——那等于让正则替模型理解问法。
-        if (_intent_planner and _composite and self._llm_enabled() and
-                not sig.get("hard_refusal") and
-                _intent_planner.needs_model_first(question, sig, True)):
-            plan, intent_error = None, None
-            # 把原问句交给校验层（副本，不改 sig）：用于拦住「是多少」被判成范围问句。
-            _isig = dict(sig)
-            _isig["question"] = question
-            # 2026-11-24 22:1x：把上一轮结果的**有序日期列表**作为只读事实
-            # 注入规划模型，让「第一个日期」能解析成具体日期；不靠模型猜。
-            from engine import day_constraints as _dcx
-            _last_res = (self._last_get() or {}).get("result") or {}
-            _facts_text, _ordinal_date, _ordinal_idx = _dcx.context_facts(
-                question, _last_res)
-            inherit = bool(_ordinal_date or action_plan.has_explicit_context(question)
-                           or sig.get("chat") == "followup")
-            if _dcx.explicit_day_order(question):
-                inherit = False
-                _ordinal_date = None
-            if not inherit:
-                _facts_text = ""
-            if (_last_res.get("kind") == "daily_speed_map" and _last_res.get("ranked_days")
-                    and _dcx.explicit_day_order(question) and "换成" in question
-                    and _dcx.parse_day_count(question) == 1
-                    and not any(k in question for k in ("表格", "文字", "曲线", "不要地图"))):
-                # Carry presentation only. The old computed day is not a filter.
-                _isig["repeat_rank_map"] = True
-                _facts_text = "延续地图展示方式，重新按新方向排名，output=map。"
-            _profile = self.describe_data() + ("\n\n" + _facts_text if _facts_text else "")
-            if _ordinal_date:
-                _isig["ordinal_date"] = _ordinal_date
-            try:
-                # Supply structured facts for explicit references only. Never feed old
-                # clarification cards back to the planner for an independent request.
-                _hist2 = self._history() if inherit else []
-                plan = _intent_planner.build_plan(
-                    self.llm, question, self.tool_catalog, _profile,
-                    history=_hist2)
-                validated, intent_error = _intent_planner.validate_plan(
-                    plan, self.tool_catalog, _isig)
-                if intent_error and intent_error.get("code") != "low_confidence":
-                    plan = _intent_planner.build_plan(
-                        self.llm, question, self.tool_catalog, _profile,
-                        intent_error, history=_hist2)
-                    validated, intent_error = _intent_planner.validate_plan(
-                        plan, self.tool_catalog, _isig)
-                    if intent_error and intent_error.get("code") == "composite_rule_layer":
-                        _rule_parts = self._composite_parts(question, sig, True)
-                        if _rule_parts:
-                            return self._answer_composite(question, _rule_parts)
-            except Exception as exc:
-                # 模型服务层故障（限流/超时/网络/输出不可解析）与「问句歧义」是两类事：
-                # 前者不是用户没说清楚，不能让用户改问法。原始异常可能含
-                # api_key / 限流报文，绝不回显到正文，只用类型名做无敏感标注。
-                # 2026-11-21：把 llm_client 的 [kind] 类别解析出来并落脱敏日志，
-                # 便于区分鉴权失败/余额不足/限流/超时/解析失败，而不是一句
-                # 「服务繁忙」把原因盖住。日志不含密钥、不含问句原文。
-                intent_error = {"code": "planner_unavailable",
-                                "message": "模型理解服务暂时不可用，请稍后重试同一句",
-                                "fault_type": _classify_llm_fault(exc)}
-                _log_llm_fault(intent_error["fault_type"], question)
-                validated = None
-            if intent_error:
-                # 2026-12-13 G01：模型服务抖动（超时/解析失败）时，带明确日期的
-                # dashboard 查询不该变成「取不到数」——用规则路径直接算（0.1 已验证
-                # 规则版能正确出数），并如实标 via。只针对 planner_unavailable，
-                # 歧义问句仍走澄清。
-                _qd2 = re.sub(r"\s+", "", (question or "").lower())
-                if intent_error.get("code") == "planner_unavailable":
-                    # A2：模型超时/解析失败时理解权回归规则——用完整 direct_queries
-                    # 兜底（safe_only=False），否则模型不可用就没有任何理解路径。
-                    # 这是"模型不可用→规则兜底"的既有契约，不是抢占模型理解。
-                    try:
-                        from engine import direct_queries as _dq
-                        _fallback = _dq.resolve(
-                            self, question, sig,
-                            getattr(self._local, "answer_lang", None),
-                            getattr(self._local, "road_context", None), safe_only=False)
-                        if _fallback:
-                            return _fallback
-                    except Exception:
-                        pass
-                    _m = re.search(r"(\d{4}-\d{2}-\d{2})", question or "")
-                    _dash_word = any(k in (question or "") for k in (
-                        "均速", "平均速度", "速度", "最慢", "低速", "全网", "多少",
-                        "mean speed", "average speed", "slowest"))
-                    if _m and _dash_word:
-                        try:
-                            from engine import dashboard_data as _ddx
-                            _days = (_ddx.daily() or {}).get("days") or []
-                            if _m.group(1) in _days:
-                                forced_route = {
-                                    "tool": "dashboard_stats",
-                                    "params": {"question": question, "metric": "overview",
-                                               "date": _m.group(1)},
-                                    "road_hint": None,
-                                    "rationale": "模型抖动降级：明确日期看板查询按规则算",
-                                    "via": "fallback(dashboard-rule)",
-                                    "intent_plan": None}
-                                intent_error = None
-                        except Exception:
-                            pass
-                # 上一轮有序日期已由代码解析成功时，「第一个日期几点最慢」
-                # 不该因模型低置信而卡在澄清：只读事实足以确定查询参数。
-                _hour2 = any(k in _qd2 for k in ("几点", "小时", "逐时", "每小时", "日内"))
-                if (_ordinal_date and _hour2 and
-                        "2012-03-01" <= _ordinal_date <= "2012-06-27" and
-                        intent_error.get("code") in
-                        ("low_confidence", "needs_user", "clarify")):
-                    forced_route = {
-                        "tool": "dashboard_stats",
-                        "params": {"question": question, "metric": "hourly",
-                                   "date": _ordinal_date,
-                                   "date_from_ordinal": True,
-                                   "planner_low_confidence": True},
-                        "road_hint": None,
-                        "rationale": "模型低置信但上一轮有序日期已由代码解析",
-                        "via": "llm-intent",
-                        "intent_plan": validated}
-                    intent_error = None
-                # 站内链接类问句：模型低置信也要先过模型（已过），
-                # 再由代码给只读页面事实 + 模型表达，不甩空澄清卡。
-                if intent_error and _is_site_link_question(question) and \
-                        intent_error.get("code") in ("low_confidence", "needs_user",
-                                                     "invalid_plan"):
-                    _f_ans, _f_res = _site_links_answer(
-                        question, self._last_get() or {})
-                    _ph2 = ""
-                    try:
-                        _g = self._generative_reply(
-                            question + "\n\n[只读事实：站内可用页面 %s。约束：只能说明这些页面路径及用途；不得声称已执行或即将执行任何查询/出图，不得给出具体日期、参数或数值]" % ", ".join(
-                                _f_res.get("links") or []),
-                            "chitchat", lang or "zh")[0]
-                        # 2026-12-14：与能力分支同一层兜底——模型若仍写出「我就取某天出图」
-                        # 这类本轮未执行的动作，直接丢弃正文，只保留页面清单。
-                        _ph2 = _false_promise_hit(_g)
-                        _ans = (_f_ans if _ph2 else _g + "\n\n" + "\n".join(
-                            "· [%s](%s)" % (x, x) for x in
-                            (_f_res.get("links") or [])))
-                    except Exception:
-                        _ans = _f_ans
-                    _res = dict(_f_res)
-                    _res["_trace"] = dict(_res.get("_trace") or {})
-                    if _ph2:
-                        _res["_trace"]["promise_removed"] = _ph2
-                    _res["_trace"].update({"intent_plan": validated,
-                                           "via": "llm-intent",
-                                           "planner_status": "ok",
-                                           "read_only_facts": "site_links"})
-                    _route = {"tool": "general", "params": {"site_links": True},
-                              "road_hint": None,
-                              "rationale": "模型理解后由只读页面事实生成表达",
-                              "via": "llm-intent"}
-                    return {"tool": "general", "params": {"site_links": True},
-                            "answer": _ans, "result": _res, "trace": _res["_trace"],
-                            "route": _route, "via": "llm-intent", "synth_via": "llm"}
-                # 2026-12-13：模糊「任意/最近一周」缺日期 → 用确定性示例周直接算，
-                # 而不是甩空澄清卡。示例周固定、可复现，并明确标注可改日期。
-                if intent_error and intent_error.get("code") in ("low_confidence", "needs_user"):
-                    _ex = self._answer_example_week(question, lang)
-                    if _ex:
-                        return _ex
-                # 2026-11-24：模型可用但规划失败（限流/超时/无效输出/低置信）
-                # 一律终止本轮，不执行工具、不给业务正文。降级只在完全无模型
-                # （CLI / --no-llm）时由前置确定性守门提供，并如实标注 via。
-                ans, res = self._intent_clarify_answer(question, intent_error, plan)
-                res["_trace"]["planner_status"] = "failed"
-                route = {"tool": "general", "params": {}, "road_hint": None,
-                         "rationale": "本轮未完成问题理解，未执行任何工具",
-                         "via": "intent-guard"}
-                return {"tool": "general", "params": {}, "answer": ans,
-                        "result": res, "trace": res["_trace"], "route": route,
-                        "via": route.get("via"), "synth_via": "deterministic"}
-            intent = (validated or {}).get("intent_type")
-            if intent == "scope_answer":
-                if fallback_route is not None:
-                    # 模型把看板统计当成能力介绍：回灌纠正，让它按工具清单重选，
-                    # 而不是拿 12 路抽样的能力说明顶包。
-                    try:
-                        plan = _intent_planner.build_plan(
-                            self.llm, question, self.tool_catalog, self.describe_data(),
-                            {"code": "dashboard_stat_not_scope",
-                             "message": "这是可查的看板统计，必须选 query_tool + dashboard_stats"})
-                        validated, _e2 = _intent_planner.validate_plan(
-                            plan, self.tool_catalog, _isig)
-                        if validated and validated.get("intent_type") == "query_tool" and not _e2:
-                            forced_route = {"tool": validated["tool"],
-                                            "params": dict(validated.get("params") or {}),
-                                            "road_hint": None,
-                                            "rationale": "模型回灌后由工具清单唯一匹配",
-                                            "via": "llm-intent",
-                                            "intent_plan": validated}
-                    except Exception:
-                        pass
-                    if forced_route is not None:
-                        # 跳过下面的能力介绍 return，落入正常工具执行主流程
-                        intent = "query_tool"
-                if intent == "scope_answer":
-                    # 模型已理解意图；正文由模型基于只读事实生成，不再套模板抢答。
-                    # 实算的能力/范围事实仍随结果返回，供前端与证据链核对。
-                    _f_ans, _f_res = self._capability_overview_answer(question, True)
-                    _ph = ""
-                    try:
-                        _g_ans, _g_res = self._chat_answer(
-                            question, "capability", {"tool": "general"}, lang)
-                        # _chat_answer 生成失败会回退到内置 chitchat 模板，
-                        # 此时不能把模板当"本轮生成正文"，如实标未生成。
-                        if (_g_res.get("generated_by") != "llm" or
-                                "这句我没有对应的数据或工具" in _g_ans):
-                            raise ValueError("capability synthesis unavailable")
-                        ans = _g_ans
-                        # 2026-12-14：能力/范围正文由模型生成，若它承诺了本轮并未执行的
-                        # 动作（「由工具实际绘制」「我就取某天出图」），丢弃该正文，
-                        # 改用代码实算事实文本；命中片段只进 trace，不给用户看。
-                        _ph = _false_promise_hit(_g_ans)
-                        if _ph:
-                            ans = _f_ans
-                        # 结果类型仍用代码实算的范围/能力事实，供前端与证据链核对；
-                        # 只把**正文**换成模型基于同一份事实生成的表达。
-                        res = dict(_f_res)
-                        res["model_answer"] = _g_ans
-                        res["model_result"] = _g_res
-                        res["read_only_facts"] = {
-                            "data_range": _f_res.get("data_range"),
-                            "capabilities": _f_res.get("capabilities"),
-                            "not_included": _f_res.get("not_included")}
-                        if sig.get("memory_ask"):
-                            _m_ans, _m_res = self._memory_answer(question)
-                            _facts = {
-                                "kind": _m_res.get("kind"),
-                                "answer_head": _m_ans[:200],
-                                "note": "会话记忆由代码实算，模型只据此组织语言"}
-                            res["read_only_facts"]["session_memory"] = _facts
-                            # 让模型基于实算记忆事实表达，而不是套能力清单；
-                            # 若模型正文偏离事实（编造交互），回退到实算文本。
-                            try:
-                                _mm = self._generative_reply(
-                                    question + "\n\n[只读事实：%s]" % json.dumps(
-                                        _facts, ensure_ascii=False)[:400],
-                                    "memory", lang or "zh")[0]
-                                ans = _mm
-                                res["_trace"]["memory_synthesis"] = "llm"
-                            except Exception:
-                                ans = _m_ans
-                                res["_trace"]["memory_synthesis"] = "code-facts"
-                        res["_trace"] = dict(_f_res.get("_trace") or {})
-                        res["_trace"].update({"intent_plan": validated,
-                                              "via": "llm-intent",
-                                              "query_executed": False,
-                                              "facts_source": "code-computed"})
-                        if _ph:
-                            # 只在证据链里留证：模型正文被空承诺兜底替换过。
-                            res["_trace"]["promise_removed"] = _ph
-                    except Exception:
-                        # 生成失败：保留实算事实卡，明确标注"解释未生成，可重试"，
-                        # 不用模板话术冒充模型正文，也不标成已生成。
-                        _caps = ", ".join(str(x) for x in
-                                          (_f_res.get("capabilities") or [])[:3])
-                        ans = f"当前数据为 {self.ds.source}，覆盖 {self._date_range[0]} 至 {self._date_range[1]}。可做 {_caps or '道路时段分析'}。"
-                        res = dict(_f_res)
-                        res["_trace"] = dict(_f_res.get("_trace") or {})
-                        res["_trace"].update({"intent_plan": validated,
-                                              "via": "llm-intent",
-                                              "query_executed": False,
-                                              "synthesis_status": "not_generated"})
-                    route = {"tool": "general", "params": {"scope": True},
-                             "road_hint": None, "rationale": "模型理解为能力范围问句",
-                             "via": "llm-intent"}
-                    return {"tool": "general", "params": {"scope": True}, "answer": ans,
-                            "result": res, "trace": res["_trace"], "route": route,
-                            "via": route.get("via"), "synth_via": "llm"}
-            # 上一轮有序日期解析成功已生成 forced_route 时，不再走澄清卡。
-            if forced_route is not None and intent == "clarify":
-                intent = "query_tool"
-            if intent == "clarify":
-                # 2026-12-13：模糊「任意/最近一周」→ 确定性示例周直接算，不甩空卡。
-                _ex = self._answer_example_week(question, lang)
-                if _ex:
-                    return _ex
-                # 站内页面路径是只读事实：模型判不清"要哪个链接"时，
-                # 由代码给出完整路径卡片，正文由模型基于该事实表达，
-                # 而不是甩一张空澄清卡、更不是模板业务答案。
-                if _is_site_link_question(question):
-                    _f_ans, _f_res = _site_links_answer(
-                        question, self._last_get() or {})
-                    try:
-                        _g = self._generative_reply(
-                            question + "\n\n[只读事实：站内可用页面 %s。约束：只能说明这些页面路径及用途；不得声称已执行或即将执行任何查询/出图，不得给出具体日期、参数或数值]" % ", ".join(
-                                _f_res.get("links") or []),
-                            "chitchat", lang or "zh")[0]
-                        ans = _g + "\n\n" + "\n".join(
-                            "· [%s](%s)" % (x, x) for x in
-                            (_f_res.get("links") or []))
-                    except Exception:
-                        ans = _f_ans
-                    res = dict(_f_res)
-                    res["_trace"] = dict(res.get("_trace") or {})
-                    res["_trace"].update({"intent_plan": validated,
-                                          "via": "llm-intent",
-                                          "read_only_facts": "site_links"})
-                    route = {"tool": "general", "params": {"site_links": True},
-                             "road_hint": None,
-                             "rationale": "模型理解后由只读页面事实生成表达",
-                             "via": "llm-intent"}
-                    return {"tool": "general", "params": {"site_links": True},
-                            "answer": ans, "result": res, "trace": res["_trace"],
-                            "route": route, "via": "llm-intent", "synth_via": "llm"}
-                ans, res = self._intent_clarify_answer(
-                    question, {"code": "needs_user",
-                               "message": validated.get("reason") or "意思还不够明确"},
-                    validated)
-                res["_trace"]["intent_plan"] = validated
-                route = {"tool": "general", "params": {}, "road_hint": None,
-                         "rationale": "模型判断需要用户确认", "via": "llm-intent"}
-                return {"tool": "general", "params": {}, "answer": ans,
-                        "result": res, "trace": res["_trace"], "route": route,
-                        "via": route.get("via"), "synth_via": "deterministic"}
-            if intent == "refuse_out_of_scope":
-                # 不要用通用 capability_tool：它会拿主数据集日期范围回答，
-                # 用户问 Chicago 的动态交通量时会得到不相干的 LA 范围。
-                # 11-22：按内容分流，避免「Chicago 天气因素事故」被套上
-                # 「没有动态交通量」这种不相干的拒绝理由。
-                _qd = re.sub(r"\s+", "", (question or "").lower())
-                # 2026-12-13：导出「对话历史/本次会话」是界面功能，不能套动态交通量模板。
-                _asks_meta_export = knowledge.is_chat_export(question)
-                _asks_volume = (
-                    sig.get("unsupported_metric") or
-                    _is_unsupported_metric_question(question) or
-                    (any(k in _qd for k in ("每小时", "逐时", "按小时", "小时")) and
-                     any(k in _qd for k in ("多少车", "车数", "过了多少", "几辆"))))
-                if _asks_meta_export:
-                    ans, res = self._meta_export_answer(question)
-                elif _is_causal_claim_question(question):
-                    ans, res = self._causal_claim_answer(question)
-                elif _asks_volume:
-                    # 真问「每小时过了多少车」这类动态交通量，必须直说做不了，
-                    # 不能被 Chicago 范围说明冲淡（回归 O-capability）。
-                    ans, res = self._unsupported_metric_answer(question)
-                elif (sig.get("realtime") or
-                      any(k in _qd for k in ("实时", "当前路况", "现在堵",
-                                             "今天的路况", "当下路况", "live"))):
-                    # 2026-12-14：实时类拒绝有自己的实话，不能落到交通量模板。
-                    ans, res = self._realtime_unavailable_answer(question)
-                elif sig.get("chicago"):
-                    ans, res = self._chicago_scope_answer(question)
-                else:
-                    ans, res = self._unsupported_metric_answer(question)
-                res["_trace"].update({"intent_plan": validated,
-                                      "via": "llm-intent"})
-                route = {"tool": "capability",
-                         "params": {"question": question},
-                         "road_hint": None,
-                         "rationale": "模型理解为当前能力不支持",
-                         "via": "llm-intent"}
-                return {"tool": "capability", "params": {"question": question},
-                        "answer": ans, "result": res, "trace": res["_trace"],
-                        "route": route, "via": route.get("via"),
-                        "synth_via": "deterministic"}
-            elif intent == "query_tool":
-                _pp = dict(validated.get("params") or {})
-                if validated["tool"] == "dashboard_stats" and _pp.get("output") == "map":
-                    mapped = self._ranked_day_map(question, _pp)
-                    if mapped:
-                        mapped["trace"]["intent_plan"] = validated
-                        mapped["trace"]["planner_status"] = "ok"
-                        return mapped
-                    return {"tool": "dashboard_stats", "result": {"available": False},
-                            "answer": "该范围没有可用于排名的有效日期。", "trace": {"via": "rank-map-empty"}}
-                # 上一轮有序日期的 ordinal 引用（第一个/最后一个…）：
-                # 用户原句里的事实由代码解析，不能让模型猜或漏传。
-                if _ordinal_date and _pp.get("date") != _ordinal_date:
-                    _pp["model_original_date"] = _pp.pop("date", None)
-                    _pp["date"] = _ordinal_date
-                    _pp["date_from_ordinal"] = True
-                # 「几点最慢 / 逐小时」且日期落在 Dashboard 全量 207 路范围内
-                # （2012-03-01~06-27）时，不能用 12 路抽样的 daily_profile
-                # （只到 2012-05-13），改走 dashboard_stats 的 hourly。
-                _qd = re.sub(r"\s+", "", (question or "").lower())
-                _hour_words = any(k in _qd for k in
-                                  ("几点", "小时", "逐时", "每小时", "日内"))
-                if (_ordinal_date and _hour_words and
-                        "2012-03-01" <= _ordinal_date <= "2012-06-27"):
-                    _pp = {"question": question, "metric": "hourly",
-                           "date": _ordinal_date,
-                           "date_from_ordinal": True,
-                           "model_original_tool": validated["tool"]}
-                    forced_route = {"tool": "dashboard_stats",
-                                    "params": _pp, "road_hint": None,
-                                    "rationale": "上一轮有序日期 + 全量看板日内口径",
-                                    "via": "llm-intent", "intent_plan": validated}
-                else:
-                    forced_route = {"tool": validated["tool"],
-                                    "params": _pp, "road_hint": None,
-                                    "rationale": "模型理解后由完整工具清单唯一匹配",
-                                    "via": "llm-intent",
-                                    "intent_plan": validated}
         # 生成式对话优先：开放问句直接交给大模型，跳过「JSON 路由 → 能力边界卡」
         # 这条老链路。硬越界 / 状态 / 档案 / 模型身份仍然走各自的确定性路径。
         if (sig["generative"] and not sig["hard_refusal"] and

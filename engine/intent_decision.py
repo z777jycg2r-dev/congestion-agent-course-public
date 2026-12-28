@@ -11,7 +11,7 @@ from engine import intent_planner, reply_state
 
 Route = Literal[
     "repair_plan", "execute", "read_result", "execute_task", "conversation",
-    "present", "structured_turn", "road_decision", "sample_evidence",
+    "present", "structured_turn", "road_decision", "sample_evidence", "forecast",
 ]
 ROUTES = get_args(Route)
 _INTENTS = (*intent_planner.INTENT_TYPES, "view_goal", "field_sample", "structured_turn", "road_week",
@@ -69,6 +69,8 @@ def _route(result: dict, attempts: int) -> Route:
     if result.get("output"):
         return "present"
     intent = (result.get("validated") or {}).get("intent_type")
+    if intent == "query_tool" and result["validated"].get("tool") == "predict_traffic":
+        return "forecast"
     if intent == "field_sample":
         return "sample_evidence"
     if intent == "road_week":

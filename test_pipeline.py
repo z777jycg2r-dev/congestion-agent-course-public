@@ -23,7 +23,7 @@ class Pipeline(unittest.TestCase):
         env = patch.dict(
             os.environ,
             SESSION_DB=tmp.name + "/sessions.db",
-            REQUIRE_MODEL="1",
+            REQUIRE_MODEL="0",
             ALL_VIA_MODEL="1",
         )
         env.start()

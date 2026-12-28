@@ -515,7 +515,7 @@ def presentation_plan(plan: Turn):
         and not (plan.positions or plan.subject or plan.subjects or plan.excluded_quotes)
         and plan.ui.mode in ("none", "forbid")
         and plan.view in ("none", "auto")
-        and plan.layout.style != "auto"
+        and (plan.layout.style != "auto" or plan.layout.speed_unit)
     ):
         return plan.model_copy(update={"op": "reformat"})
     return plan
@@ -883,12 +883,12 @@ def process(state, plan: Turn):
             answer = ""
         elif plan.op == "explain" and excluded:
             answer = (
-                turn_view.explain(excluded, lang, plan.focus)
+                turn_view.explain(excluded, lang, plan.focus, speed_unit=plan.layout.speed_unit)
                 if plan.focus == "missing_slots"
                 else turn_view.project(rows, metric, plan.layout, lang)
             )
         elif plan.op == "explain":
-            answer = turn_view.explain(rows[0], lang, plan.focus)
+            answer = turn_view.explain(rows[0], lang, plan.focus, speed_unit=plan.layout.speed_unit)
             ledger = [
                 dict(s, selected=positions[:1]) if s["id"] == snap["id"] else s
                 for s in ledger
@@ -1232,6 +1232,7 @@ def process(state, plan: Turn):
             compact = " ".join(r["sensor"] or "" for r in rows).strip()
             if (
                 len(compact) > plan.layout.max_chars
+                or (metric == "speed" and (plan.layout.speed_unit or plan.layout.with_unit))
                 or hourly_window or detail or profile_replay or (plan.layout.columns and plan.layout.columns != ["sensor"])
                 or not compact
                 or plan.op not in ("read", "reformat", "query", "edit")

@@ -266,7 +266,9 @@ class Scope(BaseModel):
             if (
                 not road
                 and not sensor
-                and re.search("这条路|传感器|高速|公路|freeway|highway", question, re.I)
+                and (observations.ROAD_SUBJECT.search(question)
+                     or observations.ROAD_REFERENCE.search(question)
+                     or "传感器" in question)
             ):
                 return clarification("subject", lang)
         if road and sensor:

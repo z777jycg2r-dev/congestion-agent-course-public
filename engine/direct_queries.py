@@ -66,6 +66,8 @@ def resolve(agent, question, signals, lang, road_context, safe_only=False, bound
     # A failed or required model must never trigger this path.
     if (agent.ds.source == "METR-LA" and not safe_only and not agent._llm_enabled()
             and os.getenv("REQUIRE_MODEL") != "1" and not draft):
+        if not last and road_search.date_reply(question):
+            return query_scope.clarification("subject", lang)
         scope = scope.follow(question, last.get("result"))
         if last and not last.get("pending_day") and not scope.issue:
             from engine import dialogue
@@ -151,29 +153,6 @@ def bound_observation(agent, question, signals, lang, last, draft):
         if not draft and (last.get("pending_day") or (last.get("result") or {}).get("date")):
             return _record(agent, question, observations.resolve(agent, question, signals, lang))
     return None
-
-
-def recover(agent, question, signals, lang, state):
-    """A failed planner can resume a typed observation or report a hard boundary.
-
-    No default-period ranking or generic map matching. A server-owned pending
-    date may still be filled, but it cannot authorize browser navigation.
-    """
-    last = agent._last_get() or {}
-    draft = last.get("road_search")
-    boundary = resolve(agent, question, signals, lang, draft, safe_only=True, boundary_only=True)
-    if boundary:
-        return boundary
-    scope = state["scope"]
-    if scope.hours or scope.problem({"tool": None}) or signals.get("hard_refusal"):
-        return None
-    if not draft and last.get("pending_map"):
-        return _pending_map(agent, question, lang)
-    if not day_constraints.explicit_day_order(question):
-        observation = dated_observation(agent, question, signals, lang)
-        if observation:
-            return observation
-    return bound_observation(agent, question, signals, lang, last, draft)
 
 
 def _pending_map(agent, question, lang):
