@@ -207,6 +207,15 @@ def normalize_reference(road, active, question):
             spec["priority"]=dict(priority,scope="displayed")
     if spec.get("scope_intent")!="inspect":
         return spec
+    # A read may echo its verified calendar. Keep edits, resets and
+    # child filters visible to the existing calendar binder.
+    if not (active.get("subset") or active.get("audit") or spec.get("weekday_quote")
+            or spec.get("reset_hours")):
+        for key in ("weekdays", "include_dates", "exclude_dates"):
+            if (key in spec and key in active and isinstance(spec[key], list)
+                    and spec[key] == active[key] and all(type(v) is type(w)
+                        for v, w in zip(spec[key], active[key]))):
+                spec.pop(key)
     # Use the existing card selector before the operand lock, so the writer
     # and the next turn see the same explicit ordinal as the user.
     if (active.get("names") and not (priority or spec.get("names") or spec.get("limit"))

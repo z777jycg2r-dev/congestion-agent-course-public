@@ -236,6 +236,10 @@ revise 仅对上次非数据答复重新排版、精简或选择条目，可写 
             if isinstance(raw,dict) and raw.get("task")=="road_week":
                 from engine.road_request import plan as plan_road
                 return plan_road(llm,question,raw,turns,weekly,dict(reply_context or {},paired_observations=observations))
+            # Knowledge is a capability tag. The search receives the
+            # original question and session evidence, never generated answers.
+            if isinstance(raw, dict) and raw.get("task") == "knowledge":
+                return Request(task="knowledge").complete(question)
             if isinstance(raw,dict) and raw.get("task")=="data":
                 raw={k:v for k,v in raw.items() if k in Request.model_fields}
             request=Request.model_validate(raw)

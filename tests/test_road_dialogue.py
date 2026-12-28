@@ -757,5 +757,6 @@ def test_coverage_transition_stays_with_the_selected_window():
     assert "5/10" in summary and "6/8" in summary and "60%" in summary
     assert "3/8" not in summary and "40.00 → 39.00" in summary
     lines = [line.text for line in evidence_lines(book, "en").values()]
-    assert any("5/10" in line and "6/8" in line for line in lines)
+    assert any("6/8" in line for line in lines)
+    assert all("5/10" not in line for line in lines)  # current ranking only
     assert all("5/10" not in line for line in lines if "Peak loss" in line)

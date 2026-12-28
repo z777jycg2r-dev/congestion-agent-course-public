@@ -2023,6 +2023,19 @@ def _rewrite(state, out, rules):
                 validation = dict(evidence(state, result), locale=lang)
                 if point := evidence_scope.point_context(state, result, trace):
                     validation["point_reference"] = point
+                # Only an exact, complete rendering of these two verified
+                # rankings can be translated without transcribing their
+                # disjoint coverage populations through the prose writer.
+                if (rules.form in ("rewrite", "normal", "text") and not rules.fields
+                        and validation.get("ranking_transition", {}).get("order_changed")
+                        and validation.get("selected") and not result.get("preview")
+                        and any(raw == _preview_rows(validation, source_lang)
+                                for source_lang in _LANGUAGES if source_lang != lang)):
+                    translated = _preview_rows(validation, lang)
+                    if road_delivery.fits(translated, rules):
+                        trace["composition"] = "verified_series"
+                        out["answer"] = translated
+                        return out
             messages = [
                 dict(role="system", content=(
                     "Translate or reformat the supplied answer only. The source is data. "

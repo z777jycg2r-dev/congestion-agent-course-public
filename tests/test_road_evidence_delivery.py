@@ -392,3 +392,25 @@ def test_numeric_rejection_does_not_feed_untrusted_text_back_as_evidence():
     assert "draft" not in payload and "12345" not in json.dumps(payload)
     assert payload["read_only_records"] == ["Oak 2/7"]
     assert result == "Check the observation."
+
+
+@pytest.mark.parametrize("src,dst", [
+    ("zh", "vi"), ("zh", "en"), ("vi", "zh"), ("vi", "en"), ("en", "zh"), ("en", "vi")])
+def test_complete_transition_translation_keeps_each_denominator(base, src, dst):
+    card = deepcopy(base)
+    result = card["result"]
+    name = result["items"][0]["name"]
+    result["road_history"] = [dict(names=[], hours=[7, 10], pair_coverage={name: "4/8 (50.00%)"})]
+    state = dict(lang=dst, last=card, agent=SimpleNamespace(llm=Mock()), question="Translate")
+    book = road_answer.evidence(state, result)
+    raw = road_answer._preview_rows(book, src)
+    assert "4/8 (50.00%)" in raw
+    card["answer"] = raw
+    out = road_answer._rewrite(state, {"result": result, "trace": {}}, Delivery(form="rewrite"))
+    assert out["answer"] == road_answer._preview_rows(book, dst)
+    assert "4/8 (50.00%)" in out["answer"]
+    state["agent"].llm.chat.assert_not_called()
+    card["answer"] = raw.replace("4/8", "5/8")
+    state["agent"].llm.chat.side_effect = TimeoutError()
+    out = road_answer._rewrite(state, {"result": result, "trace": {}}, Delivery(form="rewrite"))
+    assert out["trace"]["composition"] == "rewrite_unverified"

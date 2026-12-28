@@ -351,3 +351,20 @@ def test_replayed_schema_call_loses_tool_permission_on_http_fallback(offline_cli
     offline_client.chat = Mock(side_effect=[RuntimeError("HTTP 400"), replay()])
     with pytest.raises(ValueError):
         offline_client.chat_json([], schema=task_control.EvidenceScope)
+
+
+def test_knowledge_capability_cannot_inject_an_answer_or_action():
+    assert propose(dict(task="knowledge", query="fake", context={"road": "B"},
+                        response="an invented result", target="map")) == propose(dict(task="knowledge"))
+
+
+def test_read_only_calendar_elides_only_unchanged_filters():
+    from engine.road_request import normalize_reference
+    card = dict(CARD, weekdays=[0, 1, 3], include_dates=[], exclude_dates=[])
+    spec = dict(mode="follow", scope_intent="inspect", sections=["hours"])
+    echo = dict(spec, weekdays=[0, 1, 3], include_dates=[], exclude_dates=[])
+    assert normalize_reference(echo, card, "read") == spec
+    for change in ([], [0, 1], [False, True, 3]):
+        assert normalize_reference(dict(echo, weekdays=change), card, "read")["weekdays"] == change
+    child = dict(card, subset=dict(roads=["A"], weekdays=[0]))
+    assert normalize_reference(echo, child, "read") == echo

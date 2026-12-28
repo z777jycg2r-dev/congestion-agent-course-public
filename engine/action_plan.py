@@ -331,7 +331,7 @@ def authorized(llm, question, action, *, geographic=False, condition=None, page_
             return False
         if command.get("date"):
             target = {k: command.get(k) for k in ("date", "hour", "sensor_id", "road")}
-            binding = ("待独立核对的单日地图目标（hour为24小时制起始整点，空测点且无道路表示全网）："
+            binding += ("待独立核对的单日地图目标（hour为24小时制起始整点，空测点且无道路表示全网）："
                         + json.dumps(target, ensure_ascii=False)
                         + "。用户明确指定的范围必须与目标一致。日期和小时可单独绑定全网地图。"
                           "区分当前委托与打开后用户自行浏览的行为。只在用户明确要求现在打开此视图时授权，"
@@ -361,7 +361,7 @@ def authorized(llm, question, action, *, geographic=False, condition=None, page_
     scope_rule = (
         "只核准无筛选的页面导航。open_map 只打开街道地图首页，open_dashboard 只打开全网分析看板首页。"
         "要求应用日期、时段、测点、道路、名次、沿用结果、定位、标图或计算数据时必须返回none。"
-        "明确撇清的旧结果不算筛选。"
+        "明确排除的查询或旧结果不算筛选。切换到指定独立页面属于该页面的导航，不是页内视图切换。"
         if page_only else
         "open_map 可打开地图首页、定位或重开地图，open_dashboard 可打开分析看板首页或指定日期的看板。"
         "日期、测点、小时、筛选等是单一动作的参数。"
