@@ -508,6 +508,8 @@ def decide(state):
                 },
                 "trace": trace,
                 "planner_status": "ok",
+                # A completed coverage check can yield no eligible road.
+                "tool_status": "ok" if trace["query_executed"] else "not_run",
                 "synth_via": "verified-facts",
             }
         }
@@ -610,7 +612,6 @@ def decide(state):
             if (plan.names and plan.selection_quote and plan.selection_quote in state["question"]
                     and len(historical)==1 and "hours" not in plan.sections):
                 checkpoint=historical[0]
-                trace["history_index"]=checkpoint
             elif quoted_read:
                 return unavailable("missing_parent")
             elif (bounds[0] <= interval[0] < interval[1] <= bounds[1]
@@ -640,16 +641,39 @@ def decide(state):
     lines = []
     sections = list(plan.sections)
     if not scenario:
+        # Bind only the analytical parent. The active/displayed handles still
+        # belong to the live session and are checked by the normal resolver.
+        source = state
+        parent = last.get("result") or {}
+        history = parent.get("road_history") or []
+        if (plan.mode == "follow" and plan.operation == "inspect"
+                and plan.reference != "active" and history):
+            checkpoint = 0 if plan.reference == "original" else -1
+        if checkpoint is not None:
+            tables = last.get("road_snapshots") or ()
+            saved = tables[checkpoint] if len(tables) == len(history) else {}
+            if (history[checkpoint].get("schema") != road_state.VERSION
+                    or saved.get("road_context") != history[checkpoint]
+                    or saved.get("version") != parent.get("version")
+                    or not saved.get("road_revision")
+                    or saved["road_revision"] != parent.get("road_revision")):
+                return unavailable("snapshot")
+            # Keep the historical ranking distinct from a live child audit.
+            table = dict(saved, road_context=dict(history[checkpoint]), road_history=history)
+            source = dict(state, last=dict(last, result=table))
+            trace["history_index"] = checkpoint
         try:
-            data, fresh = road_state.resolve(state, plan, checkpoint=checkpoint)
+            data, fresh = road_state.resolve(source, plan, checkpoint=checkpoint)
         except road_state.Unavailable as error:
+            if error.query_executed:
+                trace.update(query_executed=True, tools=["weekly_diagnosis"])
             return unavailable(str(error), error.excluded_coverage)
         result.update(data)
         # An inspection of a historical ranking or member list is a read.
         # Preserve the current ranking for the next unqualified ordinal.
-        historical_read = (
+        historical_read = checkpoint is not None or (
             plan.mode == "follow" and plan.purpose is not None
-            and ((plan.operation == "inspect" and (plan.reference != "active" or checkpoint is not None))
+            and ((plan.operation == "inspect" and plan.reference != "active")
                  or plan.purpose == "members")
         )
         result["preview"] = historical_read or bool(
@@ -693,8 +717,8 @@ def decide(state):
     # A method explanation gets its source from the computation above.
     # Requests that also ask for measures still need the advice graph.
     method_only = "method" in sections and set(sections) <= {"method", "explain"}
-    if scenario or (not plan.priority and not method_only
-                    and set(sections) & {"advice", "explain"} and result["items"]):
+    if scenario or (not plan.priority and not method_only and result["items"]
+                    and ("advice" in sections or (checkpoint is None and "explain" in sections))):
         recommendations = _advice(result, plan, lang, t)
         if scenario or "advice" in sections:
             lines += recommendations

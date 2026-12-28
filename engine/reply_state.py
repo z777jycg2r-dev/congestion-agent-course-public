@@ -174,4 +174,10 @@ def planner_context(state):
         "suspended_road": ((checkpoint.get("suspended_road") or {}).get("result") or {}).get("road_context"),
         "consultation": checkpoint.get("consultation"),
         "active_metric": (data.get("scope") or {}).get("metric"),
+        "active_scope": state.get("observation") or {k:v for k,v in (data.get("scope") or {}).items()
+                         if k in ("day","hours","group","sensor","metric") and v is not None},
+        "input_scope": state["scope"].model_dump(
+            mode="json", exclude_defaults=True,
+            include={"start","end","hours","sensor","sensors","weekdays","issue"}
+        ) if state.get("scope") else {},
     }

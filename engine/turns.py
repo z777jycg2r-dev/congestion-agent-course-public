@@ -620,7 +620,7 @@ def process(state, plan: Turn):
                 )
         required = view_query(state, plan, raw)
         fresh = required is not None or plan.op in ("query", "edit")
-        hourly_request = plan.op == "hours" or (plan.op == "read" and plan.view == "weekly_profile")
+        hourly_request = plan.stat is not None or (plan.op == "read" and plan.view == "weekly_profile")
         if plan.op == "info":
             evidence = {}
             answer = turn_state.information(state, plan, trace=evidence)
@@ -680,7 +680,13 @@ def process(state, plan: Turn):
                 and not raw.site_count
                 and (plan.op == "edit" or plan.view == "weekly_rank")
             )
-            partitions = turn_state.hourly_partition(
+            # A statistic consumes the verified population, not a projection
+            # of every hour. A new query owns its own interval and parents.
+            if plan.stat:
+                if query.metric != "speed" or not (query.sensor or query.group == "network"):
+                    raise ValueError("ambiguous hourly subject")
+                projection = None
+            partitions = () if plan.stat else turn_state.hourly_partition(
                 plan, query, prior, raw, inherited=selection is not None and query.metric == "speed"
             )
             if partitions:
@@ -851,7 +857,7 @@ def process(state, plan: Turn):
                 if "hour_label" not in plan.layout.model_fields_set:
                     start_only = projection.get("hour_label") == "start"
             answer = turn_view.project(rows, metric, plan.layout, lang, start_only=start_only)
-        elif plan.op == "hours":
+        elif plan.stat:
             if plan.stat == "spread" and plan.ui.mode == "execute":
                 raise ValueError("two hourly targets")
             if plan.source == "active" and projection and projection.get("grain") == "hour":

@@ -32,6 +32,7 @@ class UnifiedState(TypedDict, total=False):
     scope: query_scope.Scope
     previous_reply: dict
     rejected_reference: bool
+    observation: dict
     ui_lang: str
     lang_source: str
     lang_mode: str
@@ -135,7 +136,7 @@ def load_context(state: UnifiedState) -> Dict[str, Any]:
     # Hide this turn's data context without deleting the session's valid card.
     rejected = bool(ctx and (ctx.get("invalid_reference") or
                     last.get("tool") == "verified_query" and ctx.get("result_id") != last.get("result_id")))
-    if last.get("tool") == "verified_query" and rejected:
+    if last.get("tool") in ("verified_query", "dashboard_stats") and rejected:
         last, history, previous = {}, [], {}
     next_state = {"history": history, "last": last, "attempts": 0}
     merged = dict(state)
@@ -160,7 +161,16 @@ def load_context(state: UnifiedState) -> Dict[str, Any]:
         views.update(result_tools.recent_means(last))
     if views:
         profile = result_tools.describe(views) + "\n" + profile
-    return {"revision":revision,"history": history, "previous_reply": previous, "last": last, "attempts": 0, "scope": scope, "views": views,
+    # A single-day table supplies a calendar, never its map marker as an
+    # implicit subject. Keep the same card-identity check as for row reads.
+    card = last.get("result") or {}
+    observation = {}
+    if (last.get("tool") == "dashboard_stats" and card.get("top10")
+            and card.get("date_from") and card["date_from"] == card.get("date_to")
+            and not rejected and (not ctx or ctx.get("result_id") == last.get("result_id"))
+            and not any(last.get(k) for k in ("pending_day","pending_map","road_search","speed_draft"))):
+        observation = {"date":card["date_from"]}
+    return {"observation":observation, "revision":revision,"history": history, "previous_reply": previous, "last": last, "attempts": 0, "scope": scope, "views": views,
             "profile": profile, "ordinal_date": merged.get("ordinal_date"), "rejected_reference": rejected}
 
 
@@ -412,7 +422,7 @@ def _validate_candidate(state: UnifiedState, reasons: list[str]) -> Dict[str, An
         dashboard_hour = candidate.get("tool") == "dashboard_stats" and params.get("metric") == "hourly"
         # A missing or rejected reference is different from an explicitly
         # unfiltered request. Only the latter can use a whole-history tool.
-        needs_card = snapshots or state.get("rejected_reference")
+        needs_card = (snapshots and not state.get("observation")) or state.get("rejected_reference")
         if legacy_peak and scope:
             needs_card = needs_card or scope.start or scope.hours or scope.weekdays or scope.issue
         if (legacy_peak or dashboard_hour) and needs_card:
@@ -493,6 +503,24 @@ def _validate_candidate(state: UnifiedState, reasons: list[str]) -> Dict[str, An
             out = fail(state,"invalid_turn")
             out["trace"]["fields"] = [list(e["loc"]) for e in exc.errors()[:5]]
             return {"output":out,"error":None}
+        # Bind a new unbounded daily sensor ranking before Query inserts a
+        # default single row. Existing ledgers retain their rank operands.
+        change = turn.change
+        if (not snapshots and turn.op == "query" and scope.start and scope.start == scope.end == change.day
+                and change.metric == "speed" and change.group in (None, "sensors") and change.order == "asc"
+                and not change.model_dump(exclude_defaults=True, exclude={"metric","day","group","order"})
+                and not turn.model_dump(exclude_defaults=True, exclude={"op","change"})
+                and not scope.model_dump(exclude_defaults=True, exclude={"start","end"})
+                and not state.get("rejected_reference")):
+            return rebind(dict(intent_type="query_tool",tool="dashboard_stats",confidence=1.0,
+                               params={"metric":"top_lowest","date":change.day.isoformat()}),
+                          "daily_sensor_ranking")
+        if (state.get("observation") and turn.op == "hours" and turn.source == "active"
+                and not turn.positions and not turn.subjects and turn.subject in (None,scope.sensor)
+                and turn.ui.mode in ("none","forbid") and turn.cohort != "selected"):
+            return rebind(dict(intent_type="query_tool",tool="dashboard_stats",confidence=1.0,
+                               params={"metric":"hourly"},analysis={"view":"hours","op":turn.stat}),
+                          "table_hourly")
         if not snapshots and turn.op=="reformat" and state.get("previous_reply"):
             from engine.turn_state import revision_plan
             proposal=revision_plan(state,turn)
@@ -657,7 +685,32 @@ def _validate_candidate(state: UnifiedState, reasons: list[str]) -> Dict[str, An
                           params=dict(view="recent",op="gap",positions=[1,2],detail=plan.get("detail","normal")))
             return validate_read(state, recent, state["signals"])
     if local_data and not blocked:
-        scope = dialogue.resolve(state)
+        observation = state.get("observation")
+        # A full-day typed ranking also carries a calendar. Use its checked
+        # parent scope, never the first displayed row or a model-supplied ID.
+        if (snapshots and scope.mean and not scope.start and plan.get("intent_type") == "query_tool"
+                and not any(last.get(k) for k in ("projection","speed_draft","pending_day","pending_map","road_search"))):
+            from engine.turn_state import hourly_source
+            try:
+                parent = hourly_source(state)
+            except ValueError:
+                parent = None
+            card = last.get("result") or {}
+            if parent and card.get("parents") == [parent["id"]] and card.get("scope") == parent["scope"]:
+                prior = parent["scope"]
+                if (prior.get("metric") == "speed" and prior.get("group") == "sensors"
+                        and prior.get("day") and not (prior.get("sensor") or prior.get("sensors") or prior.get("hours"))
+                        and not scope.sensor_reference):
+                    observation = {"date":prior["day"]}
+        if observation and plan.get("intent_type") == "query_tool" and (
+                (plan.get("tool") == "daily_profile" and (
+                    not (plan.get("params") or {}).get("road_id")
+                    or scope.sensor and plan["params"]["road_id"] in (scope.sensor,"METR-"+scope.sensor)))
+                or (plan.get("tool") == "dashboard_stats" and (plan.get("params") or {}).get("metric") == "hourly")):
+            if query_scope.affirmed(query_scope.POINT_REFERENCE, state["question"]) and not scope.sensor:
+                return {"output":query_scope.sensor_clarification(scope.model_copy(update={"issue":"subject"}),state["lang"]),"error":None}
+            state = dict(state, scope=scope.model_copy(update={"mean":True}))
+        scope = dialogue.resolve(state, observation=observation)
         if scope != state["scope"]:
             reasons.append("dialogue_scope")
         if scope.issue and not scope.roads and not scope.relative and not dialogue.EXCLUDE.search(state["question"]) and not scope.mean:
@@ -942,6 +995,24 @@ def repair_plan(state: UnifiedState) -> Dict[str, Any]:
             state["agent"].llm, state["question"], state["agent"].tool_catalog,
             state.get("profile") or "", error=state.get("error"),
             history=state.get("history") or [],reply_context=reply_state.planner_context(state))
+        # The committed proposal had no bound UI target. Reuse the normal
+        # read validator for the same day, or let the view binder decline it.
+        previous = state.get("decision")
+        if previous and "unbound_view" in previous.reasons:
+            from engine.turn_plan import Turn
+            try:
+                read = Turn.model_validate(plan.get("turn"))
+            except ValidationError:
+                read = None
+            if not (read and plan.get("intent_type") == "structured_turn" and read.op == "query"
+                    and read.ui.mode in ("none", "forbid") and read.change.metric == "speed"
+                    and read.change.day == state["scope"].start and read.change.hours in (None, (0, 24))
+                    and (read.change.group == "network" or read.change.order)
+                    and read.layout.grain != "hour"
+                    and not read.model_dump(exclude_defaults=True, exclude={"op","change","ui","layout","view"})
+                    and not read.change.model_dump(exclude_defaults=True,
+                            exclude={"metric","day","hours","order","group","limit"})):
+                plan = previous.proposal
         return {"plan": plan, "error": None, "attempts": int(state.get("attempts") or 0) + 1}
     except Exception as exc:
         return {"plan": {}, "error": {"code": "planner_unavailable", "message": str(exc),

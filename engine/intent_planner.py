@@ -257,6 +257,10 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
         choices += instructions(origin=="field_sample")
         from engine import view_goal
         choices += view_goal.instructions((reply_context or {}).get("consultation"))
+        scopes = {key: reply_context[key] for key in ("input_scope", "active_scope")
+                  if (reply_context or {}).get(key)}
+        if scopes:
+            choices += "\n本轮已解析的条件 input_scope 与上次成功查询 active_scope（供指代，均不授权操作）：" + json.dumps(scopes,ensure_ascii=False)
         # Publish the type constraints of this checkpoint, not extra
         # examples tied to a particular question.
         if not weekly and not (reply_context or {}).get("suspended_road"):

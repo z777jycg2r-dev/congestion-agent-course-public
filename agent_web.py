@@ -1653,7 +1653,9 @@ class Handler(BaseHTTPRequestHandler):
             trusted_context = None if displayed else {"invalid_reference": True}
         elif (session_id and rid and last.get("recorded_at") and
                 (last.get("tool") in ("verified_query","weekly_diagnosis") or last.get("tool") in _action_plan.MAP_CAPABLE_TOOLS)):
-            if (requested and requested != rid) or last.get("pending_scope"):
+            if requested and requested != rid:
+                trusted_context = {"invalid_reference": True}
+            elif last.get("pending_scope"):
                 trusted_context = None
             elif trusted_context and trusted_context.get("result_id")==rid:
                 pass  # Keep the complete original card when present on this worker.

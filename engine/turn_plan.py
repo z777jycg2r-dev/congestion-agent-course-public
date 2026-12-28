@@ -242,7 +242,13 @@ class Turn(Contract):
             self.op != "reformat" or self.ui.mode not in ("none","forbid")
         ):
             raise ValueError("the displayed projection is read-only")
-        if (self.op == "hours") != bool(self.stat):
+        if self.change.metric == "speed" and self.view == "weekly_profile":
+            raise ValueError("weekly_profile is index-only. For dated speed extrema use query + stat=min/max/spread, without a weekly view.")
+        if self.stat and self.op in ("query", "edit"):
+            if (self.change.metric not in (None, "speed") or self.view not in ("none","auto")
+                    or self.layout.grain == "hour" or self.ui.mode not in ("none","forbid")):
+                raise ValueError("Use stat for one daily speed extremum, not a series or UI action.")
+        elif (self.op == "hours") != bool(self.stat):
             raise ValueError("hourly statistic required")
         if self.subjects and (self.positions or self.subject):
             raise ValueError("select sensors or ranks, not both")
@@ -307,7 +313,7 @@ METR-LA，速度2012年3月1日至6月27日；拥堵指数仅 W1=2012-05-07至13
         + PROTOCOL
         + """
 连续追问默认继承原始数据范围。仅当用户明确改条件时edit；相对日期用offset；工作日为[0,1,2,3,4]。
-按均速最低选传感器需要group=sensors，order=asc。全网单个均值group=network。省略年份使用2012。
+单日拥堵程度以有观测的时段均速为依据。定位低速地点用 metric=speed、group=sensors、order=asc，limit按用户要求，未指定沿用默认值。全网单个均值group=network。省略年份使用2012。
 选择行用read，并用selection_quote原样引用用户指定名次的短语。没指定新名次的翻译、排版用reformat，不能改变行。
 只选择某一名时沿用原有列。只输出一行不等于只输出编号。要去掉指标必须用户明确指定只要编号或严格字数限制。查配对、缺测或口径用explain。仅差值用gap+layout.style=value。
 同一榜单按名次做差用 {"turn":{"op":"gap","positions":[2,1],"layout":{"style":"value"}}}，不用other。first指最初的查询，绝不是榜首。
@@ -329,7 +335,7 @@ revise_reply非数据改写 / clarify缺条件 / refuse_out_of_scope不可用 / 
 若只改变日期榜月份，仍用query_tool dashboard_stats，保持原天数方向。没有快照不得用edit。同一句话中自我纠正日期需用query给出最终完整条件。
 道路名或高速编号附近慢点请用query_tool daily_slowest_sensor。已确认道路后的小时追问沿用原来测点，用query_tool observed_speed。
 历史预测逐点对齐、恢复时误差、时距评估均为 predict_traffic，params.view 为 forecast_trace（预测曲线/逐点回测，默认15分钟）或 forecast_metrics（各时距MAE和RMSE），不画图为none。延续前站可以省略road_id。预测误差和改变预测跨度都用 {"intent_type":"query_tool","tool":"predict_traffic","params":{"road_id":"六位编号","horizon_min":30},"confidence":0.98}，分钟跨度不是整点区间。
-在单日均速结果上找最快/最慢小时或速度差用 op=hours，stat 依次为 max/min/spread。最堵对应最低均速。沿用原日期和时段。榜单中已选的唯一测点可直接继承，另选名次用 positions，明示编号用 subject。多项未指定对象时先澄清。周指数的分时峰值和增幅用 read + weekly_profile。以上分析都不用全历史画像 analyze_time_slots。
+单日实测的最快/最慢小时或速度差均用 stat，依次为 max/min/spread，最堵取最低均速。新查或换测点、日期、范围用 op=query、change 指定 metric=speed、day 和 sensor 或 group=network，并在 turn 层给出 stat。沿用已验证的同一分析对象用 op=hours 加 stat。极值统计只比较有读数的小时，勿要求完整逐时序列或周指数视图。沿用原日期和时段。榜单中已选的唯一测点可直接继承，另选名次用 positions，明示编号用 subject。多项未指定对象时先澄清。周指数的分时峰值和增幅用 read + weekly_profile。以上分析都不用全历史画像 analyze_time_slots。
 单卡导出例 {"intent_type":"result_action","command":{"action":"export_result","arguments":{"format":"csv"}},"confidence":0.98}。meta_export只导出整段对话。
 其他可用工具名及参数："""
         + catalog

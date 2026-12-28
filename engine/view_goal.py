@@ -31,7 +31,8 @@ class Selection(BaseModel):
 
 def instructions(reference):
     spec = """
-按用户需要看到的数据产品选择任务，先区分查询、询问能否查看、要求立即打开。对单日视图用
+单日数据分析用 task=data，包括用实测均速定位拥堵地点、比较测点、追问最慢时段。地点是分析维度，不代表请求操作界面。
+仅当用户明确询问或要求打开某个单日视图时用
 {"request":{"task":"view","product":"hourly_map"或"daily_dashboard","mode":"ask"或"execute","source":"explicit"或"consultation"}}。
 hourly_map 是指定日期及整点的单日实测地图，可指定一个测点。daily_dashboard 是指定一天的全网看板，不支持小时或单点。
 参数由服务器绑定，不输出日期或数值。咨询能否查看选 ask，仅本轮明确要求立即打开才选 execute。
@@ -178,6 +179,13 @@ def bind(state, candidate, reasons):
         selection = select(state, goal, raw)
     except ValueError:
         reasons.append("unbound_view")
+        if (state.get("attempts") == 1 and explicit and goal.source == "explicit"
+                and goal.mode == "execute" and goal.product == "hourly_map"
+                and raw and raw.start and raw.start == raw.end and raw.start == state["scope"].start
+                and not raw.model_dump(exclude_defaults=True, exclude={"start","end","mean"})
+                and not state.get("rejected_reference") and not any(state["signals"].get(k) for k in dialogue.BLOCK)):
+            return {"error":{"code":"unbound_view", "message":
+                    "单日小时地图缺少小时。请重新核对原始意图。只有用户需要数据分析时才用只读 turn.query 查询原日实测，禁止界面操作。若需要打开页面或条件不全，请澄清。"}}
         return {"output":action_plan.declined_view(state["lang"],candidate,needs_binding=True),
                 "error":None}
     reasons.append("consultation_binding" if goal.source == "consultation" else "view_binding")

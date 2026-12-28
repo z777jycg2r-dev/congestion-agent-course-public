@@ -259,7 +259,9 @@ class Scope(BaseModel):
         if sensor and observations.NETWORK.search(question):
             return clarification("subject", lang)
         if not road and not sensor and not observations.NETWORK.search(question):
-            if observations.REFERENCE.search(question) or re.search("改成|换成|不对|说的是", question):
+            if not previous.get("top10") and (
+                observations.REFERENCE.search(question) or re.search("改成|换成|不对|说的是", question)
+            ):
                 road, sensor = previous.get("road"), previous.get("sensor_id")
             if (
                 not road

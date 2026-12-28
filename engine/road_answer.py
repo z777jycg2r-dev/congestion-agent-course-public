@@ -147,7 +147,10 @@ def evidence(state, result):
     all_ok = result["ranking"] + result["other_roads"]
     parent = state["last"].get("result") or {}
     calendar_scope = road_draft.CalendarScope.from_results(result, parent)
-    prev = parent.get("items", []) if parent.get("kind") == "road_week" else []
+    # A historical inspection reads one saved table, unlike a sensitivity
+    # preview which needs the active ranking as a comparison population.
+    prev = (parent.get("items", []) if parent.get("kind") == "road_week"
+            and "history_index" not in state.get("output", {}).get("trace", {}) else [])
     prior_names = {r["name"] for r in prev}
     # Previous identities may leave the positive ranking under a new filter.
     changed = [_summary(r) for r in all_ok if r["name"] in prior_names]
@@ -225,9 +228,9 @@ def evidence(state, result):
                 basis=a["basis"],
                 rationale="Repetition in a majority of at least four comparable days supports checking routine demand. Otherwise investigate isolated events as a hypothesis, never infer an incident.",
                 options=a["options"],
-                prerequisite_checks=[
-                    opt.get("missing") for opt in a["options"] if opt.get("missing")
-                ],
+                prerequisite_checks={
+                    opt["id"]: opt["missing"] for opt in a["options"] if opt.get("missing")
+                },
             )
             for a in result["advice"]
         ],
@@ -574,7 +577,7 @@ def _brief(result):
         )
         if peak["drop"] > 0:
             notes.append(
-                f"{sum(h['eligible'] and h['drop'] > 0 for h in r['hourly'])} qualifying hours slowed. Largest decline at {peak['hour']:02d}:00–{peak['hour'] + 1:02d}:00: {peak['drop']:.2f} mph slower averaged across ALL comparable days. Frequency: {days(peak)}. This is not the average of just the slower days."
+                f"{sum(h['eligible'] and h['drop'] > 0 for h in r['hourly'])} qualifying hours slowed. Largest decline at {peak['hour']:02d}:00–{peak['hour'] + 1:02d}:00: {peak['drop']:.2f} mph slower, mean over {peak['pairs']} equally weighted valid sensor-hour pairs. Separate day frequency: {days(peak)}."
             )
         else:
             eligible = sum(h["eligible"] for h in r["hourly"])
@@ -935,16 +938,18 @@ def _interventions(book, choice, plan, trace):
         if requested:
             options = [opt for opt in options if opt["id"] in requested[:cap]]
         item["options"] = options[:cap]
-        item["prerequisite_checks"] = [
-            opt["missing"] for opt in options[:cap] if opt.get("missing")
-        ]
+        item["prerequisite_checks"] = {
+            opt["id"]: opt["missing"] for opt in item["options"] if opt.get("missing")
+        }
         keys.update(opt["id"] for opt in item["options"])
     book["intervention_library"] = [m for m in MEASURES if m["id"] in keys]
     book["scope_of_evidence"] = (
         "Options are a filtered selection, never an exhaustive list of available interventions. "
         "Read-only templates. No site-specific implementation, before/after evaluation, signal phases, lane types, capacity, or incident records. "
         "A named proposal outside ranked options may be discussed only as a conditional alternative with its own prerequisites. "
-        "Keep measure IDs, sources and evaluation criteria paired. The graph's shift and ramp are distinct from numbered templates."
+        "Match prerequisites, safeguards and evaluation to the same measure ID. Graph proposals have their own checks. "
+        "Evaluation timeline per measure: establish baseline and control before the pilot, "
+        "monitor during it, remeasure under comparable conditions afterwards."
     )
     trace["reference_library"] = [entry["id"] for entry in book["intervention_library"]]
     book["focus_interventions"] = requested[:cap]
@@ -1639,9 +1644,9 @@ def _write(state, out, plan, rules, book, sources, actions, *, inspection=None,
 Include every required_road_label verbatim. Each numerical clause must identify ONE subject and ONE population.
 Keep window, peak, single-date and omission results in separate clauses. Name the road again after switching subjects.
 Use previous → current mph for speeds. For changes write the direction immediately next to the absolute amount in mph.
-For recurrence use slower/comparable days and list the verified dates separately when asked. No invented dates.
+For recurrence give the conclusion and slower/comparable day counts. Only list dates if requested, separately from the counts.
 
-Answer every item in requirements using the supplied evidence. State any evidence limits explicitly. For tables include the requested judgments in cells.
+The final user question defines the scope. Use the planner requirements to cover the requested items with evidence. State any evidence limits explicitly. For tables include the requested judgments in cells.
 Use the supplied 24-hour HH:00–HH:00 bounds when comparing hours. Preserve the distinction between every observed loss and the largest single loss.
 Structure prose in short paragraphs, one finding or recommendation per paragraph.
 When a line or sentence count is requested, keep each concise, no preface or extra lines.
@@ -1787,7 +1792,8 @@ Output only body and citation_ids in JSON. The application renders sources separ
                     'Answer all parts of the current question in the requested language. Explain the conclusion, '
                     'conditions and evidence limits in words. Use exact road labels. No numeric transcription, '
                     'measurements, dates, counts, durations or links in body, even from a hypothetical. '
-                    'Select only necessary record IDs. The server appends their complete numbers and dates. '
+                    f'Select at most {road_draft.MAX_SELECTED_RECORDS} distinct record IDs. Prefer the smallest set answering the user. '
+                    'The server appends their complete numbers and dates. '
                     'Use an empty list if purely qualitative. Never invent a record, event, cause or outcome. '
                     'Low coverage hours are not eligible peaks. Compare shifts using whole-window means. '
                     'Use only supplied options for advice, include requested checks, evaluation and risks. '

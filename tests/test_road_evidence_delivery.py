@@ -342,6 +342,10 @@ def test_method_sources_follow_requested_sections(base, with_advice):
     assert info["requirements"] == review["requirements"] == needs
     assert info["facts"] == review["verified"]
     facts = " ".join(info["facts"])
+    for row in result["items"]:
+        peak = row["peak"]
+        if peak["drop"] > 0:
+            assert f"{peak['pairs']} equally weighted valid sensor-hour pairs" in facts
     assert road_draft.catalog(result, "zh")["road_week"] in facts
     assert all(field in facts for field in ("road_week", "network_pairs", "sensors_mapped"))
     book = info["evidence"]
@@ -364,6 +368,10 @@ def test_method_sources_follow_requested_sections(base, with_advice):
         cards = {opt["card"] for a in book["actions"] for opt in a["options"]}
         assert cards and set(info["citation_ids"]) == {"road_week", *cards}
         for action in book["actions"]:
+            expected = next(a for a in result["advice"] if a["road"] == action["road"])
+            assert action["prerequisite_checks"] == {
+                opt["id"]: opt["missing"] for opt in expected["options"][:1] if opt.get("missing")
+            }
             for option in action["options"]:
                 key = option.get("library_ref") or option["id"]
                 card = option["card"]

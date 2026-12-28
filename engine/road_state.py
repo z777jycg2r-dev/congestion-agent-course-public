@@ -15,6 +15,7 @@ class Unavailable(ValueError):
     """Reason codes are presented outside the resolver."""
 
     excluded_coverage: tuple[str, ...] = ()
+    query_executed = False
 
 
 def bind_calendar(plan, question):
@@ -357,7 +358,26 @@ def resolve(state, plan, *, checkpoint=None):
             trail[index] = base
         elif base.get("schema") != VERSION:
             raise Unavailable("missing_parent")
-    window = Window.load(base).apply(plan)
+    # The verified snapshot already has the canonical dates and omitted pairs.
+    source_window = Window.load(base)
+    window = old if plan.operation == "inspect" and source_window == old else source_window.apply(plan)
+    preview = plan.preview or plan.operation == "preview"
+    bound = base.get("selected", [])
+    if (base is not current and (preview or plan.exclude_dates)
+            and plan.focus != "all" and not (plan.names or plan.ranks or plan.limit or priority)):
+        # A historical read projects rows without changing the saved ranking.
+        # Resolve the displayed positions in that ranking before filtering.
+        shown = last.get("displayed_effective_params") or {}
+        if (last.get("displayed_result_id") and shown.get("selected")
+                and Window.load(shown) == source_window):
+            from engine.task_control import road_subjects
+
+            bound = shown["selected"]
+            if (road_subjects({"ranks": shown.get("ranks")}, base) != tuple(bound)
+                    or [r["name"] for r in shown.get("displayed", [])] != bound):
+                raise Unavailable("missing_parent")
+        if plan.focus == "selected" and not bound:
+            raise Unavailable("missing_parent")
     if (
         follow
         and old.hours != Window.hours
@@ -495,20 +515,21 @@ def resolve(state, plan, *, checkpoint=None):
         selected = [source[i - 1] for i in select]
     elif (
         not plan.limit
-        and not rerank
+        and (not rerank or plan.focus == "selected" or plan.exclude_dates)
         and not compare
         and plan.focus != "all"
         and (not resumed or anchor or plan.reference != "active")
     ):
-        selected = list(base.get("selected", []))
+        selected = list(bound)
     if (
         not priority
         and follow
-        and (plan.exclude_dates or plan.preview or plan.operation == "preview")
+        and (plan.exclude_dates or preview)
         and not selected
         and plan.focus != "all"
     ):
-        selected = [r["name"] for r in parent["items"] if r["name"] in rows]
+        visible = parent["items"] if base is current else base.get("displayed", [])
+        selected = [r["name"] for r in visible if r["name"] in rows]
     # A read of the last inspection and a read of the parent ranking
     # share identity but not the statistical population.
     audit = current.get("audit")
@@ -534,6 +555,7 @@ def resolve(state, plan, *, checkpoint=None):
         audit = None
     if any(n not in rows for n in selected):
         error = Unavailable("cohort")
+        error.query_executed = fresh
         error.excluded_coverage = tuple(
             f"{name} · {pair_coverage[name]} < {report['coverage_threshold']:.0%}"
             for name in selected if name not in rows and name in pair_coverage
@@ -604,7 +626,9 @@ def resolve(state, plan, *, checkpoint=None):
     )
     if purpose:
         context["purpose"] = purpose
-    if window.exclude_dates:
+    if not fresh and window.exclude_dates and base.get("excluded_pairs"):
+        context["excluded_pairs"] = base["excluded_pairs"]
+    elif window.exclude_dates:
         # Canonical filters keep only the later date. Preserve both labels
         # as evidence, separately from the retained statistical calendar.
         omitted = paired_calendar(include_dates=window.exclude_dates)

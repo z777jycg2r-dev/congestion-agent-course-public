@@ -670,6 +670,7 @@ class EvidenceLine:
 
 # Bound the selection menu independently from the eight-record response.
 MAX_EVIDENCE_LINES = 96
+MAX_SELECTED_RECORDS = 8
 
 
 def _period(bounds):
@@ -850,7 +851,7 @@ def read_records(raw, options):
     if not options or not raw.startswith("{"):
         return []
     keys = json.loads(raw).get("records", [])
-    if (not isinstance(keys, list) or len(keys) > 8
+    if (not isinstance(keys, list) or len(keys) > MAX_SELECTED_RECORDS
             or not all(isinstance(k, str) and k in options for k in keys)
             or len(set(keys)) != len(keys)):
         raise ValueError("invalid evidence selection")

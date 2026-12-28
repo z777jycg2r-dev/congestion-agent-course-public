@@ -196,6 +196,15 @@ def normalize_reference(road, active, question):
             spec["priority"]=dict(priority,scope="displayed")
     if spec.get("scope_intent")!="inspect":
         return spec
+    # Use the existing card selector before the operand lock, so the writer
+    # and the next turn see the same explicit ordinal as the user.
+    if (active.get("names") and not (priority or spec.get("names") or spec.get("limit"))
+            and isinstance(spec.get("ranks"), list) and len(spec["ranks"]) == 1
+            and spec.get("rank_source","original") == "original"):
+        from engine.result_tools import rank_selection
+        pick = rank_selection(question, {"ranking":active["names"]}, {}, {"intent_type":"road_week"})
+        if pick and pick["op"] == "pick":
+            spec["ranks"] = pick["positions"]
     # Bind a quoted historical row before Request validates read-only
     # operands. A clock echoed from the question names the checkpoint.
     # The executor still requires exactly one matching saved ranking.
@@ -354,7 +363,11 @@ def plan(llm, question, raw, turns, active, context):
                 raw["road"] = task_control.explanation_scope(raw["road"], active)
             except ValueError:
                 return refused()
-            raw["road"]=normalize_reference(raw["road"],active,question)
+            # A resumed road read can name a saved table while the active
+            # observation still owns point operations and comparisons.
+            raw["road"] = normalize_reference(
+                raw["road"], active or context.get("suspended_road"), question
+            )
             road=raw["road"]
             hours=road.get("hours")
             if isinstance(hours,list) and any(type(x) is float and not x.is_integer() for x in hours):

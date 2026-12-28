@@ -148,3 +148,16 @@ def test_hourly_columns_come_from_the_profile_not_the_weekly_row(ask):
                 layout=dict(columns=["hours", "w1", "delta"], style="table", digits=5))
     assert "7.55657" in table["answer"] and "2.98589" in table["answer"]
     assert table["result_id"] == detail["result_id"] and not table["trace"]["query_executed"]
+
+
+@pytest.mark.parametrize("sensor,hour,speed", [("771667",16,18.46),("716339",16,11.26),(None,17,44.11)])
+def test_one_step_extrema_use_valid_hours_on_partial_days(ask,sensor,hour,speed):
+    change = dict(day="2012-06-18",metric="speed",hours=[0,24])
+    change.update(dict(sensor=sensor) if sensor else dict(group="network"))
+    out = ask(f"2012年6月18日 {sensor or '全网'} 几点最堵？不要切页面。", op="query",
+              change=change,stat="min",ui=dict(mode="forbid",target="map"))
+    row, = out["result"]["items"]
+    assert row["sensor"] == sensor and round(row["speed"],2) == speed
+    assert out["result"]["scope"]["hours"] == [hour,hour+1]
+    assert not out["actions"]
+    assert out["result"]["hourly_analysis"]["scope"]["hours"] == [0,24]

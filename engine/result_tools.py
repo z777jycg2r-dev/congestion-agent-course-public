@@ -154,9 +154,8 @@ def rank_selection(question, views, last, plan):
         except ValueError:
             return None
     positions = positions_in(question)
-    if not positions or not re.search(
-        r"第[一二三四五六七八九十两0-9]+(?:名|位)", question
-    ):
+    from engine.query_scope import affirmed
+    if not positions or not affirmed(re.compile(r"第[一二三四五六七八九十两0-9]+(?:名|位)"), question):
         return None
     prev = last.get("last_read") or {}
     params = plan.get("params") or {}
@@ -177,7 +176,7 @@ def rank_selection(question, views, last, plan):
         return None
     if re.search(r"最后一名|末位|末名", question):
         positions.append(len(views[view]))
-    if len(positions) == 1 and plan.get("intent_type") == "revise_reply":
+    if len(positions) == 1 and plan.get("intent_type") in ("revise_reply","road_week"):
         return dict(view=view, op="pick", positions=positions, detail="brief")
     if len(positions) == 2 and (
         re.search("差|相距", question)

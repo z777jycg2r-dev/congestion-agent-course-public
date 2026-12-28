@@ -196,6 +196,16 @@ class SessionState:
             if result.get(key) is not None:
                 rec[key] = result[key]
         if tool == "weekly_diagnosis":
+            # Follow the resolver's bounded history, keeping the analytical
+            # tables private to this session and never nesting their history.
+            if history := result.get("road_history"):
+                source = last if last.get("tool") == tool else last.get("suspended_road") or {}
+                tables = (dict(source.get("result") or {}, road_history=[]),
+                          *(source.get("road_snapshots") or ()))
+                rec["road_snapshots"] = [
+                    next((table for table in tables if table.get("road_context") == context), {})
+                    for context in history
+                ]
             # Starting a road analysis intentionally closes the editable point
             # ledger. Retain only the immediately preceding verified observation
             # for explaining metric compatibility. No query or UI authority.
@@ -212,7 +222,7 @@ class SessionState:
                 suspended = {
                     k: last.get(k)
                     for k in ("result_id", "active_result_id", "result", "tool", "recorded_at",
-                              "answer_head", "effective_params", "question", "kind")
+                              "answer_head", "effective_params", "question", "kind", "road_snapshots")
                 }
             if suspended:
                 rec["suspended_road"] = suspended

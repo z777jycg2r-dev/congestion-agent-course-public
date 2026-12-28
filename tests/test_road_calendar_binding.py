@@ -143,6 +143,26 @@ def test_preview_weekday_identifies_one_pair_and_keeps_original_ranking():
     assert trial["result"]["ranking"][0]["name"] == parent["ranking"][0]["name"]
     assert session.last["active_result_id"] == base["result_id"]
 
+    evening = run(session, scope_intent="calculate", hours=[17, 18], sections=["ranking"])
+    ranking = evening["result"]["ranking"]
+    bound = run(session, scope_intent="inspect", ranks=[2], sections=["ranking"])
+    assert bound["result"]["road_context"]["selected"] == ["2"]
+    omit = dict(scope_intent="preview", exclude_dates=["2012-06-23"])
+    missing = run(session, focus="selected", **omit)
+    assert missing["result"]["reason"] == "cohort"
+    assert missing["tool_status"] == "ok" and missing["result"]["needs_user"]
+    assert missing["trace"]["query_executed"] and missing["trace"]["tools"] == ["weekly_diagnosis"]
+    assert "2 · 7/12 (58.33%) < 60%" in missing["answer"]
+    assert missing["answer"] == run(session, ranks=[2], **omit)["answer"]
+    retained = run(session, scope_intent="preview", focus="selected", exclude_dates=["2012-06-27"])
+    row, = retained["result"]["items"]
+    assert row["name"] == "2" and row["pairs"] == 8 and row["drop"] < 0
+    whole = run(session, focus="all", **omit)["result"]
+    assert whole["items"] == whole["ranking"]
+    assert [r["name"] for r in whole["items"]] == [ranking[0]["name"], ranking[2]["name"]]
+    assert session.last["active_result_id"] == bound["result_id"]
+    assert session.last["result"]["ranking"] == ranking
+
 
 @pytest.mark.parametrize("question,mask", [
     ("星期三", [2]), ("剔除星期三", [0, 1, 3, 4, 5, 6]),
@@ -241,3 +261,93 @@ def test_graph_rejects_conflicting_calendar_before_commit():
     assert result["validated"] is None
     assert result["error"]["code"] == "needs_user"
     assert "calendar_binding" in result["decision"].reasons
+
+
+@pytest.mark.parametrize("reference", ["previous", "original"])
+def test_omission_uses_the_displayed_historical_row_without_changing_live_selection(reference):
+    session = SessionState()
+    old = run(session, scope_intent="calculate", hours=[17, 18], sections=["ranking"])
+    live = run(session, scope_intent="calculate", hours=[17, 19], sections=["ranking"],
+               ranks=[1], rank_source="new")
+    assert live["result"]["road_context"]["selected"] == ["Glendale Freeway"]
+    read = run(session, scope_intent="inspect", reference=reference, ranks=[2], sections=["ranking"])
+    assert read["result"]["items"] == old["result"]["ranking"][1:2]
+    assert session.last["displayed_effective_params"]["selected"] == ["2"]
+    trial = run(session, "刚才上一张榜的这条路，剔除6月23日和对应日后，还够资格吗？",
+                context={"result_id": read["result_id"]}, reference=reference,
+                scope_intent="preview", focus="selected", selection_quote="这条路",
+                exclude_dates=["2012-06-23"])
+    assert trial["result"]["kind"] == "road_clarify" and trial["result"]["reason"] == "cohort"
+    assert "2 · 7/12 (58.33%) < 60%" in trial["answer"]
+    assert trial["trace"]["query_executed"] and trial["trace"]["tools"] == ["weekly_diagnosis"]
+    assert session.last["active_result_id"] == live["result_id"]
+    retained = run(session, scope_intent="preview", reference=reference,
+                   focus="selected", exclude_dates=["2012-06-20"])
+    row, = retained["result"]["items"]
+    assert row["name"] == "2" and row["pairs"] == 8 and row["expected_pairs"] == 12
+    assert retained["result"]["road_context"]["hours"] == [17, 18]
+    current = run(session, scope_intent="inspect", sections=["ranking"])
+    assert current["result"]["items"] == live["result"]["items"]
+    assert not current["trace"]["query_executed"]
+
+
+@pytest.mark.parametrize("trial_plan", [
+    dict(scope_intent="preview"),
+    dict(operation="calculate", sections=["ranking", "explain"]),
+])
+def test_auto_omission_keeps_bound_road_until_coverage_check(trial_plan):
+    session = SessionState()
+    run(session, scope_intent="calculate", hours=[17, 18], sections=["ranking"])
+    bound = run(session, scope_intent="inspect", ranks=[2], sections=["ranking"])
+    omit = dict(trial_plan, exclude_dates=["2012-06-16"])
+    trial = run(session, focus="auto", **omit)
+    assert trial["result"]["kind"] == "road_clarify" and trial["result"]["reason"] == "cohort"
+    assert "2 · 7/12 (58.33%) < 60%" in trial["answer"]
+    assert trial["trace"]["query_executed"] and trial["trace"]["tools"] == ["weekly_diagnosis"]
+    other = run(session, ranks=[1], **omit)
+    assert other["result"]["road_context"]["selected"] == ["Foothill Freeway"]
+    whole = run(session, focus="all", **omit)["result"]
+    assert not whole["road_context"]["selected"]
+    assert [row["name"] for row in whole["items"]] == ["Foothill Freeway", "Glendale Freeway"]
+    assert session.last["active_result_id"] == bound["result_id"]
+    assert session.last["result"]["road_context"]["selected"] == ["2"]
+
+
+@pytest.mark.parametrize("mask", [
+    dict(exclude_dates=["2012-06-14"]),
+    dict(include_dates=["2012-06-22", "2012-06-23"]),
+])
+def test_filtered_history_inspection_reuses_saved_calendar_without_raw_data(mask):
+    session = SessionState()
+    original = run(session, scope_intent="calculate", hours=[17, 18], sections=["ranking"], **mask)
+    live = run(session, scope_intent="calculate", hours=[17, 19], sections=["ranking"],
+               include_dates=[], exclude_dates=[])
+    with patch.object(road_state, "_stats", side_effect=AssertionError), \
+            patch.object(road_state.Window, "calculate", side_effect=AssertionError):
+        read = run(session, scope_intent="inspect", reference="previous", ranks=[1], sections=["ranking"])
+    assert read["trace"]["tools"] == ["read_road_ranking"] and not read["trace"]["query_executed"]
+    assert read["result"]["items"] == original["result"]["ranking"][:1]
+    for key in ("previous_dates", "current_dates", "include_dates", "exclude_dates"):
+        assert read["result"][key] == original["result"][key]
+    assert (read["result"]["road_context"].get("excluded_pairs")
+            == original["result"]["road_context"].get("excluded_pairs"))
+    assert session.last["active_result_id"] == live["result_id"]
+
+
+@pytest.mark.parametrize("mismatch", [
+    dict(hours=[17, 19]), dict(exclude_dates=["2012-06-22"]),
+    dict(ranks=[1]), dict(displayed=[dict(name="Glendale Freeway")]),
+])
+def test_mismatched_history_selection_cannot_borrow_live_items(mismatch):
+    session = SessionState()
+    run(session, scope_intent="calculate", hours=[17, 18], sections=["ranking"])
+    live = run(session, scope_intent="calculate", hours=[17, 19], sections=["ranking"],
+               ranks=[1], rank_source="new")
+    run(session, scope_intent="inspect", reference="previous", ranks=[2], sections=["ranking"])
+    session.last["displayed_effective_params"].update(mismatch)
+    with patch.object(road_state.Window, "calculate", side_effect=AssertionError):
+        out = run(session, scope_intent="preview", reference="previous", focus="selected",
+                  exclude_dates=["2012-06-23"])
+    assert out["result"]["reason"] == "missing_parent" and not out["trace"]["query_executed"]
+    assert out["tool_status"] == "not_run"
+    assert session.last["active_result_id"] == live["result_id"]

@@ -256,13 +256,22 @@ def archived_ranking(history_turn):
 
 
 @pytest.mark.parametrize("position", [1, 2])
-def test_historical_label_binds_answer_and_preserves_active_ranking(history_turn, archived_ranking, position):
+@pytest.mark.parametrize("point", [None, dict(op="query", change=dict(metric="w1", sensor="717462"))])
+def test_historical_label_binds_answer_and_preserves_active_ranking(history_turn, archived_ranking, position, point):
     old, live = archived_ranking
     row = old["items"][position - 1]
     name = row["name"]
+    if point:
+        with patch("engine.intent_planner.build_plan",
+                   return_value=dict(intent_type="structured_turn", turn=point)):
+            observed = history_turn("先查测点717462的本周平均拥堵指数。")
+        assert observed["tool"] == "verified_query"
+        assert observed["result"]["items"][0]["sensor"] == point["change"]["sensor"]
     out = history_turn(f"17到18点旧表里「{name}」的时段、两周均速和配对数是多少？不要开地图。",
                        sections=["explain"], delivery=dict(
                            form="text", fields=["road", "interval", "previous", "current", "pairs"]))
+    assert out["trace"]["tools"] == ["read_road_ranking"]
+    assert out["trace"]["history_index"] == 0 and not out["trace"]["query_executed"]
     assert out["trace"]["intent_plan"]["road"]["names"] == [name]
     assert out["trace"]["task_contract"]["operation"] == "inspect"
     assert out["result"]["preview"] and out["result"]["items"] == [row]
@@ -367,6 +376,12 @@ def test_historical_read_checks_provider_clock_before_operand_lock(history_turn,
         assert out["trace"]["intent_plan"]["road"]["names"] == [row["name"]]
         assert out["trace"]["task_contract"]["operation"] == "inspect"
         assert out["result"]["road_context"]["hours"] == [17, 18]
+        assert out["trace"]["tools"] == ["read_road_ranking"]
+        assert not out["trace"]["query_executed"] and not out["result"]["advice"]
+        from engine.road_answer import evidence
+        book = evidence(dict(last=dict(result=live), output=out, lang="zh"), out["result"])
+        assert book["selected"][0]["sensors"] == row["site_ids"]
+        assert not ({"prior", "prior_window", "prior_roads_now"} & book.keys())
     else:
         assert "history_index" not in out["trace"] and not out["trace"]["query_executed"]
         assert not out.get("result", {}).get("items")
@@ -393,3 +408,35 @@ def test_clock_calendar_and_peak_are_distinct_columns(history_turn, archived_ran
                   peak_drop=f"{peak['drop']:.2f} mph", window_drop=f"{row['drop']:.2f} mph")
     assert out["answer"] == " · ".join(values[field] for field in columns)
     assert out["result"]["road_context"]["hours"] == clock and not out["trace"]["query_executed"]
+
+    with patch("engine.road_state.Window.calculate", side_effect=AssertionError) as calculate, \
+            patch("engine.road_decision.diagnostic_advice", side_effect=AssertionError) as advice:
+        saved = archived_ranking[0]["ranking"][0]
+        table = history_turn("上一张榜的第一条，按指定列给表格。", reference="previous",
+                             sections=["ranking"], ranks=[1], delivery=dict(form="table", fields=columns))
+        assert table["result"]["preview"] and table["result"]["items"] == [saved]
+        assert table["trace"]["delivery_fields"] == columns
+        assert table["answer"].splitlines()[2].startswith(f"| {saved['name']} |")
+        read = history_turn("17到18点旧表里「2」有哪些测点？", sections=["explain"])
+        assert read["result"]["items"] == archived_ranking[0]["items"][1:2]
+        current = history_turn("现在的榜首呢？", ranks=[1], sections=["ranking"])
+        assert current["result"]["items"] == [row]
+        calculate.assert_not_called()
+        advice.assert_not_called()
+
+
+@pytest.mark.parametrize("question,rank", [
+    ("只看第二名，它原来有几对？用一行告诉我。",2),
+    ("第3位的配对数是多少？",3),
+    ("不要第二名，只说榜首。",1),
+    ("第二天我用来汇报，给我榜首的配对数。",1),
+])
+def test_card_ordinal_binds_before_road_selection(history_turn,question,rank):
+    parent = history_turn("列17到18点的降速榜", mode="latest", scope_intent="calculate",
+                          hours=[17,18], sections=["ranking"])["result"]
+    read = history_turn(question, sections=["ranking"],ranks=[1],rank_source="original",
+                        delivery=dict(form="line",fields=["road","pairs"]))
+    target = parent["ranking"][rank - 1]
+    assert read["result"]["items"] == [target]
+    assert read["trace"]["effective_params"]["selected"] == [target["name"]]
+    assert read["trace"]["tools"] == ["read_road_ranking"]

@@ -106,3 +106,64 @@ def test_mistaken_reference_grant_without_scope_confirmation_does_not_read(data)
     out=agent.answer("改成次日再打开地图。",session_id=sid)
     assert not out["actions"] and not out["trace"]["query_executed"]
     assert not agent.session_snapshot(sid)["last"].get("snapshots")
+
+
+@pytest.mark.parametrize("repair,allowed", [
+    ({"turn":{"op":"query","change":{"metric":"speed","day":"2012-04-18","order":"asc"}}},True),
+    ({"turn":{"op":"query","change":{"metric":"speed","day":"2012-04-18"},
+              "ui":{"mode":"execute","target":"dashboard"}}},False),
+    ({"turn":{"op":"query","change":{"metric":"speed","day":"2012-04-19"}}},False),
+    ({"turn":{"op":"query","change":{"metric":"speed","day":"2012-04-18","hours":[9,10]}}},False),
+    ({"turn":{"op":"query","change":{"metric":"speed","day":"2012-04-18","sensor":"717462"}}},False),
+    ({"turn":{"op":"query","change":{"metric":"speed","day":"2012-04-18","order":"asc"},
+              "cohort":"selected"}},False),
+    ({"turn":{"op":"query","change":{"metric":"speed","day":"2012-04-18","group":"network"},
+              "layout":{"grain":"hour"}}},False),
+    ({"turn":{"op":"query","change":{"metric":"speed","day":"2012-04-18"}}},False),
+    ({"intent_type":"navigate","target":"map"},False),
+])
+def test_unbound_map_repair_is_same_day_read_only(data,repair,allowed):
+    llm = Mock()
+    llm.chat_json.side_effect = [view("execute"), repair, dict(grant="open_dashboard")]
+    out = TrafficAgent(data,llm=llm).answer("Which locations were slow on April 18, 2012?",session_id=uuid4().hex)
+    assert "2012-04-18" in llm.chat_json.call_args_list[0].args[0][0]["content"]
+    assert llm.chat_json.call_count == out["trace"]["planner_attempts"] == 2
+    assert not out.get("actions") and out["trace"]["query_executed"] is allowed
+    if allowed:
+        assert "2012-04-18" in out["answer"] and out["tool"] == "dashboard_stats"
+        assert out["result"]["top10"]
+    else:
+        assert out["trace"]["constraint_error"] == "unbound_view"
+
+
+@pytest.mark.parametrize("prior_card,first_plan", [
+    (False,dict(intent_type="query_tool", tool="dashboard_stats", confidence=.99,
+                params=dict(metric="top_lowest",date="2012-06-18"))),
+    (False,dict(turn=dict(op="query", change=dict(metric="speed",day="2012-06-18",group="sensors",order="asc")))),
+    (True,dict(turn=dict(op="query", change=dict(metric="speed",day="2012-06-18",group="sensors",order="asc")))),
+])
+@pytest.mark.parametrize("follow_plan", [
+    dict(intent_type="query_tool", tool="daily_profile", confidence=.99,params=dict(date="2012-06-18")),
+    dict(intent_type="query_tool", tool="stat", confidence=.93,
+         params=dict(op="hours",stat="min",metric="speed",day="2012-06-18",sensor="771667")),
+])
+def test_daily_table_followup_inherits_date_without_choosing_first_sensor(data,prior_card,first_plan,follow_plan):
+    sid = uuid4().hex
+    llm = Mock()
+    agent = TrafficAgent(data, llm=llm)
+    if prior_card:
+        llm.chat_json.return_value = dict(turn=dict(op="query",change=dict(
+            metric="speed",day="2012-05-12",sensor="764949",hours=[8,9])))
+        agent.answer("5月12日早上8到9点测点764949的速度", session_id=sid)
+    llm.chat_json.side_effect = [first_plan,follow_plan]
+    first = agent.answer("2012 年 6 月 18 日，洛杉矶哪里比较堵？", session_id=sid)
+    assert not first.get("actions")
+    if prior_card:
+        assert first["result"]["items"][0]["sensor"] == "771667"
+    else:
+        assert first["result"]["top10"][0]["sensor_id"] == "771667"
+    next_turn = agent.answer("那天几点最堵？", session_id=sid)
+    result = next_turn["result"]
+    assert not next_turn.get("actions") and result["date"] == "2012-06-18"
+    assert result["sensor_id"] is None and result["sensors"] == 207
+    assert "17:00" in next_turn["answer"] and "44.11" in next_turn["answer"]
