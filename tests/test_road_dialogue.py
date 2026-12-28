@@ -742,3 +742,20 @@ def test_rank_reset_does_not_turn_preview_into_full_ranking(ask):
     assert not again["trace"]["query_executed"]
     assert again["result"]["road_context"]["hours"] == [7, 9]
     assert again["result"]["items"] == [first]
+
+
+def test_coverage_transition_stays_with_the_selected_window():
+    from engine.road_answer import _preview_rows
+    from engine.road_draft import evidence_lines
+
+    row = dict(road="A", rank=1, before=40.0, after=39.0, drop=1.0,
+               pairs="6/8", coverage="75.00%", peak=dict(hour=9, drop=2.0))
+    change = dict(order_changed=True, threshold="60%",
+                  previous_pair_coverage={"A": "5/10 (50.00%)", "B": "3/8 (37.50%)"})
+    book = dict(selected=[row], window=dict(hours=[8, 10]), ranking_transition=change)
+    summary = _preview_rows(book, "en")
+    assert "5/10" in summary and "6/8" in summary and "60%" in summary
+    assert "3/8" not in summary and "40.00 → 39.00" in summary
+    lines = [line.text for line in evidence_lines(book, "en").values()]
+    assert any("5/10" in line and "6/8" in line for line in lines)
+    assert all("5/10" not in line for line in lines if "Peak loss" in line)

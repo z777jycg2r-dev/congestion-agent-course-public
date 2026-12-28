@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from engine import road_answer, road_decision, turns
-from engine.query_scope import Scope
+from engine.query_scope import Scope, extract
 from engine.session_state import SessionState
 from engine.turn_plan import Delivery, Request, Turn
 
@@ -175,7 +175,10 @@ def test_point_and_week_mocked_prose_repair():
     row = save(session, state_for(session, "rank"))["items"][0]
     peak = row["peak"]
     h = peak["hour"]
-    point = turns.process(state_for(session, "explain"), Turn(op="query", change=dict(
+    request = state_for(session, "explain")
+    request["question"] = f"Mean speed at sensor {row['site_ids'][0]} on 2012-04-10?"
+    request["scope"] = extract(request["question"])
+    point = turns.process(request, Turn(op="query", change=dict(
         metric="speed", day="2012-04-10", sensor=row["site_ids"][0], hours=[h, h + 1])))
     session.remember("", point, {}, False)
     level = session.last["snapshots"][-1]["rows"][0]["speed"]

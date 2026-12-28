@@ -162,6 +162,31 @@ def test_model_json_rejects_extraction_and_implicit_repair(raw):
         _extract_json(raw)
 
 
+def test_invalid_json_retries_same_semantic_checkpoint(monkeypatch):
+    from engine import unified_graph as graph
+
+    samples = [dict(sensor="123456", day="2012-06-19", hour=8),
+               dict(sensor="654321", day="2012-06-20", hour=9)]
+    raw = proposal("audit", names=["A"], samples=samples, requirements=["eligibility", "weight"])
+    agent = SimpleNamespace(llm=Mock(), tool_catalog={"compare_periods": "", "dashboard_stats": ""})
+    agent.llm.chat_json.side_effect = [ValueError("invalid json"), {"request": raw}]
+    monkeypatch.setattr(graph.reply_state, "planner_context", lambda state: {"road_week": CARD})
+    state = dict(agent=agent, question="Check both samples and their weights.",
+                 history=[dict(role="user", content="Use road A")])
+    state.update(graph.model_plan(state))
+    assert state["error"]["code"] == "invalid_json" and state["attempts"] == 1
+    result = graph.repair_plan(state)
+    assert result["attempts"] == 2 and result["error"] is None
+    first, retry = agent.llm.chat_json.call_args_list
+    assert first.kwargs == retry.kwargs and retry.kwargs["retries"] == 0
+    assert retry.args[0][0]["content"].startswith(first.args[0][0]["content"])
+    assert retry.args[0][1:] == first.args[0][1:]
+    assert result["plan"]["intent_type"] == "road_week"
+    road = result["plan"]["road"]
+    assert road["operation"] == "audit" and road["names"] == ["A"]
+    assert road["samples"] == samples and road["requirements"] == ["eligibility", "weight"]
+
+
 @pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e999", "-1e999"])
 def test_nonfinite_numbers_are_not_json_operands(number):
     from engine.llm_client import _extract_json

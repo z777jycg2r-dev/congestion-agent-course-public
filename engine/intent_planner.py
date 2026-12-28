@@ -157,7 +157,10 @@ coverage 数据覆盖范围，capabilities 可做的业务清单，auto 其他�
 """ + json.dumps(reply_context,ensure_ascii=False)
     weekly = None
     out = None
-    if not error and structured:
+    # Without a parsed proposal there is nothing for the binding pass to repair.
+    # Reuse the graph's single retry at the original semantic checkpoint.
+    retry_semantic = request is None and (error or {}).get("code") == "invalid_json"
+    if structured and (not error or retry_semantic):
         from engine.turn_plan import Request, domain_prompt
         # A model may emit a terminal plan, or an intermediate semantic
         # request that requires a second, context-rich binding pass.
@@ -212,6 +215,8 @@ revise 仅对上次非数据答复重新排版、精简或选择条目，可写 
         choices += ("\nroad_week 在 road 内声明 scope_intent。排名的默认结果是符合条件的有序集合，"
                     "只在用户明确选定某名次时才填 ranks。将时段作为标签引用不修改统计窗口。"
                     "解释和分类的要求写 road.requirements，禁止用字段投影代替。逐路峰时读取各自的 hours 证据，不用 audit 查询整段。")
+        if retry_semantic:
+            choices += "\n上次未得到合法 JSON。请根据原问题和上下文重新输出完整的 JSON 对象。"
         turns = [
             {"role":"system","content":choices},
             *_hist[-6:],{"role":"user","content":"依据上下文理解最后一句的最终意图，输出最小 JSON。\n"+question}
@@ -248,7 +253,7 @@ revise 仅对上次非数据答复重新排版、精简或选择条目，可写 
     if out and (out.get("intent_type") in ("navigate","field_sample") or
                 (request and request.task=="review_quote")):
         return out
-    if error and request is not None:
+    if error and not retry_semantic and request is not None:
         system += "\n保留本轮已确认的展示要求和排除条件：" + request.model_dump_json(exclude_defaults=True)
     if error and error.get("code") == "incompatible_grain":
         from engine import view_goal
@@ -258,7 +263,7 @@ revise 仅对上次非数据答复重新排版、精简或选择条目，可写 
     # Keep the response protocol next to the turn even after a long sequence
     # of natural-language assistant messages.
     messages.append({"role": "user", "content": "用户这句：%s\n仅返回意图计划 JSON 对象，不要直接回答。" % (question or "")})
-    if error:
+    if error and not retry_semantic:
         messages.append({"role": "user", "content":
                          "上一次计划未通过校验。结构化错误：%s。"
                          "请只输出修正后的 JSON，不要改用户意思。" %

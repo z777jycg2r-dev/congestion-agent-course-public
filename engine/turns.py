@@ -285,6 +285,11 @@ def check_bindings(state, scope, excluded=None):
         raise ValueError("unbound quantity as clock")
     if raw.hours and tuple(raw.hours) != scope.hours:
         raise ValueError("time:contradictory")
+    # A road group does not authorize an invented sensor. Only an
+    # explicitly supplied or checkpoint-bound member can narrow this query.
+    if ((state.get("last") or {}).get("tool") == "weekly_diagnosis"
+            and (scope.sensor or scope.sensors) and not (raw.sensor or raw.sensors)):
+        raise ValueError("sensor")
     if raw.sensors and set(raw.sensors) != set(scope.sensors):
         raise ValueError("sensor set mismatch")
     if raw.sensor and raw.sensor not in (scope.sensor, excluded, *scope.sensors):

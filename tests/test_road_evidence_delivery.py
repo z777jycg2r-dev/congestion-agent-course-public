@@ -379,3 +379,16 @@ def test_method_sources_follow_requested_sections(base, with_advice):
                 path = [f"observation:{action['pattern']}", f"measure:{key}", f"card:{card}"]
                 assert path in delivered["trace"]["graph_paths"]
                 assert f"/knowledge?lang=zh#{card}" in delivered["answer"]
+
+
+def test_numeric_rejection_does_not_feed_untrusted_text_back_as_evidence():
+    from engine.road_draft import EvidenceLine
+    llm = Mock()
+    llm.chat.return_value = json.dumps(dict(accept=False, answer="Check the observation."))
+    info = dict(language="English", shape={}, facts=["Duplicate"], evidence={"actions":[]})
+    result = road_answer._audit(llm, info, "What does this imply?", "Fake result 12345",
+                                records=[EvidenceLine(("Oak",), "Oak 2/7")], error="invalid ratio")
+    payload = json.loads(llm.chat.call_args.args[0][-1]["content"])
+    assert "draft" not in payload and "12345" not in json.dumps(payload)
+    assert payload["read_only_records"] == ["Oak 2/7"]
+    assert result == "Check the observation."

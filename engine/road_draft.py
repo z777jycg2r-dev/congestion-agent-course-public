@@ -805,7 +805,12 @@ def evidence_lines(book, lang):
                     add(2, [name], *scope, dates, *stats(day))
             breakdown = [f"{day_labels[k]} {', '.join(v)}" for k, v in groups.items()]
             detailed = row.get("calendar_evidence") or any(d.get("pairs") for d in days)
-            add(0, [name], *scope, rank, filtered, weeks, *stats(row), rate,
+            change = book.get("ranking_transition") or {}
+            previous = change.get("previous_pair_coverage", {}).get(name)
+            prior = ""
+            if whole and previous and change.get("order_changed"):
+                prior = t("原榜配对覆盖 ", "Prior ranking coverage ", "Độ phủ bảng trước ") + previous
+            add(0, [name], *scope, rank, prior, filtered, weeks, *stats(row), rate,
                 *([] if detailed else breakdown))
             if breakdown and detailed:
                 add(0, [name], *scope, rate, *breakdown)

@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from engine import road_answer, road_decision
+from engine import road_answer, road_decision, road_delivery
 from engine.query_scope import Scope
 from engine.turn_plan import Delivery
 
@@ -259,6 +259,38 @@ def test_explicit_peak_field_cannot_recover_the_window_drop():
     assert "17:00–18:00" in out["answer"] and "mph" not in out["answer"]
 
 
+@pytest.mark.parametrize("lang,hours,rank,check,proposal", [
+    ("zh", [0, 24], 1, "分时流量", "错峰"),
+    ("en", [0, 24], 2, "incident reports", "coordinate clearance and warnings"),
+    ("vi", [17, 19], 1, "Trước tiên", "lệch giờ"),
+])
+@pytest.mark.parametrize("phase,lines,sentences", [
+    ("compact", 2, None), ("compact", 2, 1), ("check", 1, 2), ("check", 2, 2),
+])
+def test_hour_and_advice_layout_preserves_stage(lang, hours, rank, check, proposal,
+                                                phase, lines, sentences):
+    card, _ = render(hours=hours, sections=["ranking"])
+    row = card["result"]["ranking"][rank - 1]
+    h = row["peak"]["hour"]
+    span = f"{h:02}:00–{h+1:02}:00"
+    with patch.object(road_answer, "_selection", return_value=dict(projection=phase, count=1, ids=[])):
+        out, llm = render(last=card, lang=lang, names=[row["name"]], operation="inspect",
+                          purpose="advice", sections=["advice", "hours"], options=1,
+                          delivery=dict(form="text", lines=lines, sentences=sentences))
+    text = out["answer"]
+    assert out["trace"]["composition"] == "verified_" + phase
+    assert not out["trace"]["query_executed"]
+    assert len(text.splitlines()) == lines
+    assert text.count(row["name"]) == text.count(span) == 1
+    assert span in text.splitlines()[0] and check in text.splitlines()[-1]
+    assert (proposal in text) == (phase == "compact")
+    if phase == "compact":
+        assert "mph" not in text and "/" not in text
+    if sentences:
+        assert road_delivery.sentence_count(text) == sentences
+    llm.chat.assert_not_called()
+
+
 @pytest.mark.parametrize("bounds,lang,required,missing", [
     ([7, 12], "zh", ("179/322", "224/322", "2.67 mph", "7.76 mph", "5.09 mph"), "09:00–10:00"),
     ([4, 9], "en", ("8/14", "4/7", "10/14", "no eligible drop", "Faster by 0.21 mph",
@@ -298,3 +330,17 @@ def test_explicit_candidate_is_not_hidden_by_default_peak_columns(form):
     assert all(x in out["answer"] for x in ("179/322", "55.6%", "3.33", "223/322", "0.57"))
     assert out["answer"].startswith("|") == (form == "table")
     llm.chat.assert_not_called()
+
+
+@pytest.mark.parametrize("bounds", [[7, 9], [17, 19], [0, 24]])
+def test_interval_uses_the_projected_time_grain(bounds):
+    base, _ = render(hours=bounds, sections=["ranking"], limit=2)
+    hour, _ = render(last=base, sections=["hours"], operation="inspect", ranks=[1],
+                     delivery=dict(form="line", fields=["road", "interval", "peak_drop"]))
+    row = hour["result"]["items"][0]
+    h = row["peak"]["hour"]
+    assert f"{h:02d}:00–{h + 1:02d}:00" in hour["answer"]
+    whole, _ = render(last=base, sections=["ranking"], operation="inspect", ranks=[1],
+                      delivery=dict(form="line", fields=["road", "interval", "window_drop"]))
+    assert f"{bounds[0]:02d}:00–{bounds[1]:02d}:00" in whole["answer"]
+    assert f"{row['drop']:.2f} mph" in whole["answer"]

@@ -196,6 +196,29 @@ class SessionState:
             if result.get(key) is not None:
                 rec[key] = result[key]
         if tool == "weekly_diagnosis":
+            # An explanatory read can refer to a displayed example without
+            # printing its ID again. Keep its provenance, never a hidden row.
+            ctx = result.get("road_context") or {}
+            before = last.get("result") or {}
+            trace = out.get("trace") or {}
+            member_scope = ctx.get("selected")
+            if (member_scope and len(member_scope) == 1 and ctx.get("sections") == ["explain"]
+                    and trace.get("query_executed") is False and not ctx.get("audit")
+                    and last.get("result_id") and trace.get("source_result_id") == last["result_id"]
+                    and not (last.get("displayed_result_id") or last.get("road_unresolved"))
+                    and result.get("road_revision") and result["road_revision"] == before.get("road_revision")
+                    and member_scope == (before.get("road_context") or {}).get("selected")
+                    and self.history):
+                from engine import observations
+                prior = self.history[-1]
+                meta = prior.get("presentation") or {}
+                text = prior.get("content") or ""
+                if (prior.get("role") == "assistant" and meta.get("kind") == "road_week"
+                        and not meta.get("truncated") and " ".join(text.split())[:160] == last.get("answer_head")):
+                    ids = set(observations.SENSOR.findall(text))
+                    if len(ids) == 1 and any(row["name"] == member_scope[0] and
+                            ids.issubset(row.get("site_ids", ())) for row in before.get("items", ())):
+                        rec["displayed_member"] = ids.pop()
             # Follow the resolver's bounded history, keeping the analytical
             # tables private to this session and never nesting their history.
             if history := result.get("road_history"):

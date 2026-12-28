@@ -172,3 +172,48 @@ def test_split_envelope_has_one_schema_even_for_protocol_fields():
     assert Request.model_validate(split)==Request.model_validate(combined)
     with pytest.raises(ValueError,match="conflicting road"):
         resolve_request(dict(combined,scope_intent="inspect"))
+
+
+@pytest.mark.parametrize("replacement", ["original", "new"])
+def test_invalid_order_can_be_repaired_only_for_the_same_bound_read(replacement):
+    active = dict(names=["West", "North", "South"], hours=[7, 9])
+    road = dict(mode="follow", scope_intent="inspect", ranks=[3], rank_source="previous",
+                sections=["hours", "advice"], focus="selected", view="none")
+    layout = dict(form="text", cite=True)
+    model = Mock()
+    first = dict(task="road_week", road=road, delivery=layout)
+    corrected = dict(road, rank_source=replacement, delivery=layout)
+    for patch in ({}, dict(ranks=[2]), dict(reference="previous"), dict(view="road_hour_grid"),
+                  dict(hours=[8, 9], scope_intent="calculate"), dict(delivery=dict(form="text"))):
+        model.chat_json.return_value = dict(request=dict(task="road_week", road=dict(corrected, **patch)))
+        result = road_request.plan(model, "read", first, [], active, {})["road"]
+        if patch:
+            assert result["mode"] == "unsupported"
+        else:
+            assert result["operation"] == "inspect" and result["ranks"] == [3]
+            assert result["delivery"] == layout and result["view"] == "none"
+    for change in (dict(mode="latest", scope_intent="calculate"),
+                   dict(scope_intent="calculate", hours=[8, 10])):
+        model.chat_json.return_value = dict(request=dict(task="road_week", road=dict(corrected, **change)))
+        raw = dict(first, road=dict(road, **change))
+        assert road_request.plan(model, "rank", raw, [], active, {})["road"]["mode"] == "unsupported"
+
+
+def test_undeclared_delivery_option_is_not_locked_but_all_declared_constraints_stay_bound():
+    active = dict(names=["West", "North"], hours=[0, 24])
+    road = dict(mode="follow", scope_intent="inspect", sections=["hours", "advice"],
+                ranks=[1], rank_source="original", options=1, hour_limit=1)
+    layout = dict(form="text", lines=2, cite=True)
+    first = dict(task="road_week", road=road, delivery=dict(layout, rewrite=True))
+    model = Mock()
+    for patch in ({}, dict(rank_source="new"), dict(options=2), dict(delivery=dict(layout, lines=1)),
+                  dict(delivery=dict(layout, form="table")), dict(delivery=dict(layout, view="road_coverage")),
+                  dict(delivery=dict(layout, rewrite=True))):
+        repaired = dict(dict(road, delivery=layout), **patch)
+        model.chat_json.return_value = dict(request=dict(task="road_week", road=repaired))
+        result = road_request.plan(model, "read", first, [], active, {})["road"]
+        if patch:
+            assert result["mode"] == "unsupported"
+        else:
+            assert result["operation"] == "inspect" and result["delivery"] == layout
+            assert result["options"] == result["hour_limit"] == 1

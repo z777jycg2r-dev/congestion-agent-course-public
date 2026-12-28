@@ -10,13 +10,13 @@ from copy import deepcopy
 from dataclasses import dataclass
 import json
 import re
-from typing import Literal
+from typing import Literal, get_args
 from decimal import Decimal, InvalidOperation
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from engine import task_control
-from engine.turn_plan import MethodRead, Request, RoadPlan, Turn
+from engine.turn_plan import Delivery, MethodRead, Request, RoadPlan, Turn
 
 # Repairs can fix types and invalid projection fields but cannot change an
 # already supplied operand or increase the permissions of a request.
@@ -40,11 +40,22 @@ class OperandLock:
         if not isinstance(layout,dict):
             layout = {}
         return cls(tuple((k,deepcopy(road[k])) for k in sorted(OPERANDS) if k in road),
-                   tuple((k,deepcopy(v)) for k,v in layout.items() if k!="fields"))
+                   tuple((k,deepcopy(v)) for k,v in layout.items()
+                         if k in Delivery.model_fields and k != "fields"))
 
-    def verify(self, road):
+    def verify(self, road, *, bound: RoadPlan | None = None):
         current=type(self).capture(road)
-        if dict(current.values)!=dict(self.values):
+        expected, actual = dict(self.values), dict(current.values)
+        # Only a validated read of a bound ranking has no new ordering.
+        # Reference and ordinals stay locked, as does every valid source.
+        source = expected.get("rank_source")
+        if (bound and bound.mode == "follow" and bound.operation == "inspect"
+                and bound.ranks and not (bound.reset_hours or bound.preview)
+                and isinstance(source, str)
+                and source not in get_args(RoadPlan.model_fields["rank_source"].annotation)):
+            expected.pop("rank_source")
+            actual.pop("rank_source", None)
+        if actual != expected:
             raise Conflict("repair changes task operands")
         if dict(current.delivery)!=dict(self.delivery):
             raise Conflict("repair changes delivery")
@@ -414,8 +425,6 @@ def plan(llm, question, raw, turns, active, context):
                     probe = dict(raw, road=dict(road, scope_intent="inspect"))
                     if task_control.bind_date_predicate(llm, question, probe, active) != raw:
                         return refused("date")
-                else:
-                    lock.verify(road)
             else:
                 try:
                     raw=task_control.bind_date_predicate(llm, question, raw, active)
@@ -430,6 +439,8 @@ def plan(llm, question, raw, turns, active, context):
             request=Request.model_validate(raw, context={"operands_bound": True})
             if request.road is None:
                 raise ValueError("missing road plan")
+            if attempt and lock and parent_label is None:
+                lock.verify(road, bound=request.road if active else None)
             if request.road.mode=="follow" and not active and not context.get("suspended_road"):
                 # A valid ordinal can only refer to a parent. Preserve the
                 # request for the capability's missing-parent diagnostic. It

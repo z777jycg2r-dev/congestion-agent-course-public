@@ -73,8 +73,8 @@ class Scope(BaseModel):
                 or last.get("displayed_result_id") not in (None, rid)
                 or last.get("road_unresolved") or last.get("pending_scope")):
             return unresolved
-        # Only the current card's displayed answer can select a member. Never
-        # take a number from the question history, a model plan or a hidden row.
+        # Accept only a displayed example linked to this card, never a
+        # number from user history, a model plan or a hidden row.
         head = last.get("answer_head") or ""
         message = history[-1] if history else {}
         text = message.get("content") or ""
@@ -83,6 +83,8 @@ class Scope(BaseModel):
                 or meta.get("kind") != "road_week" or " ".join(text.split())[:160] != head):
             return unresolved
         ids = set(observations.SENSOR.findall(text))
+        if not ids and last.get("displayed_member"):
+            ids.add(last["displayed_member"])
         if len(ids) != 1 or not ids.issubset(rows[0].get("site_ids") or []):
             return unresolved
         return self.model_copy(update={"sensor": ids.pop(), "sensor_reference": True})

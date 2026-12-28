@@ -331,9 +331,11 @@ def authorized(llm, question, action, *, geographic=False, condition=None, page_
             return False
         if command.get("date"):
             target = {k: command.get(k) for k in ("date", "hour", "sensor_id", "road")}
-            binding += ("待核对地图目标（hour为24小时制起始整点，空测点且无道路表示全网）："
+            binding = ("待独立核对的单日地图目标（hour为24小时制起始整点，空测点且无道路表示全网）："
                         + json.dumps(target, ensure_ascii=False)
-                        + "。用户明确指定的范围必须与目标一致。日期和小时可单独绑定全网地图。")
+                        + "。用户明确指定的范围必须与目标一致。日期和小时可单独绑定全网地图。"
+                          "区分当前委托与打开后用户自行浏览的行为。只在用户明确要求现在打开此视图时授权，"
+                          "仅表达浏览意愿、询问、举例、条件未验或拒绝操作一律返回none。")
     if condition is not None:
         if action!="open_map" or not condition["met"]:
             return False

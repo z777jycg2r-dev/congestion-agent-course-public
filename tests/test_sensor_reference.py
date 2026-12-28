@@ -92,3 +92,36 @@ def test_population_binding_does_not_preempt_road_analysis(agent, text):
                  scope=scope.model_copy(update={"sensor_reference":True, "issue":"subject"}),
                  plan=plan, attempts=1)
     assert unified_graph.validate(state)["decision"].route == "road_decision"
+
+
+@pytest.mark.parametrize("example, source, revision, reread, expected", [
+    ("717462", "a", "rev", True, "717462"),
+    ("717462 764858", "a", "rev", True, None),
+    ("769999", "a", "rev", True, None),
+    ("717462", "older", "rev", True, None),
+    ("717462", "a", "new", True, None),
+    ("717462", "a", "rev", False, None),
+])
+def test_example_provenance_across_explanatory_read(agent, example, source, revision, reread, expected):
+    for key, text in [("a", "A " + example), ("b", "One point cannot represent A.")]:
+        agent._remember_turn("discussion", {
+            "tool": "weekly_diagnosis", "result_id": key, "answer": text,
+            "trace": {"source_result_id": source, "query_executed": key == "a" or not reread},
+            "result": {"kind": "road_week", "road_revision": "rev" if key == "a" else revision,
+                       "road_context": {"selected": ["A"], "sections": ["explain"]},
+                       "items": [{"name": "A", "site_ids": ["717462", "764858"]}]},
+        })
+    bound = query_scope.extract(QUESTION).bind_population(QUESTION, agent._last_get(), history=agent._history())
+    assert bound.sensor == expected
+    assert bound.issue == (None if expected else "subject")
+
+
+def test_generated_sensor_cannot_select_hidden_member(agent):
+    from types import SimpleNamespace
+    from engine.turns import check_bindings
+    road(agent, "A")
+    raw = query_scope.extract(QUESTION)
+    with pytest.raises(ValueError, match="sensor"):
+        check_bindings({"scope": raw, "last": agent._last_get(), "signals": {}},
+                       SimpleNamespace(metric="speed", day=raw.start, hours=tuple(raw.hours),
+                                       sensor="717462", sensors=()))

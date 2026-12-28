@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from engine import evidence_scope, road_answer, road_decision, road_delivery, turns
-from engine.query_scope import Scope
+from engine.query_scope import Scope, extract
 from engine.session_state import SessionState
 from engine.turn_plan import Delivery, Request, Turn
 
@@ -54,6 +54,8 @@ def point(ranked):
     row = session.last["result"]["items"][0]
     hour = row["peak"]["hour"]
     state = state_for(session, purpose="explain")
+    state["question"] = "Mean speed at sensor 717462 on 2012-04-10?"
+    state["scope"] = extract(state["question"])
     out = turns.process(state, Turn(op="query", change=dict(
         metric="speed", day="2012-04-10", sensor="717462", hours=[hour, hour + 1])))
     session.remember("", out, {}, False)

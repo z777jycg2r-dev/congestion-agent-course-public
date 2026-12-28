@@ -80,6 +80,12 @@ def message(text, rules, lang):
 
 def grid(result, fields, lang):
     """Materialize the visible rows once, independently of the output layout."""
+    # Bind an unqualified interval to the only measure being displayed.
+    # A peak value has an hourly coordinate, not the filter window.
+    if ("interval" in fields and "peak_time" not in fields and "peak_drop" in fields
+            and set(result["road_context"]["sections"]) == {"hours"}
+            and not set(fields).intersection({"window_drop", "previous", "current", "coverage", "pairs"})):
+        fields = tuple("peak_time" if k == "interval" else k for k in fields)
     labels = [local(lang, *_HEADINGS[k]) for k in fields]
     if set(fields) == set(_DROPS.values()):
         labels[fields.index("window_drop")] = local(
@@ -385,6 +391,9 @@ def _advice_prose(result, actions, rules, lang):
     ctx = result["road_context"]
     end = "。" if lang == "zh" else "."
     gap = "" if lang == "zh" else " "
+    # Only a single subject can spend both rows on time and advice.
+    two_rows = len(result["items"]) == 1 and rules.lines == 2
+    two_sentences = len(result["items"]) == 1 and rules.sentences == 2
     lines = []
     for row in result["items"]:
         name, peak = row["name"], row["peak"]
@@ -399,25 +408,26 @@ def _advice_prose(result, actions, rules, lang):
         comma = "，" if lang == "zh" else ", "
         # A single line may contain several sentences. Keep clauses together
         # only when the sentence budget also requires it.
-        boundary = "，" if lang == "zh" else (" · " if rules.sentences else end + gap)
-        split = rules.sentences == 2 and len(result["items"]) == 1
+        boundary = "，" if lang == "zh" else (" · " if rules.sentences or two_rows else end + gap)
         if "hours" in ctx["sections"]:
             loss = f"{peak['drop']:.2f} mph"
             days = f"{peak['days_down']}/{peak['days_total']}"
             subject = local(lang, f"{name} 在 {span} 降速最多，平均下降 {loss}（{days} 天变慢）",
                             f"{name} slowed most at {span}, down {loss} ({days} days slower)",
                             f"{name} giảm mạnh nhất lúc {span}, giảm {loss} ({days} ngày chậm hơn)")
+            if two_rows and ctx.get("advice_scope") == "compact" and not two_sentences:
+                subject = f"{name} · {span}"
             first, second = subject, boundary.join(filter(None, parts))
-        elif split and not proposal:
+        elif (two_rows or two_sentences) and not proposal:
             first = local(lang, f"{name} 的核查时段为 {span}",
                           f"Check {name} at {span}", f"Kiểm tra {name} lúc {span}")
             second = check
         else:
             first, second = subject + comma + check[:1].lower() + check[1:], proposal
         if second:
-            join = end + gap if split else boundary
-            if split and rules.lines == 2:
-                join = end + "\n"
+            join = end + gap if two_sentences else boundary
+            if two_rows:
+                join = (end if two_sentences else "") + "\n"
             first += join + second
         lines.append(first + end)
     join = gap if rules.form == "line" or rules.lines == 1 else "\n"
@@ -445,13 +455,13 @@ def bounded_advice(result, actions, rules, lang):
                            for o, p, c in zip(source["options"], source["paths"], source["citations"])):
                     return None
     display = dict(result, advice=actions)
-    shape = rules.model_copy(update={"cite": False})
+    shape = normalize_layout(rules).model_copy(update={"cite": False})
     if rules.form == "normal" and not rules.fields:
         shape = shape.model_copy(update={"form": "text"})
     if rules.fields:
         text = project_fields(display, shape, lang)
     elif (shape.form in ("text", "line") and "ranking" not in result["road_context"]["sections"]
-          and (rules.sentences or "hours" in result["road_context"]["sections"]
+          and (rules.sentences or rules.lines or "hours" in result["road_context"]["sections"]
                or result["road_context"].get("advice_scope") == "compact")):
         text = _advice_prose(result, actions, shape, lang)
     elif set(result["road_context"]["sections"]) & {"ranking", "hours"}:
