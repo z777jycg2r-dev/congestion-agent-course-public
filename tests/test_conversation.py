@@ -370,7 +370,7 @@ def test_scope_coverage_uses_draft_or_requested_limited_rows():
     assert rows["answer"].startswith("- ") and "207" in rows["answer"]
     assert len(rows["answer"].splitlines()) == 1
     sample = respond(s, dict(plan, list_requested=True, focus_tools=["compare_periods"]))
-    assert "12 个抽样测点" in sample["answer"] and "207" not in sample["answer"]
+    assert "12 个测点" in sample["answer"] and "207" not in sample["answer"]
     s["agent"].llm.chat_json.assert_not_called()
 
 

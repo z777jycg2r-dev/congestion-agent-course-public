@@ -80,11 +80,11 @@ class Window:
     include_dates: tuple = ()
 
     @classmethod
-    def load(cls, context):
-        return cls(
-            tuple(context.get("hours") or (0, 24)),
-            *(tuple(context.get(k) or ()) for k in CALENDAR),
-        )
+    def load(cls, context, *, paired=False):
+        calendar = {k: context.get(k) or () for k in CALENDAR}
+        if paired:
+            calendar = paired_calendar(**calendar)
+        return cls(tuple(context.get("hours") or (0, 24)), *(tuple(calendar[k]) for k in CALENDAR))
 
     def apply(self, request):
         change = request.model_dump(mode="json", exclude_none=True)
@@ -663,3 +663,257 @@ def resolve(state, plan, *, checkpoint=None):
         version=agent.ds.version,
     )
     return result, fresh
+
+
+from typing import Annotated, Literal
+
+import jmespath
+from pydantic import Field
+from langchain.tools import ToolRuntime, tool
+
+from engine.turn_plan import Position
+from engine.diagnostic_advice import OPTIONS, requirements_for_options
+from engine.visualizations.roads import _fields
+from engine.turn_view import local
+
+_METRIC = (
+    "Equally weighted mean speeds matched by sensor, weekday and hour. Previous minus current. Positive loss suggests worsening, not cause.",
+    "Ghép cặp cùng trạm, cùng thứ và cùng giờ với trọng số bằng nhau. Tốc độ trung bình tuần trước trừ tuần sau. Mức giảm dương gợi ý tình trạng xấu đi, không xác định nguyên nhân.",
+)
+_AGGREGATION = (
+    "所有有效配对都计入整窗均速。小时覆盖门槛仅用于逐小时对比和选峰。",
+    "All valid pairs enter the window means, including pairs in hours below the hourly coverage threshold. Hour eligibility governs hourly comparisons and peak selection only.",
+    "Mọi cặp hợp lệ đều được tính vào tốc độ trung bình của cả khoảng. Ngưỡng độ phủ theo giờ chỉ áp dụng khi so sánh từng giờ và chọn giờ giảm mạnh nhất.",
+)
+
+
+
+# Project the existing coverage and speed-direction fields. Group before rounding.
+_LOSS_HOURS = jmespath.compile("""
+    sort_by([?eligible && drop > `0`], &drop)[::-1].{hour:hour, drop:drop, days_down:days_down, days_total:days_total}
+""")
+_HOUR_GROUPS = jmespath.compile("""{
+    slower: [?eligible && speed_direction=='slower'].hour,
+    faster: [?eligible && speed_direction=='faster'].hour,
+    equal: [?eligible && speed_direction=='equal'].hour,
+    insufficient_coverage: [?!eligible].hour
+}""")
+
+
+@tool(response_format="content_and_artifact")
+def weekly_road_diagnosis(
+    runtime: ToolRuntime[dict],
+    hours: tuple[int, int],
+    weekdays: tuple[int, ...],
+    include_dates: tuple[str, ...],
+    exclude_dates: tuple[str, ...],
+    limit: Position = 3,
+    peak_count: Position = 3,
+):
+    """Rank METR-LA nearest-road groups by paired speed loss over the last two complete weeks.
+
+    Returns each road’s peak_count largest eligible hourly speed losses (mph, positive) and matched day counts.
+    peak_by_date gives each comparable date pair at that road's peak hour only.
+    unpaired_peak and unpaired_window give raw valid readings for dates without pairs at the peak
+    and across the requested window respectively. days_slower is for the entire window.
+    Use this same result for timing summaries and peak date questions. limit is a maximum. Report the actual number of
+    declining groups returned, including in headings, even when fewer than requested.
+    hours_by_speed_change partitions whole reporting hours before rounding, relative to the previous week.
+    Hours and matched days are separate denominators. Peak days_down/days_total is for that hour only.
+    Use road_measures separately for mitigation based on these groups. Supply the COMPLETE scope of the requested comparison.
+    Unrestricted: hours=[0,24], weekdays=[], include_dates=[], exclude_dates=[].
+    Hours are [start, end) on the source clock, weekdays are Monday=0 to Sunday=6.
+    ISO dates on either side select or exclude the corresponding weekday pair.
+    Drop is the positive speed loss in mph (previous minus current). Each peak has its own matched dates.
+    """
+    from engine.road_answer import _direction, _row
+    from engine.weekly_diagnosis import road_detail
+    ds = runtime.context["agent"].ds
+    window = Window(hours=hours, weekdays=weekdays, include_dates=include_dates, exclude_dates=exclude_dates)
+    report = window.calculate()
+    stats = ("previous", "current", "drop", "pairs", "expected_pairs", "coverage")
+    items = [
+        dict(
+            **_fields(row, ("rank", "name", "sites", "mapped_sites", *stats)),
+            **_fields(_row(row), ("eligible_hours", "eligible_declining_hours", "comparable_days", "days_slower")),
+            pairs_in_window_by_hour=[_fields(h, ("hour", "pairs", "expected_pairs", "eligible"))
+                                     for h in row["hourly"]],
+            largest_hourly_losses=_LOSS_HOURS.search(road_detail(report, row["name"])["hourly"])[:peak_count],
+            hours_by_speed_change=_HOUR_GROUPS.search([
+                dict(h, speed_direction=_direction(h["drop"])) for h in row["hourly"]
+            ]),
+            peak_by_date=[dict(_fields(day, ("previous_date", "current_date", "drop", "pairs")),
+                               speed_direction=_direction(day["drop"])) for day in row["peak"]["daily"]],
+            unpaired_peak=row["unpaired"]["peak"],
+            unpaired_window=row["unpaired"]["window"],
+            matched_peak_dates=[d["current_date"] for d in row["peak"]["daily"]],
+            peak=_fields(row["peak"], ("hour", "eligible", "days_down", "days_total", *stats)),
+        )
+        for row in report["ranking"][:limit]
+    ]
+    facts = _fields(report, (
+        "source", "unit", "metric", "mapping_note", "time_note", "previous_dates",
+        "current_dates", "start_hour", "end_hour", "weekdays", "include_dates", "exclude_dates",
+        "eligible", "declining", "coverage_threshold", "min_samples_per_hour",
+        "expected_samples_per_hour", "pairs", "expected_pairs", "coverage", "mapped_sites",
+    ))
+    facts["items"] = items
+    facts["returned_road_count"] = len(items)
+    lang = runtime.context.get("lang", "zh")
+    facts["metric"] = local(lang, report["metric"], *_METRIC)
+    facts["aggregation"] = local(lang, *_AGGREGATION)
+    facts["mapping_note"] = local(lang, report["mapping_note"],
+        "Grouped by nearest road name. Does not establish the actual segment, direction or whole-road conditions.",
+        "Nhóm theo tên đường gần nhất. Không xác định được đoạn đường, chiều đi hoặc tình trạng của toàn tuyến.")
+    facts["time_note"] = local(lang, report["time_note"],
+        "Source clock, unverified time zone. The reference ends on the last complete five-minute grid day. Only selected date pairs are compared.",
+        "Dùng giờ gốc, chưa xác minh múi giờ. Kỳ tham chiếu kết thúc vào ngày cuối có đủ mốc 5 phút. Chỉ so sánh các cặp ngày đã chọn.")
+    facts["eligible_without_slowdown"] = [
+        _fields(row, ("name", "previous", "current", "drop", "coverage")) for row in report["other_roads"]
+    ]
+    facts["insufficient_coverage"] = [row["name"] for row in report["excluded_roads"]]
+    facts["valid_rule"] = local(lang, report["valid_rule"],
+        "Finite positive speeds only, no interpolation. Each side must meet the minimum reading count.",
+        "Chỉ dùng tốc độ dương hữu hạn, không nội suy. Mỗi bên phải đủ số mẫu tối thiểu.")
+    result = dict(
+        facts, kind="road_week", version=ds.version, advice=[], citations=[], sources=[],
+        **_fields(report, (
+            "mapping", "road_revision", "road_algorithm", "previous_start", "previous_end",
+            "current_start", "current_end",
+        )),
+    )
+    trace = dict(
+        tool="weekly_diagnosis", query_executed=True, data_source=ds.source,
+        data_version=ds.version, effective_params=dict(window.fields(), limit=limit, peak_count=peak_count),
+    )
+    return facts, {"tool": "weekly_diagnosis", "result": result, "trace": trace}
+
+
+@tool(response_format="content_and_artifact")
+def road_evidence(
+    runtime: ToolRuntime[dict],
+    road: str,
+    breakdown: list[Literal["daily", "hourly", "sensors", "reversals"]],
+    hours: tuple[int, int],
+    weekdays: tuple[int, ...],
+    include_dates: tuple[str, ...],
+    exclude_dates: tuple[str, ...],
+    projection: Annotated[str, Field(max_length=256, description=(
+        "Optional JMESPath for custom statistics. Omit for built-in daily_equal_weight. "
+        "A projection evaluates each row separately. Pipe a filtered array into an aggregate, "
+        "e.g. hourly[?eligible] | {n:length(@),mean:avg([*].drop)}. "
+        "For a count, project both the filtered rows and their length, "
+        "applying all predicates to unrounded observations."
+    ))] = "null",
+):
+    """Speed changes in mph for a named road group from weekly_road_diagnosis.
+    road is the exact group name. Sensor IDs and labels are not road group names.
+    Drill down for a new calculation or explicitly requested detail beyond the weekly summary.
+    breakdown selects full series for display; projection reads the original series independently.
+    Use breakdown=[] for aggregate values. Add only explicitly requested series:
+    daily is per date pair over the entire requested window. For daily changes at one hour, request just that hour.
+    For missing pairs use unpaired_window for raw valid readings. Daily sample counts are paired only.
+    daily_equal_weight averages comparable daily rows after the date filters, distinct from the pair-weighted result.
+    include_dates and exclude_dates in the result are canonical current-week dates. Each selects its whole pair.
+    hourly is per clock hour across dates, sensors gives IDs and reversals gives hypothetical exclusions.
+    Timing summaries, all directions and peak statistics are already provided by weekly_road_diagnosis.
+    Only eligible hours participate in the peak. Daily and hourly counts are different.
+    Use a read-only projection only for metrics absent from the selected data.
+    hourly[] has hour, eligible, drop (previous minus current mph), previous, current, days_down, days_total, coverage.
+    Use unrounded values and JMESPath backtick literals. Compare only eligible hours. Keep the requested source series.
+    Use the exact road name and the COMPLETE scope being checked.
+    Unrestricted: hours=[0,24], weekdays=[], include_dates=[], exclude_dates=[].
+    """
+    from engine.weekly_diagnosis import road_cohort, road_detail
+    window = Window(hours=hours, weekdays=weekdays, include_dates=include_dates, exclude_dates=exclude_dates)
+    report = window.calculate()
+    row = road_cohort(report)[road]
+    from engine.road_answer import _direction
+    detail = dict(road_detail(report, road), reversals=row.get("reversals", []))
+    lang = getattr(runtime, "context", {}).get("lang", "zh")
+    for series in ("daily", "hourly"):
+        detail[series] = [dict(entry, speed_direction=entry["reason"] or _direction(entry["drop"]))
+                          for entry in detail[series]]
+    # The engine normalizes either side of a pair to the current week. Keep the original inputs in the trace.
+    facts = dict(hours=list(window.hours), **_fields(report, (
+        "weekdays", "include_dates", "exclude_dates", "previous_dates", "current_dates",
+        "min_samples_per_hour", "expected_samples_per_hour",
+    )), **_fields(row, (
+        "name", "previous", "current", "drop", "coverage", "pairs", "expected_pairs",
+    )), **_fields(detail, breakdown),
+                 unpaired_window=jmespath.search("unpaired.window", row),
+                 pair_semantics="previous_samples/current_samples count paired readings only. "
+                                "For dates without pairs, unpaired_window gives raw valid previous_readings/current_readings "
+                                "before pairing for the requested hours. Null means raw counts unavailable.",
+                 coverage_threshold=report["coverage_threshold"], unit=report["unit"],
+                 metric=local(lang, report["metric"], *_METRIC),
+                 aggregation=local(lang, *_AGGREGATION))
+    # JMESPath column projections omit nulls. Use the existing daily means, never aggregate rounded text.
+    facts["daily_equal_weight"] = jmespath.search(
+        "{excluded_current_dates:exclude_dates, dates:daily[?drop != `null`].current_date, days:length(daily[].drop), "
+        "previous:avg(daily[].previous), current:avg(daily[].current), drop:avg(daily[].drop)}", dict(detail, exclude_dates=report["exclude_dates"]))
+    facts["projection_result"] = jmespath.search(
+        projection, {**_fields(detail, ("daily", "hourly", "sensors", "reversals")), **facts})
+    facts["hours_by_speed_change"] = _HOUR_GROUPS.search(detail["hourly"])
+    return facts, dict(tool="road_evidence", result=facts,
+                       trace=dict(query_executed=True, effective_params=dict(window.fields(), road=road, breakdown=breakdown, projection=projection),
+                                  road_revision=report["road_revision"]))
+
+
+@tool(response_format="content_and_artifact")
+def road_measures(
+    runtime: ToolRuntime[dict],
+    selections: dict[str, list[Literal[tuple(OPTIONS)]]],
+    hours: tuple[int, int],
+    weekdays: tuple[int, ...],
+    include_dates: tuple[str, ...],
+    exclude_dates: tuple[str, ...],
+):
+    """Look up chosen mitigation proposals, prerequisites and sources in the traffic graph.
+    Map each exact ranked road name to the requested number of distinct IDs you select from
+    shift (departure times), ramp (merge control), M02 (diversion), M03 (incident check), M04 (works check).
+    localized_proposal is the display wording in the current answer language.
+    Match the measured evidence and user constraints. No cause or intervention is confirmed.
+    Supply the ranking's complete scope. Unrestricted: hours=[0,24], weekdays=[], include_dates=[], exclude_dates=[].
+    """
+    from engine import knowledge, knowledge_graph
+    from engine.road_delivery import _INPUTS, _PROPOSALS
+    from engine.road_answer import _direction
+    graph = knowledge_graph.graph()
+    lang = runtime.context["lang"]
+    idx = ("", "zh", "en", "vi").index(lang)
+    window = Window(hours=hours, weekdays=weekdays, include_dates=include_dates, exclude_dates=exclude_dates)
+    ranking = {row["name"]: row for row in window.calculate()["ranking"]}
+    requirements = requirements_for_options()
+    matches, citations, paths = [], {}, []
+    for name, keys in selections.items():
+        peak = ranking[name]["peak"]
+        for key in keys:
+            cid = OPTIONS[key][0]
+            src, dst = "measure:" + key, "card:" + cid
+            paths.append([src, graph.edges[src, dst]["rel"], dst])
+            title, _, source = knowledge._text(knowledge.NOTES[cid], lang)
+            citations[cid] = dict(id=cid, title=title, source=source, href=knowledge.NOTES[cid]["href"])
+            matches.append(dict(id=key, road=name, suggestion=OPTIONS[key][idx], card=cid,
+                                localized_proposal=local(lang, *_PROPOSALS[key]),
+                                peak=_fields(peak, ("hour", "drop", "days_down", "days_total")),
+                                actionable=False, missing_data=[
+                                    local(lang, label, *_INPUTS[label]) for label in requirements[key]
+                                ]))
+    result = dict(matches=matches, citations=list(citations.values()), sources=list(citations),
+                  scope=window.fields(), unit="mph",
+                  peak_statistic=local(lang,
+                      "峰时降幅是该小时全部可比日期的配对平均值。请标明是多日均值，单日降幅见逐日记录。",
+                      "peak.drop is a paired mean over ALL comparable dates at that hour. "
+                                 "When quoting it, name it explicitly as the multi-day average. "
+                                 "Only daily entries describe individual dates.",
+                      "Mức giảm trong giờ cao nhất là trung bình ghép cặp của tất cả ngày so sánh được trong giờ đó. Cần ghi rõ đây là trung bình nhiều ngày. Chỉ số liệu từng ngày mới phản ánh riêng ngày đó."),
+                  peak_by_date={name: [dict(_fields(day, ("previous_date", "current_date", "drop", "pairs")),
+                                            speed_direction=_direction(day["drop"]))
+                                       for day in ranking[name]["peak"]["daily"]] for name in selections})
+    trace = dict(tool="retrieve_measures", query_executed=True,
+                 effective_params=dict(window.fields(), selections=selections), graph_paths=paths)
+    return result, dict(tool="retrieve_measures", result=result, trace=trace)
+
+
+ROAD_TOOLS = [weekly_road_diagnosis, road_evidence, road_measures]

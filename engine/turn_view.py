@@ -40,13 +40,7 @@ def value(row, key, digits, speed_unit=None):
 
 
 def gap(a, b, key, layout, lang, *, signed=False):
-    # W1/W0 cards expose index values to 3 decimal places.
-    def number(row):
-        return Decimal(
-            value(row, key, 3) if not signed and key in ("w0", "w1") else str(row[key])
-        )
-
-    diff = number(a) - number(b)
+    diff = Decimal(str(a[key])) - Decimal(str(b[key]))
     if key == "speed" and layout.speed_unit == "km/h":
         diff *= _KM_PER_MILE
     places = layout.digits if layout.digits is not None else 4
@@ -96,7 +90,10 @@ def explain(row, lang, focus="method", *, speed_unit=None):
             "Mức thay đổi dùng các cặp cùng khung giờ. Trung bình tuần dùng các mẫu hợp lệ của từng tuần.",
         )
         + f"\n\n{row['sensor']} · {row['pairs']}/{row['possible']} · "
-        + f"W1 {row['paired_w1']:.4f} − W0 {row['paired_w0']:.4f} ≈ {row['delta']:+.4f}"
+        + (f"W1 {row['paired_w1']:.4f} − W0 {row['paired_w0']:.4f} ≈ {row['delta']:+.4f}"
+           if row["pairs"] else " · ".join(
+               local(lang, *LABELS[k]) + " " + value(row, k, 4)
+               for k in ("w0", "w1") if row.get(k) is not None))
         + "\n\n"
         + local(lang, "缺失时段", "Missing slots", "Khoảng thiếu")
         + f" ({len(missing)}) "

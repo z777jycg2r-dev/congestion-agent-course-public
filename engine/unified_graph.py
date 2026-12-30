@@ -105,7 +105,7 @@ def _checkpoint_profile(state: UnifiedState) -> str:
         "新的日期、道路或排名方向覆盖旧值，不得把旧日期当新查询条件。"
         "若上一份结果的 road_search.phase=choose 且给出 candidates/choices，当前句是在选择道路时，"
         "必须继续 query_tool 道路流程，不得把道路编号或名称当成 chat。"
-        "最堵/最不堵日期排名使用全量207路看板，不使用12路抽样。"
+        "最堵/最不堵日期排名使用 207 个测点的历史车速看板。"
     )
     return profile
 

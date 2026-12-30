@@ -91,7 +91,7 @@ def test_weekly_profile_survives_language_and_style_changes(ask, proposal):
     ]:
         out = ask(text, lang=lang, op="reformat", layout=dict(style=style))
         assert out["result"]["profile_summary"] == peak["result"]["profile_summary"]
-        assert all(x in out["answer"] for x in ("717462", "16:00", "19:00", "2.98589"))
+        assert all(x in out["answer"] for x in ("717462", "16:00", "19:00", "2.99907"))
         assert ("\n" in out["answer"]) == (style == "table")
         assert not out["trace"]["query_executed"] and not out.get("actions")
     stale = ask("把凌晨一点的数据改成表格", op="reformat", layout={"style":"table"})
@@ -125,12 +125,12 @@ def test_weekly_comparison_columns_share_the_delta_denominator(ask):
     answer = ask("717462 两周均值和变化是多少？", op="query", change=change, layout=layout)
     row = answer["result"]["items"][0]
     assert row["paired_w1"] - row["paired_w0"] == pytest.approx(row["delta"])
-    assert "配对 W1" in answer["answer"] and "| 717462 | 3.296 | 3.954 | +0.6583 | 671 |" in answer["answer"]
+    assert "配对 W1" in answer["answer"] and "| 717462 | 3.271 | 3.931 | +0.6600 | 671 |" in answer["answer"]
     again = ask("Put that in one sentence.", lang="en", op="reformat",
                 layout=dict(layout, style="sentence"))
-    assert "Paired W1 3.954" in again["answer"]
+    assert "Paired W1 3.931" in again["answer"]
     level = ask("只看这个点本周独立均值。", op="edit", change=dict(metric="w1"))
-    assert "3.953" in level["answer"] and level["result"]["items"][0]["w1"] == row["w1"]
+    assert "3.929" in level["answer"] and level["result"]["items"][0]["w1"] == row["w1"]
 
 
 def test_a_dated_question_without_a_card_cannot_be_answered_by_all_history(ask):
@@ -140,13 +140,13 @@ def test_a_dated_question_without_a_card_cannot_be_answered_by_all_history(ask):
 
 
 def test_hourly_columns_come_from_the_profile_not_the_weekly_row(ask):
-    ask("按指数增幅看周榜第一名", op="query", change=dict(metric="delta", limit=1))
+    ask("看测点 717462 的周指数增幅", op="query", change=dict(metric="delta", sensor="717462", limit=1))
     detail = ask("看这一站最堵和增幅最大的两个小时", op="read", view="weekly_profile")
     short = ask("只要两个时段", op="reformat", layout=dict(columns=["hours"], style="lines"))
     assert short["answer"].splitlines() == ["16:00–17:00", "19:00–20:00"]
     table = ask("加上本周均值和增幅，做成表格", op="reformat",
                 layout=dict(columns=["hours", "w1", "delta"], style="table", digits=5))
-    assert "7.55657" in table["answer"] and "2.98589" in table["answer"]
+    assert "7.54475" in table["answer"] and "2.99907" in table["answer"]
     assert table["result_id"] == detail["result_id"] and not table["trace"]["query_executed"]
 
 

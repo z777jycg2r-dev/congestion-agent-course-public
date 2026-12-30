@@ -156,7 +156,7 @@
     toggle(t('数据表','Data','Dữ liệu'),table);
     toggle(t('查看方法','Method','Phương pháp'),()=>{
       const note=s.w0?t('同星期、同一刻钟配对。正值为恶化。并列峰取最早。','Matched weekdays and 15-minute slots. Positive = worse. Earliest tied peak.','Ghép theo thứ và mỗi 15 phút. Dương là xấu hơn. Đồng hạng lấy giờ sớm nhất.'):
-        s.historical_backtest?t('28天整体定标，历史均值仅用训练集。回测不代表实时预报。','Scale fitted on all 28 days. Historical means use training slots only. Backtest only.','Hiệu chuẩn cả 28 ngày. Trung bình lịch sử chỉ dùng tập huấn luyện. Chỉ kiểm thử.'):
+        s.historical_backtest?t('全库定标包含测试期，历史均值只用训练期。仅供历史回测。','The archive-wide scale includes test dates. Historical means use training slots only. Backtest only.','Thang điểm dùng toàn bộ dữ liệu, kể cả kỳ kiểm thử. Trung bình lịch sử chỉ dùng tập huấn luyện. Chỉ kiểm thử.'):
         t('测点小时至少10/12个读数有效。路组和候选小时各自要求60%配对覆盖。速度和时区未经原文件确认。','At least 10/12 readings per station-hour. Group and peak eligibility require 60% separately. Units and time zone unconfirmed.','Mỗi giờ cần 10/12 mẫu. Nhóm và giờ đỉnh cần 60% riêng. Đơn vị và múi giờ chưa xác nhận.');
       el(info,'p',note);el(info,'code',v.source.algorithm+' · '+v.source.result_ids.join(' → '));
     });

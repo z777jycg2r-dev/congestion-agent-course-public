@@ -1,16 +1,17 @@
 """按源钟面回测持续值与训练段同星期、同槽均值。
 
-拥堵指数由输入数据集提供。METR-LA 默认使用整个选窗定标，
+拥堵指数由输入数据集提供。METR-LA 历史指数使用全库统一定标，包含测试期，
 只有历史同槽均值的拟合限于训练段。这是历史回测，不是实时预报。
 """
 
 from collections import defaultdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from math import isfinite, sqrt
 
 from engine.time_utils import to_shanghai, weekday_slot_key
 
 HORIZONS = (15, 30, 60)
+TREE_REFERENCE_DATES = ("2012-03-01", "2012-04-29")
 METHODS = ("persistent", "hist_mean")
 
 
@@ -40,7 +41,7 @@ def _clock(ts):
 def _calibration(dataset):
     meta = getattr(dataset, "meta", {}) or {}
     proxy = meta.get("index_proxy", {})
-    days = meta.get("time_window", {}).get("days")
+    days = proxy.get("calibration_days", meta.get("time_window", {}).get("days"))
     if (
         days
         and proxy.get("v_free_auto_p95") is not None
@@ -182,7 +183,7 @@ def evaluate_forecast(dataset, road_id, horizons_min=HORIZONS, *, trace_horizon=
             )
         results[f"{minutes}min"] = scores
 
-    scale = "全选窗定标" if calibration.startswith("full_") else "沿用输入指数标尺"
+    scale = "历史速度分位数定标" if calibration.startswith("full_") else "沿用输入指数标尺"
     result = dict(
         road_id=road_id,
         slot_minutes=slot,
@@ -200,3 +201,46 @@ def evaluate_forecast(dataset, road_id, horizons_min=HORIZONS, *, trace_horizon=
     if trace_horizon is not None:
         result["points"] = points
     return result
+
+
+def tree_backtest(dataset, horizon_min, sensor=None, issued_at=None):
+    """Read exported TCA-207 holdout predictions. No model deserialization or future labels."""
+    from pathlib import Path
+    import json
+    import numpy as np
+
+    if dataset.source != "METR-LA" or horizon_min not in HORIZONS:
+        raise ValueError("METR-LA backtest requires a 15, 30 or 60 minute horizon")
+    if (sensor is None) != (issued_at is None):
+        raise ValueError("A point forecast needs both sensor and source-clock issue time")
+    scope = dict(metric_version="TCA-207-P85-v1", source=dataset.source, sites=207,
+                 mode="historical_holdout", model="HistGradientBoostingRegressor",
+                 training_dates=["2012-03-01", "2012-05-30"], reference_dates=list(TREE_REFERENCE_DATES),
+                 holdout_dates=["2012-05-31", "2012-06-27"], horizon_minutes=horizon_min,
+                 sensor=sensor, issued_at=issued_at)
+    with np.load(Path(__file__).resolve().parents[1] / "resources" / "forecast_207.npz",
+                 allow_pickle=False) as archive:
+        suffix = str(horizon_min)
+        if sensor is None:
+            return dict(scope=scope, **json.loads(str(archive["summary"+suffix])),
+                        units=dict(p85="percentage points", mph="mph", recall="%", precision="%"),
+                        baselines=dict(last="Persistence: observation at issue time.",
+                                       seasonal="Training-period mean for this sensor, target weekday and "
+                                                "15-minute slot across all training weeks."),
+                        alert_definition="Current speed >=35 mph and target <35 mph, thresholded P85 predictions. "
+                                         "Overlapping samples, not events or calibrated probabilities.")
+        issue = datetime.strptime(issued_at, "%Y-%m-%dT%H:%M")
+        if issue.minute % 15:
+            raise ValueError("Use a 15-minute bucket end on the original clock")
+        clock, ids = archive["clock"], archive["ids"]
+        if np.datetime64(issue) not in clock or sensor not in ids:
+            return dict(scope=scope, available=False, reason="outside archived issue times or sensors")
+        i, = np.flatnonzero(clock == np.datetime64(issue))
+        j, = np.flatnonzero(ids == sensor)
+        values = [float(archive[k+suffix][i,j]) for k in ("mph", "p85")]
+        if not all(map(isfinite, values)):
+            return dict(scope=scope, available=False, reason="no matched evaluation sample")
+        return dict(scope=scope, available=True, predicted_mean_mph=values[0],
+                    predicted_relative_loss_percent=values[1],
+                    target_bucket_end=(issue + timedelta(minutes=horizon_min)).isoformat(timespec="minutes"),
+                    note="Two independently trained regressors, not a probability or a real-time feed.")

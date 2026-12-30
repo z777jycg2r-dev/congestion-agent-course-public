@@ -316,7 +316,7 @@
     }
     function valid(r) {
       if (metric === q.metric) return r.eligible;
-      return metric === "delta" ? r.delta_eligible : r.pairs > 0 &&
+      return metric === "delta" ? r.delta_eligible : r[metric] != null &&
         (!q.complete_pairs || r.pairs === r.possible);
     }
     const g = chart(root, t("选择测点", "Select sensor", "Chọn trạm"));

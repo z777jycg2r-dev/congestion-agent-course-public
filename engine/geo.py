@@ -3,11 +3,7 @@
 这里只做「取数 + 分级」，不做任何地图渲染，也不调用任何在线地图服务。
 渲染由 agent_web.py 的 SVG 前端完成（真实经纬度自绘投影）。
 
-重要口径区分（必须随图一起说）：
-  - 地图展示**全量 207 个**真实传感器位置与逐小时路况；
-  - 其余分析工具（ΔC 排名、热力图、预测…）基于固定 seed 抽样的 **12 个**传感器；
-  - 两者共用同一 v_free/v_jam 标定与同一 W1 窗口，因此指数尺度一致，但覆盖范围不同，
-    不可把地图上的「最堵路口」直接说成 12 路结论里的「最堵道路」。
+地图和周榜使用同一组测点与定标值。地图显示指定小时的周内均值，周榜按两周有效配对计算。
 """
 
 import json
@@ -15,7 +11,7 @@ import math
 import os
 import threading
 
-from engine.schema import index_band
+from engine.schema import INDEX_BANDS, index_band
 
 _BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_PATH = os.path.join(_BASE, "data", "geo_network.json")
@@ -111,7 +107,7 @@ def map_snapshot(hour=17, path=None, network=None):
     for e in net["edges"]:
         a, b = by_id.get(e["a"]), by_id.get(e["b"])
         va, vb = (a["v"] if a else None), (b["v"] if b else None)
-        v = round((va + vb) / 2, 3) if va is not None and vb is not None else None
+        v = (va + vb) / 2 if va is not None and vb is not None else None
         edges.append({
             "a": e["a"], "b": e["b"], "v": v,
             "band": index_band(v) if v is not None else None,
@@ -122,13 +118,14 @@ def map_snapshot(hour=17, path=None, network=None):
     top_nodes = sorted((n for n in nodes if n["v"] is not None),
                        key=lambda n: (-n["v"], n["id"]))[:5]
     # 24 小时全网均值 / 严重拥堵计数，供前端时间轴小柱图
+    severe_band = INDEX_BANDS[-1][1]
     hour_series = []
     for k in range(24):
         col = [n["hourly"][k] for n in nodes if n["hourly"][k] is not None]
         hour_series.append({
             "hour": k,
             "mean": round(sum(col) / len(col), 3) if col else None,
-            "n_severe": sum(1 for v in col if v > 8),
+            "n_severe": sum(index_band(v) == severe_band for v in col),
             "n_valid": len(col),
         })
     return {
@@ -141,9 +138,10 @@ def map_snapshot(hour=17, path=None, network=None):
             "mean": round(sum(vals) / len(vals), 3) if vals else None,
             "n_valid": len(vals),
             "n_missing": len(nodes) - len(vals),
-            "n_severe": sum(1 for v in vals if v > 8),
+            "n_severe": hour_series[h]["n_severe"],
         },
         "hour_series": hour_series,
+        "band_labels": [label for _, label in INDEX_BANDS],
         "top_nodes": top_nodes,
         "meta": meta,
         "note": (meta["caliber"] + " " + meta["edges_note"] + " " +

@@ -2,13 +2,17 @@
 
 from collections import defaultdict
 from contextlib import closing
-from datetime import date, timedelta
-from math import isfinite
+from datetime import date, datetime, timedelta
+from math import ceil, isfinite
 from statistics import fmean
-from typing import NamedTuple
+from types import SimpleNamespace
+from typing import Literal, NamedTuple
 
-from engine import dashboard_data, evidence
-from engine.time_utils import get_windows, to_shanghai, weekday_slot_key
+import h5py
+import numpy as np
+
+from engine import dashboard_data, evidence, weekly_diagnosis
+from engine.time_utils import get_windows, possible_slots, to_shanghai, weekday_slot_key
 from engine.turn_plan import Query
 
 
@@ -158,9 +162,10 @@ def _weekly_rows(ds, query):
         missing.sort()
         incomplete = query.complete_pairs and n != total
         delta_ok = bool(n) and not incomplete and n * 5 >= total * 4
-        eligible = bool(n) and not incomplete and (query.metric != "delta" or delta_ok)
+        support = {"w0": len(a), "w1": len(b), "delta": n}[query.metric]
+        eligible = bool(support) and not incomplete and (query.metric != "delta" or delta_ok)
         reason = None
-        if not n:
+        if not support:
             reason = "no_pair"
         elif incomplete:
             reason = "incomplete_pairs"
@@ -204,6 +209,123 @@ def order_rows(rows, query):
         rows.sort(key=lambda row: query.sensors.index(row["sensor"]))
     else:
         rows.sort(key=lambda row: (sign * row[query.metric], row["sensor"]))
+
+
+P85Sort = Literal[
+    "p85_change", "p85_w1", "speed_change", "speed_w1", "low35_change", "low35_w1"
+]
+_P85_COVERAGE = 0.8
+_P85_RANKS = {
+    "p85_change": ("p85_rank", "desc"),
+    "p85_w1": ("p85_levelrank", "desc"),
+    "speed_change": ("speed_rank", "asc"),
+    "speed_w1": ("speed_levelrank", "asc"),
+    "low35_change": ("low35_rank", "desc"),
+    "low35_w1": ("low35_levelrank", "desc"),
+}
+
+
+def _quarter_speeds(first, last):
+    """Read the public METR-LA clock, independently of the fixed-window index adapter."""
+    with h5py.File(weekly_diagnosis._SPEEDS, "r") as source:
+        group = source["df"]
+        ids = group["block0_items"][:].astype(str).tolist()
+        clock = group["axis1"][:].astype("datetime64[ns]")
+        matrix = group["block0_values"]
+        if len(set(ids)) != len(ids) or matrix.shape != (len(clock), len(ids)):
+            raise ValueError("invalid METR-LA sensor axis")
+        expected = np.arange(np.datetime64(first), np.datetime64(last + timedelta(days=1)),
+                             np.timedelta64(5, "m"))
+        start = clock.searchsorted(expected[0])
+        stop = start + len(expected)
+        if not np.array_equal(clock[start:stop], expected):
+            raise ValueError("P85 requires 60 historical days and two complete weeks")
+        samples = matrix[start:stop].reshape(-1, 3, len(ids))
+    counts, totals = weekly_diagnosis._sample_stats(samples, axis=1)
+    return ids, totals / np.where(counts, counts, np.nan)
+
+
+def _p85_rows(ids, speed, expected):
+    """TCA-207 reproduction/run.py ref('p85') and weekly.py loss, mask, stats."""
+    prior = speed[:-2 * expected]
+    ref_n = np.isfinite(prior).sum(axis=0)
+    ref85 = np.full(len(ids), np.nan)
+    ref85[ref_n > 0] = np.nanpercentile(prior[:, ref_n > 0], 85, axis=0)
+    a = speed[-2 * expected:].reshape(2, expected, len(ids))
+    paired = np.isfinite(a).all(axis=0)
+    pairs = paired.sum(axis=0)
+    coverage = paired.mean(axis=0)
+    columns = dict(ref_n=ref_n, ref85=ref85, rawpairs=pairs, coverage=coverage)
+    for name, data in (
+        ("p85", 100 * np.maximum(0, 1 - a / ref85)),
+        ("speed", a),
+        ("low35", 100 * (a < 35)),
+    ):
+        values = np.where(paired, data, np.nan)
+        count = np.isfinite(values).sum(axis=1)
+        w0, w1 = np.nansum(values, axis=1) / np.where(count, count, np.nan)
+        columns.update({name + "_w0": w0, name + "_w1": w1, name + "_change": w1 - w0})
+    for i, sensor in enumerate(ids):
+        row = {k: v[i].item() if isfinite(v[i]) else None for k, v in columns.items()}
+        eligible = row["coverage"] >= _P85_COVERAGE and row["ref85"] is not None
+        reason = "insufficient_coverage" if row["ref_n"] else "no_reference"
+        yield dict(sensor=sensor, **row, eligible=eligible, pairs=row["rawpairs"], expected_pairs=expected,
+                   rank=None, reason=None if eligible else reason)
+
+
+def p85_weekly(ds, end_date: date | str, *, sort_by: P85Sort = "p85_change",
+               sensor: str | None = None, limit: int = 207):
+    """Compare two weeks ending on end_date against the same preceding 60-day P85.
+
+    P85 loss and share below 35 mph are percentages. Changes are W1 − W0
+    in percentage points or mph. Summary means weight eligible sensors equally.
+    """
+    if ds.source != "METR-LA":
+        raise ValueError("dataset")
+    if sort_by not in _P85_RANKS or type(limit) is not int or not 1 <= limit <= 207:
+        raise ValueError("invalid P85 sort_by or limit")
+    end = date.fromisoformat(str(end_date))
+    windows = get_windows(datetime.combine(end + timedelta(days=1), datetime.min.time()))
+    first, previous_end = windows["W0_dates"]
+    reference_start = first - timedelta(days=60)
+    ids, speed = _quarter_speeds(reference_start, end)
+    if sensor is not None and sensor not in ids:
+        raise ValueError("unknown sensor")
+    expected = possible_slots(15)
+    rows = list(_p85_rows(ids, speed, expected))
+    ranked = [r for r in rows if r["eligible"]]
+    exclusions = {r["sensor"]: r for r in rows if not r["eligible"]}
+    # weekly.py uses ascending speed, descending loss, and rank(method="min").
+    for metric, (field, order) in _P85_RANKS.items():
+        order_rows(ranked, SimpleNamespace(metric=metric, order=order, sensors=()))
+        positions = {}
+        for position, row in enumerate(ranked, 1):
+            row[field] = positions.setdefault(row[metric], position)
+        for row in exclusions.values():
+            row[field] = None
+    selected_rank, selected_order = _P85_RANKS[sort_by]
+    for row in ranked:
+        row["rank"] = row[selected_rank]
+    ranked.sort(key=lambda row: (row["rank"], row["sensor"]))
+    scope = dict(
+        reference_start=reference_start.isoformat(),
+        reference_end=(first - timedelta(days=1)).isoformat(),
+        previous_start=first.isoformat(), previous_end=previous_end.isoformat(),
+        current_start=windows["W1_dates"][0].isoformat(), current_end=end.isoformat(),
+        slot_minutes=15, expected_pairs=expected, coverage_threshold=_P85_COVERAGE,
+        min_pairs=ceil(expected * _P85_COVERAGE),
+        sort_by=sort_by, order=selected_order, sensor=sensor, limit=limit,
+    )
+    summary = dict(total_sites=len(ids), eligible=len(ranked),
+                   pairs=sum(r["pairs"] for r in ranked),
+                   all_pairs=sum(r["pairs"] for r in rows),
+                   max_pairs=max(r["pairs"] for r in rows),
+                   worse=sum(r["p85_change"] > 0 for r in ranked))
+    for field in ("p85_w0", "p85_w1", "p85_change"):
+        summary[field] = fmean(r[field] for r in ranked) if ranked else None
+    selected = ranked[:limit] if sensor is None else [rows[ids.index(sensor)]]
+    return dict(scope=scope, rows=selected, summary=summary, exclusions=exclusions,
+                cohort=len(ranked), version=ds.version, dataset=ds.source)
 
 
 def execute(ds, query: Query, *, allow_short=False):

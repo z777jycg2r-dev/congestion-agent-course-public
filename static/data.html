@@ -83,10 +83,11 @@ body{margin:0;background:#f6f8fa;color:var(--deep);font:15px/1.6 system-ui,-appl
   // Translate only complete catalog strings. A changed sampling plan or note stays verbatim.
   const metadataTranslations=new Map([
     ['METR-LA(公开)',{en:'METR-LA (public)',vi:'METR-LA (công khai)'}],
-    ['从 207 抽 12（固定 seed=42 均匀抽样）',{
-      en:'12 of 207 sensors selected uniformly at random (fixed seed=42).',
-      vi:'Chọn ngẫu nhiên 12 trong 207 cảm biến với xác suất như nhau (seed=42 cố định).'
-    }],
+    ['linear',{zh:'线性换算',en:'Linear',vi:'Tuyến tính'}],
+    ['内置指数',{en:'Built-in index',vi:'Chỉ số tích hợp'}],
+    ['内置拥堵指数',{en:'Built-in congestion index',vi:'Chỉ số ùn tắc tích hợp'}],
+    ['全量',{en:'Full dataset',vi:'Toàn bộ dữ liệu'}],
+    ['按截止日推 7+7 日',{en:'Two 7-day periods ending on the cutoff date',vi:'Hai kỳ 7 ngày tính lùi từ ngày kết thúc'}],
     ['METR-LA 原始时间戳为 2012 年洛杉矶本地钟点、无时区信息；按固定 UTC+8 偏移挂载仅作引擎内部统一。星期—时段配对为相对结构，不受影响；绝对钟点不可作上海或LA当地时钟解读。',{
       en:'METR-LA recorded Los Angeles clock times in 2012 without time zone information. The engine assigns a fixed UTC+8 offset for internal use only. This preserves pairing by weekday and time slot. Do not interpret the resulting timestamps as local time in Shanghai or Los Angeles.',
       vi:'Dấu thời gian gốc của METR-LA ghi giờ tại Los Angeles năm 2012 và không kèm múi giờ. Hệ thống chỉ gán độ lệch cố định UTC+8 để xử lý nội bộ. Việc ghép cặp theo thứ và khung giờ không bị ảnh hưởng. Không dùng các mốc giờ sau khi gán để xác định giờ địa phương ở Thượng Hải hay Los Angeles.'
@@ -132,13 +133,23 @@ body{margin:0;background:#f6f8fa;color:var(--deep);font:15px/1.6 system-ui,-appl
     }
     // Runtime metadata reports a record count, not raw/effective row counts.
     if('records' in d||'date_from' in d||'date_to' in d){
-      row(t('观测日期','Observation dates','Ngày quan sát'),range(d.date_from,d.date_to));
+      const c=d.index_calibration;
+      row(d.source==='METR-LA'?t('指数分析记录日期','Index analysis dates','Ngày có bản ghi phân tích chỉ số'):
+        t('观测日期','Observation dates','Ngày quan sát'),range(d.date_from,d.date_to));
       row(t('时间间隔','Interval','Khoảng thời gian'),has(d.slot)?display(d.slot)+t(' 分钟',' min',' phút'):null);
       row(t('记录数','Records','Số bản ghi'),d.records,'amount');
-      row(t('道路编号数','Road IDs','Số mã đường'),d.roads,'amount');
-      row(t('分析窗口','Analysis window','Kỳ phân tích'),d.window,'wide');
-      row(t('采样方式','Sampling','Lấy mẫu'),metadata(d.sampling),'wide');
-      row(t('指数换算','Index model','Quy đổi chỉ số'),d.proxy,'wide');
+      row(t('测点或道路数','Sensors or roads','Số cảm biến hoặc tuyến đường'),d.roads,'amount');
+      row(t('比较窗口','Comparison window','Kỳ so sánh'),metadata(d.window),'wide');
+      row(t('测点范围','Sensor coverage','Phạm vi cảm biến'),metadata(d.sampling),'wide');
+      if(c?.calibration_start&&c.calibration_end){
+        row(t('指数定标期','Index calibration period','Kỳ hiệu chuẩn chỉ số'),
+          [range(c.calibration_start,c.calibration_end),
+           display(c.calibration_days)+t(' 天',' days',' ngày'),
+           display(c.calibration_sensors)+t(' 个测点',' sensors',' cảm biến')].join(' · '),'wide');
+      }
+      row(t('指数换算','Index model','Quy đổi chỉ số'),c?.v_jam!=null&&c.v_free!=null?
+        [metadata(c.mode),'P5 ≈ '+display(c.v_jam)+' mph','P95 ≈ '+display(c.v_free)+' mph'].join(' · '):
+        d.proxy?.split(' · ').map(metadata).join(' · '),'wide');
       row(t('时区','Time zone','Múi giờ'),metadata(d.tz_note),'wide');
       row(t('缺测处理','Missing values','Xử lý dữ liệu thiếu'),metadata(d.missing_note),'wide');
     }
@@ -203,6 +214,14 @@ body{margin:0;background:#f6f8fa;color:var(--deep);font:15px/1.6 system-ui,-appl
       if(!response.ok)throw Error();
       catalog=await response.json();
       if(!catalog||catalog.error||catalog.available===false)throw Error();
+      // The runtime catalog can contain only /api/info.meta. Keep it usable without coverage.
+      const la=catalog.datasets?.['METR-LA'];
+      if(la?.version&&!la.index_calibration){
+        render();
+        const info=await fetch('/api/info',{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null);
+        if(info?.meta?.source===la.source&&info?.meta?.version===la.version)
+          la.index_calibration=info.coverage?.index_calibration;
+      }
       render();
       window.__catalogLoaded=true;
       window.__catalogDatasets=Object.keys(catalog.datasets||{});

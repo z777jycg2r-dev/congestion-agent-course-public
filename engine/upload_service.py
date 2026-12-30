@@ -1,14 +1,15 @@
 """Single-worker CSV registry shared by the HTTP and WSGI entry points."""
 
 import csv
-import math
 import secrets
-import time
 from datetime import datetime
 from io import TextIOWrapper
 from threading import Lock
+from time import monotonic
 from uuid import uuid4
 
+from cachetools import TTLCache
+from pydantic import FiniteFloat, TypeAdapter
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 from werkzeug.formparser import parse_form_data
 
@@ -19,8 +20,10 @@ from engine.time_utils import to_shanghai
 FILE_LIMIT = 10 * 1024 * 1024
 BODY_LIMIT = FILE_LIMIT + 65536
 REQUIRED = ("road_id", "road_name", "timestamp", "congestion_index")
-GLOBAL_DATASETS: dict[str, Dataset] = {}
-_agents = {}
+_finite_float = TypeAdapter(FiniteFloat)
+_agents = TTLCache(maxsize=5, ttl=30 * 60, timer=lambda: monotonic())
+# Compatibility lookup only. Admission and authentication use _agents.
+GLOBAL_DATASETS = TTLCache(maxsize=_agents.maxsize, ttl=_agents.ttl, timer=_agents.timer)
 _pending = set()
 _lock = Lock()
 
@@ -35,15 +38,15 @@ class UploadError(Exception):
 
 
 def expire():
-    for key, entry in list(_agents.items()):
-        if time.monotonic() >= entry[2]:
-            GLOBAL_DATASETS.pop(key, None)
-            _agents.pop(key, None)
+    with _lock, _agents.timer as now:
+        _agents.expire(now)
+        GLOBAL_DATASETS.expire(now)
 
 
 def resolve(dataset_id, token):
-    with _lock:
-        expire()
+    with _lock, _agents.timer as now:
+        _agents.expire(now)
+        GLOBAL_DATASETS.expire(now)
         entry = _agents.get(dataset_id) if isinstance(dataset_id, str) else None
         if (
             not entry
@@ -73,9 +76,8 @@ def record(columns, cells):
     for key in ("congestion_index", "speed", "congestion_mileage"):
         if row.get(key) is not None:
             try:
-                row[key] = float(row[key])
-                if not math.isfinite(row[key]):
-                    raise ValueError
+                # Preserve float()'s CSV syntax, including Unicode decimal digits.
+                row[key] = _finite_float.validate_python(float(row[key]))
             except ValueError:
                 raise ValueError(f"{key} 需要有限数值") from None
     return CongestionRecord(
@@ -148,8 +150,8 @@ def receive(headers, stream):
         raise UploadError(415, "需要 multipart/form-data")
     dataset_id = uuid4().hex
     with _lock:
-        expire()
-        if len(GLOBAL_DATASETS) + len(_pending) >= 5:
+        # len() expires old entries. Reserve before parsing to avoid LRU eviction.
+        if len(_agents) + len(_pending) >= _agents.maxsize:
             raise UploadError(
                 429, "当前活跃数据集已达上限，请稍后重试。临时数据集 30 分钟后失效。"
             )
@@ -190,9 +192,9 @@ def receive(headers, stream):
         from engine.session_store import SessionStore
 
         agent._session_store = SessionStore(enabled=False)
-        with _lock:
+        with _lock, _agents.timer:
+            _agents[dataset_id] = (token.encode(), agent)
             GLOBAL_DATASETS[dataset_id] = dataset
-            _agents[dataset_id] = (token.encode(), agent, time.monotonic() + 1800)
             _pending.remove(dataset_id)
         return {"dataset_id": dataset_id, "access_token": token, "report": report}
     finally:

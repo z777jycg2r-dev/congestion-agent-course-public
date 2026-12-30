@@ -799,7 +799,7 @@ window.addEventListener('unhandledrejection',function(e){window.__errs.push('rej
   function resolveQueryResult(cb){
     if(resultResolved||!PQ.resultId){cb();return;}
     fetch('/api/map_result',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({result_id:PQ.resultId})})
+      body:JSON.stringify({result_id:PQ.resultId,session_id:sessionStorage.getItem("congSid")})})
       .then(function(r){return r.json();})
       .then(function(m){
         resultResolved=true;mapRequestSeq++;
@@ -1034,9 +1034,9 @@ window.addEventListener('unhandledrejection',function(e){window.__errs.push('rej
     '结果详情来自问答后端的真实 CSV，地图片是独立内联快照，不保证对应同一条记录。': {
       en:'Result details come from the backend real CSV; the map tile is an independent inline snapshot and is not guaranteed to match the same record.',
       vi:'Chi tiết kết quả lấy từ CSV thực của máy chủ; bản đồ là ảnh chụp độc lập, không đảm bảo khớp cùng bản ghi.'},
-    '两个视图来自互不相干的数据集：METR-LA 是 2012 年洛杉矶 12 路传感器（静态历史样本），Chicago 是 2015–2026 年事故与施工许可点。切换只换视图，不合并数据、不互相解释；拥堵成因仍不作因果判定（事故成因 ≠ 拥堵成因，共现 ≠ 因果）。': {
-      en:'The two views use unrelated datasets: METR-LA is 12 sensors in 2012 Los Angeles (static historical sample); Chicago is 2015–2026 crash and permit points. Switching only changes the view — data is not merged nor cross-explained; congestion cause is not inferred (crash cause ≠ congestion cause, co-occurrence ≠ causation).',
-      vi:'Hai chế độ dùng bộ dữ liệu không liên quan: METR-LA là 12 cảm biến ở Los Angeles 2012 (mẫu lịch sử tĩnh); Chicago là điểm tai nạn và giấy phép 2015–2026. Chuyển đổi chỉ đổi chế độ — dữ liệu không gộp, không giải thích chéo; không suy nguyên nhân ùn tắc (nguyên nhân tai nạn ≠ nguyên nhân ùn tắc, cùng xuất hiện ≠ nhân quả).'},
+    '两个视图来自互不相干的数据集：METR-LA 是 2012 年洛杉矶 207 个测点（静态历史样本），Chicago 是 2015–2026 年事故与施工许可点。切换只换视图，不合并数据、不互相解释；拥堵成因仍不作因果判定（事故成因 ≠ 拥堵成因，共现 ≠ 因果）。': {
+      en:'The two views use unrelated datasets: METR-LA is 207 sensors in 2012 Los Angeles (static historical sample); Chicago is 2015–2026 crash and permit points. Switching only changes the view — data is not merged nor cross-explained; congestion cause is not inferred (crash cause ≠ congestion cause, co-occurrence ≠ causation).',
+      vi:'Hai chế độ dùng bộ dữ liệu không liên quan: METR-LA là 207 cảm biến ở Los Angeles 2012 (mẫu lịch sử tĩnh); Chicago là điểm tai nạn và giấy phép 2015–2026. Chuyển đổi chỉ đổi chế độ — dữ liệu không gộp, không giải thích chéo; không suy nguyên nhân ùn tắc (nguyên nhân tai nạn ≠ nguyên nhân ùn tắc, cùng xuất hiện ≠ nhân quả).'},
     '地图仍是内联静态快照，问答后端读真实 CSV，两者不是同一份运行时数据（见数据说明页）。事故多 ≠ 堵车严重；许可 ≠ 正在施工。': {
       en:'The map is still an inline static snapshot while the Q&A backend reads real CSV — they are not the same runtime data (see Data notes). More crashes ≠ worse congestion; a permit ≠ active construction.',
       vi:'Bản đồ là ảnh chụp tĩnh, còn máy chủ hỏi đáp đọc CSV thực — không phải cùng dữ liệu thời gian chạy (xem Ghi chú dữ liệu). Nhiều tai nạn ≠ ùn tắc nặng; giấy phép ≠ đang thi công.'},

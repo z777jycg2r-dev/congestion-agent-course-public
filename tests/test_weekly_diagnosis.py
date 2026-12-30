@@ -9,7 +9,7 @@ import h5py
 import numpy as np
 import pytest
 
-from engine import weekly_diagnosis as weekly
+from engine import verified_query, weekly_diagnosis as weekly
 
 
 def test_full_network_matches_independent_hourly_index():
@@ -204,3 +204,158 @@ def test_insufficient_history_or_missing_mapping_never_falls_back(monkeypatch):
     _mount(monkeypatch, np.ones((14, 24, 12, 1)), [None])
     with pytest.raises(ValueError, match="映射"):
         weekly.weekly_diagnosis()
+
+
+@pytest.mark.parametrize("hours,weekdays,excluded", [
+    ((0, 24), (), ()),
+    ((17, 19), (0, 1, 2, 3, 4), ("2012-06-22",)),
+    ((7, 21), (1, 2, 3, 5), ()),
+])
+def test_native_directions_match_every_eligible_hour(hours, weekdays, excluded):
+    """Both tools must expose identical direction sets, including small changes."""
+    from engine.road_state import weekly_road_diagnosis, road_evidence
+    ds = SimpleNamespace(source="METR-LA", version="offline")
+    runtime = SimpleNamespace(context={"agent": SimpleNamespace(ds=ds)})
+    scope = (hours, weekdays, (), excluded)
+    ranking, _ = weekly_road_diagnosis.func(runtime, *scope, limit=207)
+    assert ranking["items"]
+    for item in ranking["items"]:
+        data, _ = road_evidence.func(runtime, item["name"], ["hourly"], *scope)
+        losses = sorted((r["previous"]-r["current"] for r in data["hourly"]
+                         if r["eligible"] and r["previous"] > r["current"]), reverse=True)
+        assert [r["drop"] for r in item["largest_hourly_losses"]] == pytest.approx(losses[:3])
+        assert all(r["hour"] in data["hours_by_speed_change"]["slower"]
+                   for r in item["largest_hourly_losses"])
+        by_hour = {r["hour"]: r for r in data["hourly"]}
+        for peak in item["largest_hourly_losses"]:
+            original = by_hour[peak["hour"]]
+            assert 0 <= peak["days_down"] == original["days_down"]
+            assert peak["days_total"] == original["days_total"] > 0
+        groups = data["hours_by_speed_change"]
+        assert groups == item["hours_by_speed_change"]
+        assert sorted(h for group in groups.values() for h in group) == list(range(*hours))
+        assert len(groups["slower"]) == item["eligible_declining_hours"]
+        for row in data["hourly"]:
+            h = row["hour"]
+            if not row["eligible"]:
+                assert h in groups["insufficient_coverage"]
+            elif row["current"] > row["previous"]:
+                assert h in groups["faster"]
+            elif row["current"] < row["previous"]:
+                assert h in groups["slower"]
+            else:
+                assert h in groups["equal"]
+        if hours == (0, 24) and item["name"] == "Foothill Freeway":
+            assert groups["faster"] == [0, 8, 18]
+        if hours == (0, 24) and item["name"] == "Glendale Freeway":
+            assert 12 in groups["faster"]
+
+
+_METR = SimpleNamespace(source="METR-LA", version="offline")
+
+
+@pytest.mark.parametrize("end", [
+    date(2012, 5, 13), date(2012, 5, 28), date(2012, 6, 9), date(2012, 6, 27)
+])
+def test_p85_full_network_independent_raw_pairs(end):
+    """Reconstruct each site separately, using raw H5 values and calendar dates."""
+    from statistics import fmean
+
+    report = verified_query.p85_weekly(_METR, end)
+    json.dumps(report, allow_nan=False)
+    scope = report["scope"]
+    dates = ["reference_start", "reference_end", "previous_start", "previous_end",
+             "current_start", "current_end"]
+    assert [scope[k] for k in dates] == [
+        (end - timedelta(days=n)).isoformat() for n in (73, 14, 13, 7, 6, 0)
+    ]
+    assert (scope["slot_minutes"], scope["expected_pairs"], scope["min_pairs"]) == (15, 672, 538)
+    rows = {r["sensor"]: r for r in report["rows"]}
+    assert not rows.keys() & report["exclusions"].keys()
+    rows.update(report["exclusions"])
+    with h5py.File(weekly._SPEEDS, "r") as h5:
+        group = h5["df"]
+        ids = [s.decode() for s in group["axis0"][:]]
+        days = group["axis1"][:].astype("datetime64[ns]").astype("datetime64[D]")
+        mask = (days > np.datetime64(end - timedelta(days=74))) & (days <= np.datetime64(end))
+        raw = group["block0_values"][:][mask]
+    assert set(ids) == set(rows) and len(rows) == 207
+    for sensor, column in zip(ids, raw.T):
+        row = rows[sensor]
+        slots = np.ma.masked_invalid(np.ma.masked_less_equal(column, 0))
+        quarters = slots.reshape(-1, 3).mean(axis=1).filled(np.nan)
+        history = quarters[:5760]
+        valid = history[np.isfinite(history)]
+        ref = np.quantile(valid, 0.85)
+        assert row["ref_n"] == len(valid)
+        assert row["ref85"] == pytest.approx(ref, abs=1e-12)
+        before, after = quarters[5760:].reshape(2, 672)
+        pairs = np.isfinite(before + after)
+        assert row["pairs"] == row["rawpairs"] == pairs.sum()
+        assert row["coverage"] == pairs.sum() / 672
+        assert row["eligible"] == (pairs.sum() >= 538)
+        assert (sensor in report["exclusions"]) == (pairs.sum() < 538)
+        for metric, transform in (
+            ("p85", lambda v: np.clip(ref - v, 0, None) * 100 / ref),
+            ("speed", lambda v: v),
+            ("low35", lambda v: (v < 35) * 100),
+        ):
+            a, b = transform(before[pairs]), transform(after[pairs])
+            assert row[metric + "_w0"] == pytest.approx(fmean(a), abs=1e-10)
+            assert row[metric + "_w1"] == pytest.approx(fmean(b), abs=1e-10)
+            assert row[metric + "_change"] == pytest.approx(fmean(b - a), abs=1e-10)
+    summary = report["summary"]
+    if end == date(2012, 5, 13):
+        assert (summary["total_sites"], summary["eligible"], summary["worse"]) == (207, 202, 129)
+        assert (summary["pairs"], summary["all_pairs"]) == (134076, 136067)
+        assert summary["p85_change"] == pytest.approx(0.8074583424082922, abs=1e-12)
+    if end == date(2012, 6, 9):
+        assert rows["767495"]["pairs"] == 537 and rows["767495"]["rank"] is None
+        assert rows["767610"]["pairs"] == 538 and rows["767610"]["rank"] is not None
+    if end == date(2012, 6, 27):
+        assert report["rows"] == [] and summary["max_pairs"] == 525
+        assert summary["p85_change"] is None
+
+
+@pytest.mark.parametrize("sort_by,rank,first,value", [
+    ("p85_change", "p85_rank", "718045", 7.827592256703941),
+    ("p85_w1", "p85_levelrank", "716339", 37.57113424058862),
+    ("speed_w1", "speed_levelrank", "771667", 30.53049099269338),
+    ("speed_change", "speed_rank", "718045", -4.991105143811922),
+    ("low35_w1", "low35_levelrank", "771667", 72.02380952380952),
+    ("low35_change", "low35_rank", "718045", 11.127819548872179),
+])
+def test_p85_csv_ranks_include_ties_and_keep_exclusions(sort_by, rank, first, value):
+    report = verified_query.p85_weekly(_METR, "2012-05-13", sort_by=sort_by)
+    rows = report["rows"]
+    assert len(rows) == 202 and rows[0]["sensor"] == first
+    assert rows[0][sort_by] == pytest.approx(value, abs=1e-12)
+    sign = 1 if sort_by in {"speed_w1", "speed_change"} else -1
+    assert rows == sorted(rows, key=lambda r: (sign * r[sort_by], r["sensor"]))
+    for row in rows:
+        better = sum(sign * other[sort_by] < sign * row[sort_by] for other in rows)
+        assert row["rank"] == row[rank] == better + 1
+    assert all(r[rank] is r["rank"] is None for r in report["exclusions"].values())
+
+
+def test_p85_single_sensor_preserves_full_cohort_and_unranked_measurements():
+    query = verified_query.p85_weekly
+    top = query(_METR, "2012-05-13", limit=2)
+    assert len(top["rows"]) == 2
+    point = query(_METR, "2012-05-13", sensor="717462")
+    assert point["summary"] == top["summary"]
+    (row,) = point["rows"]
+    assert (row["sensor"], row["pairs"], row["rank"], row["p85_levelrank"]) == ("717462", 671, 8, 13)
+    assert row["p85_change"] == pytest.approx(5.175629959698707, abs=1e-12)
+    (excluded,) = query(_METR, "2012-05-13", sensor="716939")["rows"]
+    assert excluded == top["exclusions"]["716939"]
+    assert excluded["pairs"] == 517 and excluded["reason"] == "insufficient_coverage"
+    assert excluded["p85_w1"] is not None and excluded["rank"] is None
+    for day in ("2012-05-12", "2012-06-28"):
+        with pytest.raises(ValueError, match="60 historical days"):
+            query(_METR, day)
+    for kwargs in (dict(sensor="000000"), dict(sort_by="delta"), dict(limit=0), dict(limit=208)):
+        with pytest.raises(ValueError):
+            query(_METR, "2012-05-13", **kwargs)
+    with pytest.raises(ValueError, match="dataset"):
+        query(SimpleNamespace(source="uploaded"), "2012-05-13")

@@ -1,9 +1,12 @@
-import io
 import json
 import os
 import unittest
 from unittest.mock import Mock, patch
-from wsgiref.util import setup_testing_defaults
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_deepseek import ChatDeepSeek
+from werkzeug.test import Client
+from werkzeug.wrappers import Response
 from engine import knowledge, measures, dashboard_data, evidence, road_search
 from engine.llm_client import _extract_json
 from engine.agent import TrafficAgent, _resolve_answer_lang
@@ -53,9 +56,9 @@ class Release(unittest.TestCase):
             self.agent._generative_reply("你好", "greeting", "zh")
         self.assertEqual(self.agent.llm.chat.call_args.kwargs["max_tokens"], 640)
 
-    def test_capability_scopes_keep_map_out_of_sample_12(self):
+    def test_capability_scopes_separate_index_map_and_paired_ranking(self):
         self.agent.llm = Mock()
-        explanation = "可以在地图和看板查看 207 个测点的历史速度，在 12 个抽样测点上分析拥堵指数。"
+        explanation = "可以在地图和看板查看 207 个测点的历史速度，在 207 个测点上分析拥堵指数。"
         self.agent.llm.chat_json.side_effect = [{
             "request": {
                 "task": "capabilities", "list_requested": False,
@@ -65,8 +68,8 @@ class Release(unittest.TestCase):
         }, {"supported": True, "unstated_assumptions": []}]
         out = self.agent.answer("你能算什么数据")
         scopes = out["result"]["capability_scopes"]
-        self.assertIn("visualize_map", scopes["full_207_locations_with_sample_calibration"][0])
-        self.assertNotIn("地图", "；".join(scopes["sample_12_congestion_index"]))
+        self.assertIn("visualize_map", scopes["sensor_index_map"][0])
+        self.assertNotIn("地图", "；".join(scopes["sensor_congestion_index"]))
         self.assertTrue(out["trace"]["model_judged"])
         self.assertFalse(out["trace"]["query_executed"])
         self.assertFalse(out.get("actions"))
@@ -342,37 +345,101 @@ class Release(unittest.TestCase):
     def test_typo(self):
         self.assertEqual(road_search.query_choices("Hollywod 哪段最慢"),["Hollywood Freeway"])
 
-    def test_wsgi(self):
-        with patch.dict(os.environ,SJTU_LLM="0"):
+    @patch.object(ChatDeepSeek, "_generate")
+    def test_wsgi(self, generate):
+        from engine.speed_metrics import SpeedPlan
+
+        with patch.dict(os.environ, SJTU_LLM="0", SJTU_ENV_FILE=os.devnull):
             import wsgi_app as wsgi
 
-        def post(q, sid):
-            env = {}
-            setup_testing_defaults(env)
-            body = json.dumps(dict(q=q, session_id=sid, road_search={})).encode()
-            env.update(REQUEST_METHOD="POST", PATH_INFO="/api/ask", CONTENT_TYPE="application/json",
-                       CONTENT_LENGTH=str(len(body)))
-            env["wsgi.input"] = io.BytesIO(body)
-            return json.loads(b"".join(wsgi.application(
-                env, lambda status, headers: self.assertTrue(status.startswith("200")))))
+        client = Client(wsgi.application, Response)
 
-        with patch.object(wsgi._agent, "llm", None):
-            blocked = post("能看4月10日上午8点的地图吗？只咨询。", "no-planner")
-            self.assertFalse(blocked["trace"]["query_executed"])
-            self.assertFalse(blocked.get("actions"))
-            self.assertEqual(blocked["trace"]["fault_type"], "not_configured")
+        def post(q, sid, expected):
+            response = client.post("/api/ask", json=dict(q=q, session_id=sid, road_search={}))
+            self.assertEqual(response.status_code, expected, response.json)
+            return response.json
 
-        client = Mock()
-        client.chat_json.return_value = dict(intent_type="query_tool", tool="dashboard_stats",
-                                              params={"metric": "daily"}, confidence=.99)
-        with (patch.object(wsgi._agent, "llm", client),
-              patch.object(wsgi.web.Handler, "llm", client),
-              patch.dict(wsgi._agent.runtime, llm=True)):
-            for q in ["洛杉矶101附近哪里比较慢", "101", "2012-05-13"]:
-                data = post(q, "release-check")
+        def reply(text, *calls):
+            message = AIMessage(content=text, tool_calls=list(calls))
+            return ChatResult(generations=[ChatGeneration(message=message)])
+
+        with (patch.object(wsgi.web.Handler, "agent", self.agent),
+              patch.object(wsgi.web, "_RESULT_STORE", {})):
+            with (patch.object(dashboard_data, "query", wraps=dashboard_data.query) as dashboard,
+                  patch.object(SpeedPlan, "run", autospec=True, side_effect=SpeedPlan.run) as speed):
+                for question in ("能看4月10日上午8点的地图吗？只咨询。", "请打开4月10日上午8点的地图。"):
+                    blocked = post(question, "no-planner", 503)
+                    self.assertEqual(blocked["error"], "agent_unavailable")
+                    self.assertNotIn("AttributeError", json.dumps(blocked))
+                    self.assertEqual(blocked["trace"]["fault_type"], "not_configured")
+                    self.assertIs(blocked["trace"]["query_executed"], False)
+                    self.assertEqual(blocked["actions"], [])
+                    self.assertNotIn("result_id", blocked)
+                dashboard.assert_not_called()
+                speed.assert_not_called()
+            self.assertFalse(wsgi.web._RESULT_STORE)
+            generate.assert_not_called()
+
+            self.agent.llm = Mock(model="deepseek-chat", api_key="offline", base_url="https://offline.invalid")
+            self.addCleanup(wsgi.web._web_graph.cache_clear)
+            self.addCleanup(wsgi.web._web_graph(self.agent).checkpointer.conn.close)
+            questions = ["洛杉矶101附近哪里比较慢", "101", "2012-05-13"]
+            call = dict(name="daily_slowest_sensor", id="road", args=dict(road="101", date=questions[-1]))
+
+            def replies():
+                yield reply("请确认道路。")
+                yield reply('{"supported": true, "unstated_assumptions": []}')
+                yield reply("请指定日期。")
+                yield reply('{"supported": true, "unstated_assumptions": []}')
+                yield reply("", call)
+                facts = json.loads(generate.call_args.args[0][-1].content)
+                yield reply("测点 {sensor_id}。".format(**facts["matches"][0]))
+                yield reply('{"supported": true, "unstated_assumptions": []}')
+
+            generate.side_effect = replies()
+            first, clarified, data = [post(q, "release-check", 200) for q in questions]
+            for response in (first, clarified):
+                self.assertFalse(response["actions"])
+                self.assertFalse(response["trace"]["query_executed"])
+            self.assertEqual(wsgi.web._get_result(data["result_id"])["session_id"], "release-check")
+        self.assertEqual(generate.call_count, 7)
+        self.assertTrue(data["trace"]["delivery"]["checks"][0]["grounded"])
+        messages = generate.call_args_list[-2].args[0]
+        self.assertEqual([m.content for m in messages if m.type == "human"], questions)
+        evidence = messages[-1]
+        self.assertEqual((evidence.name, evidence.tool_call_id, evidence.status),
+                         ("daily_slowest_sensor", "road", "success"))
+        self.assertEqual(json.loads(evidence.content)["matches"], data["result"]["matches"])
+        self.assertEqual(data["result"]["road"], "101")
+        self.assertEqual(data["result"]["date"], "2012-05-13")
+        self.assertAlmostEqual(data["result"]["mean_mph"], 45.56, places=2)
         self.assertEqual(data["result"]["matches"][0]["sensor_id"], "764858")
+        self.assertEqual(data["answer"], "测点 764858。")
         self.assertTrue(data["result_id"])
         self.assertTrue(data["trace"]["model_judged"])
+        self.assertTrue(data["trace"]["query_executed"])
+
+    @patch.object(ChatDeepSeek, "_generate", side_effect=RuntimeError("model service unavailable"))
+    def test_wsgi_model_failure_is_not_missing_configuration(self, generate):
+        with patch.dict(os.environ, SJTU_LLM="0", SJTU_ENV_FILE=os.devnull):
+            import wsgi_app as wsgi
+
+        self.agent.llm = Mock(model="deepseek-chat", api_key="offline", base_url="https://offline.invalid")
+        self.addCleanup(wsgi.web._web_graph.cache_clear)
+        self.addCleanup(wsgi.web._web_graph(self.agent).checkpointer.conn.close)
+        with (patch.object(wsgi.web.Handler, "agent", self.agent),
+              patch.object(wsgi.web, "_RESULT_STORE", {})):
+            response = Client(wsgi.application, Response).post(
+                "/api/ask", json={"q": "请打开4月10日上午8点的地图。", "session_id": "model-failure"}
+            )
+            generate.assert_called_once()
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json["error"], "agent_unavailable")
+            self.assertEqual(response.json["type"], "RuntimeError")
+            self.assertNotIn("not_configured", response.get_data(as_text=True))
+            self.assertFalse(response.json.get("actions"))
+            self.assertNotIn("result_id", response.json)
+            self.assertFalse(wsgi.web._RESULT_STORE)
 
     @patch("engine.llm_client.OpenAI")
     def test_deepseek_json_only(self, factory):

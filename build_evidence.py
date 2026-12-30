@@ -25,7 +25,7 @@ def build(db):
     if hashlib.md5(source.read_bytes()).hexdigest() != stats["source_md5"]:
         raise ValueError("METR-LA source mismatch")
     db.executescript("""
-        CREATE VIRTUAL TABLE docs USING fts5(category UNINDEXED,key UNINDEXED,keywords,body);
+        CREATE VIRTUAL TABLE docs USING fts5(category UNINDEXED,key UNINDEXED,keywords,body,tokenize='unicode61 remove_diacritics 2');
         CREATE TABLE speeds(day TEXT,sensor TEXT,hour INTEGER,total REAL,n INTEGER,
                      PRIMARY KEY(day,sensor,hour)) WITHOUT ROWID;
         CREATE TABLE provenance(source_md5 TEXT);

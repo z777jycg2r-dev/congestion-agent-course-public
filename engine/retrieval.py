@@ -5,6 +5,7 @@ from pathlib import Path
 import hashlib
 import json
 import re
+from itertools import filterfalse
 import unicodedata
 import numpy as np
 from engine import evidence
@@ -25,7 +26,7 @@ def tokens(text):
                     if part not in STOP:
                         yield part
         elif len(word) > 1 and word not in STOP:
-            yield word
+            yield from dict.fromkeys((word, "".join(filterfalse(unicodedata.combining, unicodedata.normalize("NFKD", word)))))
 
 
 def digest(notes):
@@ -108,7 +109,7 @@ def load():
 def rank(q, notes):
     if not q.strip():
         return []
-    q = q[:420]
+    q = unicodedata.normalize("NFC", q)[:420]
     topics = named_topics(q)
     if not topics:
         q = expand(q)

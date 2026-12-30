@@ -59,29 +59,32 @@ def query_traffic(dataset, road_id, time_range=None, fields=None):
 def compare_periods(dataset, metric="delta_c", pairing="weekday-slot"):
     """两时段比较（默认 W1 vs W0），返回变化排名、原始数值、有效样本数。"""
     res = weekly_deterioration(dataset)
-    ranked = res["ranked_deterioration"]
+    levels = [
+        {"road_id": v["road_id"], "road_name": v["road_name"],
+         "mean_c_w1": v["mean_c_w1"], "band": v["band_w1"],
+         "rank_absolute": v["rank_absolute"]}
+        for v in res["ranked_absolute"]
+    ]
+    ranked = levels if metric == "mean_c_w1" else [
+        {"road_id": v["road_id"], "road_name": v["road_name"],
+         "delta_c": v["delta_c"], "mean_c_w1": v["paired_w1"],
+         "mean_c_w0": v["paired_w0"], "n_valid_pairs": v["n_valid_pairs"],
+         "coverage": v["coverage"], "D_speed": v["D_speed"],
+         "rank_deterioration": v.get("rank_deterioration")}
+        for v in res["ranked_deterioration"]
+    ]
     return {
         "windows": res["windows"],
-        "ranking": [
-            {"road_id": v["road_id"], "road_name": v["road_name"],
-             "delta_c": v["delta_c"], "mean_c_w1": v["mean_c_w1"],
-             "mean_c_w0": v["mean_c_w0"], "n_valid_pairs": v["n_valid_pairs"],
-             "coverage": v["coverage"], "D_speed": v["D_speed"],
-             "rank_deterioration": v.get("rank_deterioration")}
-            for v in ranked
-        ],
-        "absolute_top": [
-            {"road_id": v["road_id"], "road_name": v["road_name"],
-             "mean_c_w1": v["mean_c_w1"], "band": v["band_w1"],
-             "rank_absolute": v.get("rank_absolute")}
-            for v in res["ranked_absolute"][:3]
-        ],
+        "ranking": ranked,
+        "absolute_top": levels[:3],
         "per_road": res["per_road"],
-        "stability": res["stability"],
+        "stability": None if metric == "mean_c_w1" else res["stability"],
         "_trace": _trace("compare_periods",
-                        {"metric": metric, "pairing": pairing},
+                        {"metric": metric, "pairing": None if metric == "mean_c_w1" else pairing},
                         dataset,
                         {"n_roads_ranked": len(ranked),
+                         "minimum_pair_coverage": None if metric == "mean_c_w1" else res["cov_threshold"],
+                         "slot_minutes": res["slot_minutes"],
                          "possible_pairs": possible_slots(dataset.slot_minutes)}),
     }
 
@@ -201,7 +204,7 @@ def visualize_heatmap_tool(dataset, window="W1"):
 
 
 def visualize_map_tool(dataset, hour=17, path=None, focus=None):
-    """真实经纬度路况地图（全量 207 传感器；分析抽样 12 路单独标注）。
+    """真实经纬度路况地图（METR-LA 全量测点）。
 
     focus: 需要高亮的传感器，形如
            [{"id": "717462", "label": "ΔC +0.658"}, ...] 或 id 字符串列表。

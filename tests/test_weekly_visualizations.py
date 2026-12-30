@@ -20,7 +20,7 @@ def ds():
 
 
 def test_hourly_profile_and_raw_speed(ds):
-    result = execute(ds, Query(metric="delta", limit=3))
+    result = execute(ds, Query(metric="delta", sensor="717462"))
     v = weekly_profile(ds, result["rows"][0]["sensor"], result["scope"])
     s, d = v["summary"], v["datasets"]
     assert (s["peak_hour"], s["largest_increase_hour"]) == (16, 19)
@@ -28,8 +28,8 @@ def test_hourly_profile_and_raw_speed(ds):
     assert [r["hour"] for r in d["hourly"]] == list(range(24))
     assert len(d["daily"]) == len(d["speed_daily"]) == 168
     for h, a, b, delta in [
-        (16, 4.89321, 7.55657, 2.66336),
-        (19, 1.94518, 4.93107, 2.98589),
+        (16, 4.87725, 7.54475, 2.66750),
+        (19, 1.92214, 4.92121, 2.99907),
     ]:
         r = d["hourly"][h]
         assert r["pairs"] == r["expected"] == 28
@@ -53,20 +53,21 @@ def test_hourly_profile_and_raw_speed(ds):
 def test_rank_and_legacy_contract(ds):
     v = weekly_rank(ds)
     assert v["summary"] == {
-        "total": 12,
-        "eligible": 12,
-        "increased": 8,
-        "leader": "717462",
+        "total": 207,
+        "eligible": 202,
+        "increased": 130,
+        "leader": "718045",
     }
     rows = v["datasets"]["ranking"]
-    assert [r["sensor"] for r in rows[:3]] == ["717462", "716958", "717804"]
+    assert [r["sensor"] for r in rows[:3]] == ["718045", "772178", "717458"]
     assert [r["delta"] for r in rows[:3]] == pytest.approx(
-        [0.6583, 0.4493, 0.2706], abs=0.00005
+        [0.8197, 0.7146, 0.7118], abs=0.00005
     )
-    assert [rows[0][k] for k in ("w1", "paired_w1", "paired_w0")] == pytest.approx(
-        [3.95273, 3.95435, 3.29608], abs=0.000005
+    assert rows[8]["sensor"] == "717462" and rows[8]["pairs"] == 671
+    assert [rows[8][k] for k in ("w1", "paired_w1", "paired_w0")] == pytest.approx(
+        [3.929176, 3.930799, 3.270821], abs=0.000005
     )
-    assert weekly_rank(ds, metric="w1")["summary"]["leader"] == "717804"
+    assert weekly_rank(ds, metric="w1")["summary"]["leader"] == "771667"
     for query in (
         Query(metric="delta", complete_pairs=True),
         Query(metric="w0", hours=(9, 14), weekdays=(2, 3), order="asc"),
@@ -88,9 +89,9 @@ def test_rank_and_legacy_contract(ds):
             ]
         assert current["summary"]["eligible"] == legacy["cohort"]
         if query.complete_pairs:
-            assert current["summary"]["leader"] == "716958"
-            assert legacy["cohort"] == 7
-            assert all(r["rank"] is None and not r["eligible"] for r in ranked[7:])
+            assert current["summary"]["leader"] == "772178"
+            assert legacy["cohort"] == 118
+            assert all(r["rank"] is None and not r["eligible"] for r in ranked[118:])
             assert legacy["exclusions"]["717462"]["missing"] == ["2012-05-05 09:45"]
 
 
@@ -98,7 +99,7 @@ def test_raw_proof_missing_and_both_sides(ds):
     v = score_pairs(ds, "717462")
     s = v["summary"]
     assert (s["v_jam"], s["v_free"], s["valid_readings"]) == pytest.approx(
-        (25.44444444, 69.25, 92791)
+        (26.25, 68.88888889, 1595245)
     )
     rows = v["datasets"]["slots"]
     assert len(rows) == 672
@@ -110,7 +111,7 @@ def test_raw_proof_missing_and_both_sides(ds):
     )
     assert missing["raw0"] == [None] * 3 and missing["w1"] is not None
     assert rows[65]["raw1"] == pytest.approx([67.889, 69.125, 43.889], abs=0.0005)
-    assert rows[65]["w1"] == 2.839
+    assert rows[65]["w1"] == 2.813
     for r in rows:
         for side in ("0", "1"):
             valid = [x for x in r["raw" + side] if x is not None]
@@ -183,9 +184,9 @@ def test_boundary_holes_ties_and_non_monday_windows():
 
 
 def test_full_list_limit_is_not_a_minimum_after_filtering(ds):
-    query = Query(metric="delta", limit=12, complete_pairs=True)
+    query = Query(metric="delta", limit=207, complete_pairs=True)
     with pytest.raises(ValueError):
         execute(ds, query)
     filtered = execute(ds, query, allow_short=True)
-    assert filtered["scope"]["limit"] == len(filtered["rows"]) == 7
-    assert filtered["rows"][0]["sensor"] == "716958"
+    assert filtered["scope"]["limit"] == len(filtered["rows"]) == 118
+    assert filtered["rows"][0]["sensor"] == "772178"

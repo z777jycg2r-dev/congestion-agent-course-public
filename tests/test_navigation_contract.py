@@ -9,9 +9,14 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_deepseek import ChatDeepSeek
 
+import agent_web
 from agent_web import Handler, _action_response
-from engine import action_plan, geo, turns
+from engine import action_plan, evidence, geo, turns
 from engine.adapters import from_metr_la
 from engine.agent import TrafficAgent
 from engine.turn_plan import UI
@@ -296,6 +301,58 @@ def run_js(script):
     if not node:
         pytest.skip("Node is not installed")
     subprocess.run([node, "-"], input=script, text=True, check=True, timeout=10)
+
+
+def test_full_sensor_cards_map_and_report_use_tool_results(dataset):
+    agent = TrafficAgent(dataset, llm=None)
+    runtime = SimpleNamespace(context={"agent": agent})
+    _, weekly = agent_web.compare_periods.func(runtime)
+    _, anomalies = agent_web.detect_anomalies.func(runtime, road_id="METR-773062")
+    legacy = [dict(tool=d["tool"], result=agent._trim(d["tool"], d["result"]))
+              for d in (weekly, anomalies)]
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    script = html[html.index("const esc=s=>"):html.index("\n\n", html.index("const num="))]
+    script += html[html.index("function renderResult("):html.index("function gColor(")]
+    script += html[html.index("function flatten("):html.index("function exportAll(")]
+    run_js(script + "const cards=" + json.dumps([weekly, anomalies, *legacy]) + r""";
+        const assert=require('node:assert/strict'), LANG='zh', L=String, threadLabel=zh=>zh;
+        const location={origin:'https://example.invalid'}, HISTORY=[], EXPORTS=[], EXPORT_Q=[];
+        let report;
+        function dl(name,text){report=text}
+        function render(d){
+          EXPORTS[0]=d;
+          exportOne(0,'report');
+          return renderResult(d.tool,d.result);
+        }
+        const ids=cards[0].result.ranking.slice(0,3).map(x=>x.road_id.replace(/^METR-/,''));
+        for(const d of [cards[0],cards[2]]){
+          const card=render(d);
+          assert.ok(card.includes('>202</div><div class="l">参评测点'));
+          assert.ok(card.includes('>0.820</div><div class="l">最大 ΔC'));
+          assert.ok(card.includes('data-ids="'+ids.join(',')+'"'));
+          assert.ok(report.includes('METR-718045 · ΔC = 0.8197 · 有效配对 665 / 672'));
+        }
+        for(const d of [cards[1],cards[3]]){
+          const card=render(d);
+          assert.ok(card.includes('>672</div><div class="l">W1 记录'));
+          assert.ok(card.includes('>6</div><div class="l">检出异常'));
+          assert.ok(card.includes('>0.89%</div>'));
+          assert.ok(card.includes('data-ids="773062"'));
+          assert.ok(report.includes('METR-773062 · W1 记录 672 · 检出异常 6 · 异常率 0.89%'));
+        }
+        const weekly=result=>render({tool:'compare_periods',result});
+        assert.ok(weekly({}).includes('>—</div><div class="l">参评测点'));
+        const empty=weekly({ranking:[],ranking_top:cards[0].result.ranking});
+        assert.ok(empty.includes('>0</div><div class="l">参评测点'));
+        assert.ok(!empty.includes('data-ids=') && !report.includes('METR-717462'));
+        assert.ok(!weekly({ranking:[{delta_c:null}]}).includes('+0.000'));
+        const missing=render({tool:'detect_anomalies',result:{anomaly_rate:null}});
+        assert.equal(missing.match(/>—<\/div>/g).length,3);
+        assert.ok(!report.includes('0.00%'));
+        const zero=render({tool:'detect_anomalies',result:{n_w1_records:1,n_anomalies:0,anomaly_rate:0}});
+        assert.ok(zero.includes('>0</div><div class="l">检出异常'));
+        assert.ok(zero.includes('>0.00%</div>') && report.includes('0.00%'));
+    """)
 
 
 def test_browser_navigation_accepts_only_explicit_global_or_bound_actions():
@@ -593,6 +650,317 @@ def test_map_proposal_cannot_drop_a_dated_hour(dataset, grant, proposal):
     _check_dated_map_authorization(dataset, grant, proposal)
 
 
+def _native_reply(text, *calls):
+    message = AIMessage(content=text, tool_calls=list(calls))
+    return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+@pytest.fixture
+def native_navigation(dataset, monkeypatch, request):
+    model = Mock(model="deepseek-chat", api_key="offline", base_url="https://offline.invalid")
+    agent = TrafficAgent(dataset, llm=model)
+    monkeypatch.setattr(agent_web, "_RESULT_STORE", {})
+    monkeypatch.setattr(Handler, "agent", agent)
+    generate = Mock()
+    monkeypatch.setattr(ChatDeepSeek, "_generate", generate)
+    structured = ChatDeepSeek.with_structured_output
+
+    def navigation_review(self, schema, **kwargs):
+        if schema is agent_web.ScopeVerdict:
+            return Mock(invoke=Mock(return_value=schema(supported=True, unstated_assumptions=[])))
+        return structured(self, schema, **kwargs)
+
+    monkeypatch.setattr(ChatDeepSeek, "with_structured_output", navigation_review)
+    request.addfinalizer(agent_web._web_graph.cache_clear)
+    request.addfinalizer(agent_web._web_graph(agent).checkpointer.conn.close)
+    handler = Handler.__new__(Handler)
+    handler._send = Mock()
+    return handler, uuid4().hex, model, generate
+
+
+def _map_turn(native_navigation, question, name, args, rid=None):
+    handler, session, _, generate = native_navigation
+    generate.side_effect = [_native_reply("", dict(name=name, id=uuid4().hex, args=args)),
+                            _native_reply("已收到。")]
+    handler._send.reset_mock()
+    handler._serve_query(question, session, {"context": {"result_id": rid}}, "zh", "manual", False)
+    handler._send.assert_called_once()
+    status, out = handler._send.call_args.args
+    assert status == 200, out
+    return out
+
+
+def _assert_map_error(out, name):
+    assert out["trace"]["tool_calls"] == [dict(name=name, status="error")]
+    assert out["trace"]["evidence"][0]["artifact"] is None
+    assert not out["trace"]["action_authorized"] and out["trace"]["effect_count"] == 0
+    assert not out["actions"] and not out.get("result_id")
+
+
+def _sensor_board(native_navigation, date="2012-05-15", hours=(15, 16), order="asc"):
+    ranked = _map_turn(native_navigation, f"{date} {hours[0]}到{hours[1]}时测点按均速{order}排前三，只列榜。",
+                       "sensor_ranking", dict(date=date, hours=list(hours), order=order, limit=3))
+    assert ranked["tool"] == "verified_query" and len(ranked["result"]["items"]) == 3
+    assert not ranked["actions"] and not ranked["trace"]["action_authorized"]
+    native_navigation[2].chat_json.assert_not_called()
+    return ranked
+
+
+def test_native_sensor_rank_grant_evidence(native_navigation):
+    handler, session, model, _ = native_navigation
+    ranked = _sensor_board(native_navigation)
+    rid = ranked["result_id"]
+    second = ranked["result"]["items"][1]
+    assert second["sensor"] == "763995"
+    stored = agent_web._get_result(rid)
+    runtime = SimpleNamespace(
+        context=dict(agent=handler.agent, question="只说明第二名在哪里，不要打开地图。", lang="zh",
+                     active=rid, cards={rid: stored}),
+        state=agent_web._web_graph(handler.agent).get_state({"configurable": {"thread_id": session}}).values)
+    model.chat_json.return_value = dict(grant="none")
+    with (patch.object(action_plan, "authorized", wraps=action_plan.authorized) as authorize,
+          patch.object(agent_web.hourly_speed, "slowest") as slowest,
+          patch.object(agent_web.dashboard_data, "query") as dashboard):
+        # Direct .func probes bypass ToolCallLimitMiddleware. Each simulates one fresh run.
+        runtime.state["run_tool_call_count"] = {"open_day": 1}
+        with pytest.raises(ValidationError):
+            agent_web.open_day.func(runtime, page="open_map", date="2012-05-15", hour=15, sensor_id="763995")
+        assert authorize.call_args.kwargs["observations"] == [ranked["trace"]["evidence"][0]["content"]]
+        runtime.state["run_tool_call_count"] = {"map_result": 1}
+        with pytest.raises(ValidationError):
+            agent_web.map_result.func(runtime, position=2)
+        assert authorize.call_count == model.chat_json.call_count == 2
+        assert json.loads(authorize.call_args.kwargs["observations"][0]) == dict(
+            position=2, items=[second], scope=ranked["result"]["scope"])
+        slowest.assert_not_called()
+        dashboard.assert_not_called()
+    assert agent_web._get_result(rid) == stored
+
+
+def test_native_sensor_rank_current_turn_precedes_previous_board(native_navigation):
+    handler, session, model, generate = native_navigation
+    old = _sensor_board(native_navigation, "2012-04-17", (0, 1), "desc")
+    model.chat_json.return_value = dict(grant="none")
+    generate.side_effect = [
+        _native_reply("", dict(name="sensor_ranking", id="latest", args=dict(
+            date="2012-05-15", hours=[15, 16], limit=2, order="asc"))),
+        _native_reply("", dict(name="open_day", id="attempt", args=dict(
+            page="open_map", date="2012-05-15", hour=15, sensor_id="763995"))),
+        _native_reply("仅列出排名。"),
+    ]
+    with (patch.object(action_plan, "authorized", wraps=action_plan.authorized) as authorize,
+          patch.object(agent_web.hourly_speed, "slowest") as slowest):
+        handler._serve_query("改为5月15日15点最慢两处，不打开地图。", session,
+                             {"context": {"result_id": old["result_id"]}}, "zh", "manual", False)
+        slowest.assert_not_called()
+    status, out = handler._send.call_args.args
+    assert status == 200 and not out["actions"] and not out["trace"]["action_authorized"]
+    ranked, denied = out["trace"]["evidence"]
+    assert ranked["status"] == "success" and denied["status"] == "error"
+    authorize.assert_called_once()
+    assert authorize.call_args.kwargs["observations"] == [ranked["content"]]
+    assert out["result_id"] != old["result_id"] and out["result"]["scope"]["day"] == "2012-05-15"
+
+
+def test_native_sensor_rank_inline_only(native_navigation):
+    _, _, model, _ = native_navigation
+    board = _sensor_board(native_navigation)
+    selected = _map_turn(native_navigation, "只看第二名", "read_rank", dict(position=2), board["result_id"])
+    assert selected["result_id"] == board["result_id"] and not selected["actions"]
+    row, = selected["result"]["items"]
+    inline = _map_turn(native_navigation, "在对话里显示该点地图，不跳页。", "daily_slowest_sensor",
+                       dict(date=row["day"], hour=selected["result"]["scope"]["hours"][0],
+                            sensor_id=row["sensor"], show_map=True), selected["result_id"])
+    assert inline["result"]["show_map"] and inline["result"]["sensor_id"] == row["sensor"]
+    assert inline["result"]["mean_mph"] == pytest.approx(row["speed"])
+    assert not inline["actions"] and inline["trace"]["effect_count"] == 0
+    model.chat_json.assert_not_called()
+
+
+@pytest.mark.parametrize("date,hour,order,position", [
+    ("2012-05-15", 15, "asc", 2), ("2012-04-17", 0, "desc", 3),
+])
+def test_native_sensor_rank_map(native_navigation, date, hour, order, position):
+    handler, _, model, _ = native_navigation
+    board = _sensor_board(native_navigation, date, (hour, hour + 1), order)
+    rid = board["result_id"]
+    row = board["result"]["items"][position - 1]
+    before = json.loads(json.dumps(board["result"]))
+    model.chat_json.return_value = dict(grant="open_map")
+    with (patch.object(turns.verified_query, "execute") as rank,
+          patch.object(agent_web.dashboard_data, "query") as dashboard,
+          patch.object(action_plan, "authorized", wraps=action_plan.authorized) as authorize):
+        out = _map_turn(native_navigation, f"现在跳到地图定位刚才第{position}名。", "map_result",
+                        dict(position=position), rid)
+        rank.assert_not_called()
+        dashboard.assert_not_called()
+    assert out["trace"]["tool_calls"] == [dict(name="map_result", status="success")]
+    assert out["trace"]["action_authorized"] and out["trace"]["effect_count"] == 1
+    assert not out["trace"]["query_executed"]
+    action, = out["actions"]
+    assert action["result_id"] == out["result_id"] == rid
+    assert (action["type"], action["date"], action["hour"], action["sensor_id"]) == (
+        "open_map", date, hour, row["sensor"])
+    authorize.assert_called_once()
+    model.chat_json.assert_called_once()
+    assert authorize.call_args.kwargs["command"] == action
+    observation, = authorize.call_args.kwargs["observations"]
+    assert json.loads(observation) == dict(position=position, items=[row], scope=before["scope"])
+    assert set(agent_web._RESULT_STORE) == {rid}
+    assert agent_web._get_result(rid)["result"] == before
+    handler.path = f"/la-real-map?observation={date}&result_id={rid}&sensor={row['sensor']}&hour={hour}"
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    script = html[html.index("function observationMapURL"):html.index("function mapLinkHTML")]
+    script += html[html.index("function navigationURL"):html.index("function applyActionPlan")]
+    run_js(script + f"require('node:assert/strict').equal(navigationURL({json.dumps(action)}), {json.dumps(handler.path)});")
+    handler.do_GET()
+    status, body, _ = handler._send.call_args.args
+    assert status == 200
+    day = json.JSONDecoder().raw_decode(body.decode().split("const DAY_RESULT = ", 1)[1])[0]
+    assert (day["date"], day["requested_hour"], day["sensor_id"]) == (date, hour, row["sensor"])
+    assert day["mean_mph"] == pytest.approx(row["speed"])
+
+
+@pytest.mark.parametrize("hours,position", [((14, 16), 2), ((15, 16), 4)])
+def test_native_sensor_rank_invalid_scope(native_navigation, hours, position):
+    _, _, model, _ = native_navigation
+    rid = _sensor_board(native_navigation, hours=hours)["result_id"]
+    model.chat_json.return_value = dict(grant="open_map")
+    with patch.object(agent_web.hourly_speed, "slowest") as slowest:
+        denied = _map_turn(native_navigation, f"跳到地图看第{position}名", "map_result", dict(position=position), rid)
+        _assert_map_error(denied, "map_result")
+        slowest.assert_not_called()
+        model.chat_json.assert_not_called()
+
+
+def test_native_sensor_rank_expired(native_navigation, monkeypatch):
+    handler, session, model, generate = native_navigation
+    rid = _sensor_board(native_navigation)["result_id"]
+    monkeypatch.setattr(agent_web, "_time", Mock(time=Mock(return_value=agent_web._time.time() + agent_web._RESULT_TTL_SEC + 1)))
+    generate.reset_mock()
+    handler._send.reset_mock()
+    with patch.object(agent_web.hourly_speed, "slowest") as slowest:
+        handler._serve_query("跳到地图看第二名", session, {"context": {"result_id": rid}}, "zh", "manual", False)
+        handler._send.assert_called_once_with(409, {"error": "stale_result"})
+        generate.assert_not_called()
+        model.chat_json.assert_not_called()
+        slowest.assert_not_called()
+
+
+def test_native_midnight_map_replay(native_navigation):
+    handler, _, model, _ = native_navigation
+    model.chat_json.side_effect = [dict(grant="open_map"), dict(grant="open_map")]
+    first = _map_turn(native_navigation, "打开5月13日零点测点764858的地图", "open_day",
+                      dict(page="open_map", date="2012-05-13", hour=0, sensor_id="764858"))
+    assert first["tool"] == "dashboard_stats" and first["trace"]["query_executed"]
+    replay = _map_turn(native_navigation, "再打开刚才的地图", "map_result", {}, first["result_id"])
+    assert not replay["trace"]["query_executed"] and model.chat_json.call_count == 2
+    for out in (first, replay):
+        assert out["trace"]["action_authorized"] and out["trace"]["effect_count"] == 1
+        action, = out["actions"]
+        assert action["type"] == "open_map" and action["result_id"] == out["result_id"] == first["result_id"]
+        assert (action["date"], action["hour"], action["sensor_id"]) == ("2012-05-13", 0, "764858")
+        handler.path = ("/la-real-map?observation={date}&result_id={result_id}"
+                        "&sensor={sensor_id}&hour={hour}").format(**action)
+        handler.do_GET()
+        status, body, _ = handler._send.call_args.args
+        assert status == 200
+        day = json.JSONDecoder().raw_decode(body.decode().split("const DAY_RESULT = ", 1)[1])[0]
+        match, = day["matches"]
+        assert (day["date"], day["requested_hour"]) == ("2012-05-13", 0)
+        assert (match["sensor_id"], match["hour"]) == ("764858", 0)
+        assert day["layer"]["764858"][0] == pytest.approx([65.275463, 12])
+    assert first["actions"][0]["action_id"] != replay["actions"][0]["action_id"]
+
+
+def test_native_daily_map_replay_binds_cached_sensor(native_navigation):
+    handler, _, model, _ = native_navigation
+    first = _map_turn(native_navigation, "查5月13日零点测点764858的最低车速", "daily_slowest_sensor",
+                      dict(date="2012-05-13", hour=0, sensor_id="764858"))
+    assert first["tool"] == "daily_slowest_sensor" and first["result"]["available"]
+    model.chat_json.return_value = dict(grant="open_map")
+    replay = _map_turn(native_navigation, "打开刚才测点的地图", "map_result", {}, first["result_id"])
+    assert replay["trace"]["action_authorized"] and not replay["trace"]["query_executed"]
+    action, = replay["actions"]
+    assert action["type"] == "open_map" and action["result_id"] == replay["result_id"] == first["result_id"]
+    assert (action["date"], action["hour"], action["sensor_id"]) == ("2012-05-13", 0, "764858")
+    path = "/la-real-map?observation={date}&result_id={result_id}&hour={hour}&sensor=".format(**action)
+    handler.path = path + action["sensor_id"]
+    handler.do_GET()
+    status, body, _ = handler._send.call_args.args
+    assert status == 200
+    day = json.JSONDecoder().raw_decode(body.decode().split("const DAY_RESULT = ", 1)[1])[0]
+    assert (day["date"], day["requested_hour"], day["sensor_id"]) == ("2012-05-13", 0, "764858")
+    assert day["matches"] == first["result"]["matches"]
+    assert "_trace" not in day and "show_map" not in day
+    handler.path = path.split("&sensor=")[0]
+    handler.do_GET()
+    assert handler._send.call_args.args == (400, {"error": "invalid sensor scope"})
+    handler.path = path.replace("&hour=0", "") + action["sensor_id"]
+    handler.do_GET()
+    assert handler._send.call_args.args == (409, {"error": "result scope mismatch"})
+
+    handler.path = path + "717462"
+    handler.do_GET()
+    assert handler._send.call_args.args == (400, {"error": "invalid sensor scope"})
+
+
+@pytest.mark.parametrize("date,hour,sensor,suffix", [
+    ("2012-06-01", 3, None, ""), ("2012-05-13", 0, "760987", "&sensor=760987"),
+])
+def test_native_open_day_without_samples(native_navigation, date, hour, sensor, suffix):
+    handler, _, model, _ = native_navigation
+    handler.path = f"/la-real-map?observation={date}&hour={hour}{suffix}"
+    handler.do_GET()
+    assert handler._send.call_args.args == (404, {"error": "no_samples"})
+    model.chat_json.return_value = dict(grant="open_map")
+    out = _map_turn(native_navigation, f"打开{date} {hour}时{sensor or '全网'}地图", "open_day",
+                    dict(page="open_map", date=date, hour=hour, sensor_id=sensor))
+    _assert_map_error(out, "open_day")
+    assert not agent_web._RESULT_STORE
+
+
+@pytest.mark.parametrize("source,params", [
+    ("daily_slowest_sensor", dict(hour=3)), ("observed_speed", dict(hours=[3, 4])),
+])
+@pytest.mark.parametrize("date,sensor", [
+    ("2012-06-01", None), ("2012-05-13", "760987"),
+])
+def test_native_map_result_without_samples(native_navigation, source, params, date, sensor):
+    _, _, model, _ = native_navigation
+    first = _map_turn(native_navigation, f"{date}凌晨3点{sensor or '全网'}有观测吗？", source,
+                      dict(date=date, sensor_id=sensor, **params))
+    assert first["result"]["available"] is False and not first["actions"]
+    assert first["result"].get("sensor_id") == sensor
+    model.chat_json.return_value = dict(grant="open_map")
+    out = _map_turn(native_navigation, "打开刚才的地图", "map_result", {}, first["result_id"])
+    _assert_map_error(out, "map_result")
+    assert set(agent_web._RESULT_STORE) == {first["result_id"]}
+
+
+@pytest.mark.parametrize("name,args", [
+    ("open_day", dict(page="open_map", date="2012-05-13", hour=0, sensor_id="764858")),
+    ("map_result", {}),
+])
+def test_native_denied_map_reads_no_observations(native_navigation, name, args):
+    _, _, model, _ = native_navigation
+    first = _map_turn(native_navigation, "5月13日零点测点764858均速", "observed_speed",
+                      dict(date="2012-05-13", hours=[0, 1], sensor_id="764858"))
+    rid = first["result_id"]
+    before = agent_web._get_result(rid)
+    model.chat_json.return_value = dict(grant="none")
+    with (patch.object(agent_web.dashboard_data, "query", wraps=agent_web.dashboard_data.query) as dashboard,
+          patch.object(agent_web.hourly_speed, "slowest", wraps=agent_web.hourly_speed.slowest) as slowest,
+          patch.object(evidence, "hourly_summary", wraps=evidence.hourly_summary) as hourly,
+          patch.object(evidence, "day_layer", wraps=evidence.day_layer) as layer):
+        out = _map_turn(native_navigation, "这张地图可以看吗？不要打开。", name, args, rid)
+        model.chat_json.assert_called_once()
+        _assert_map_error(out, name)
+        assert not out["trace"]["query_executed"] and agent_web._get_result(rid) == before
+        for read in (dashboard, slowest, hourly, layer):
+            read.assert_not_called()
+
+
 @pytest.mark.parametrize("question,target,verdict,clarification", [
     ("能查看4月10日8点的实测地图吗？只问能否，不要打开。", "map", dict(grant="none"), []),
     ("能查看4月10日8点的均速地图吗？只问能否，不要打开。", "map", dict(grant="none"),
@@ -605,46 +973,84 @@ def test_map_proposal_cannot_drop_a_dated_hour(dataset, grant, proposal):
     ("能看4月10日8点的地图吗？不要查均速，不要打开。", "map", dict(grant="none"),
      [dict(reply="cancel", quote="")]),
 ])
-def test_mixed_view_denial_preserves_web_ranking(dataset, monkeypatch, question, target, verdict, clarification):
-    model = Mock()
-    agent = TrafficAgent(dataset, llm=model)
-    session = uuid4().hex
-    monkeypatch.setattr("agent_web._RESULT_STORE", {})
-    monkeypatch.setattr(Handler, "agent", agent)
-    handler = Handler.__new__(Handler)
-    handler._send = Mock()
-    change = dict(metric="speed", group="network", day="2012-04-10")
-    if target == "map":
-        change["hours"] = [8, 9]
-    model.chat_json.side_effect = [
-        dict(turn=dict(op="query", change=dict(metric="speed", day="2012-04-17",
-                       hours=[17, 19], group="sensors", order="asc", limit=4))),
-        dict(turn=dict(op="query", change=change, ui=dict(mode="execute", target=target,
-                                                         day="2012-04-10"))),
-        *clarification,
-        verdict,
-        dict(turn=dict(op="read", source="active", positions=[2], selection_quote="原来排第二的那个")),
-    ]
-    handler._serve_query("4月17日17点到19点最慢的四个测点是哪些？", session, {}, "zh", "manual", False)
+def test_mixed_view_denial_preserves_web_ranking(
+    native_navigation, question, target, verdict, clarification
+):
+    handler, session, model, generate = native_navigation
+    model.chat_json.side_effect = [verdict]
+    ranking = "4月17日17点到19点最慢的四个测点是哪些？"
+    follow = "原来排第二的那个呢？"
+    rank = dict(date="2012-04-17", hours=[17, 19], limit=4, order="asc")
+    view = dict(page=action_plan.VIEW_ACTIONS[target], date="2012-04-10",
+                hour={"map": 8, "dashboard": None}[target])
+    # Even a model-supplied interpretation or invented quote cannot authorize a view.
+    interpretation = "".join(json.dumps(c, ensure_ascii=False) for c in clarification)
+
+    def replies():
+        yield _native_reply("", dict(name="sensor_ranking", id="rank", args=rank))
+        yield _native_reply("已列出四个测点。")
+        yield _native_reply(interpretation, dict(name="open_day", id="view", args=view))
+        yield _native_reply("未打开页面。")
+        yield _native_reply("", dict(name="read_rank", id="second", args=dict(position=2)))
+        # The model sees only the text evidence, not the server's result card.
+        row, = json.loads(generate.call_args.args[0][-1].content)["items"]
+        yield _native_reply("{sensor}，{speed:.2f} mph".format(**row))
+
+    generate.side_effect = replies()
+    handler._serve_query(ranking, session, {}, "zh", "manual", False)
     status, original = handler._send.call_args.args
-    assert status == 200 and len(original["result"]["items"]) == 4
-    context = {"context": {"result_id": original["result_id"]}}
-    before = agent.session_snapshot(session)["last"]
-    with patch.object(turns.verified_query, "execute", wraps=turns.verified_query.execute) as query:
+    assert status == 200, original
+    assert original["trace"]["query_executed"] and not original["actions"]
+    items = original["result"]["items"]
+    assert [row["sensor"] for row in items] == ["763995", "718045", "717573", "773939"]
+    assert all((row["day"], row["hours"], row["count"]) == ("2012-04-17", "17:00–19:00", 24)
+               for row in items)
+    assert items[1]["speed"] == pytest.approx(10.28212632275)
+    rid = original["result_id"]
+    context = {"context": {"result_id": rid}}
+    before = agent_web._get_result(rid)
+    assert before["session_id"] == session and before["result"] == original["result"]
+    with (patch.object(turns.verified_query, "execute", wraps=turns.verified_query.execute) as query,
+          patch.object(agent_web.dashboard_data, "query", wraps=agent_web.dashboard_data.query) as dashboard):
         handler._serve_query(question, session, context, "zh", "manual", False)
         status, denied = handler._send.call_args.args
         assert status == 200 and denied["trace"]["action_authorized"] is False
-        assert query.call_count == 0
+        assert denied["trace"]["tool_calls"] == [dict(name="open_day", status="error")]
+        assert denied["trace"]["effect_count"] == 0
         assert denied["trace"]["query_executed"] is False and not denied["actions"]
         assert not denied.get("result_id") and "n_valid" not in denied["result"]
-        assert agent.session_snapshot(session)["last"] == before
-        assert model.chat_json.call_count == 3 + len(clarification)
-        handler._serve_query("原来排第二的那个呢？", session, context, "zh", "manual", False)
+        assert agent_web._get_result(rid) == before and set(agent_web._RESULT_STORE) == {rid}
+        model.chat_json.assert_called_once()
+        check = model.chat_json.call_args
+        assert check.args[0][-1] == {"role": "user", "content": question}
+        assert check.kwargs["schema"] is action_plan.VIEW_GRANTS[view["page"]]
+        assert generate.call_count == 4
+        query.assert_not_called()
+        dashboard.assert_not_called()
+
+        handler._serve_query(follow, session, context, "zh", "manual", False)
         status, second = handler._send.call_args.args
-        assert query.call_count == 0
+        query.assert_not_called()
+        dashboard.assert_not_called()
     assert status == 200 and not second["trace"]["query_executed"]
-    assert second["result"]["items"] == original["result"]["items"][1:2]
+    assert not second["actions"] and not second["trace"]["action_authorized"]
+    assert second["trace"]["tool_calls"] == [dict(name="read_rank", status="success")]
+    assert second["result_id"] == rid and agent_web._get_result(rid)["result"] == original["result"]
+    assert second["result"]["items"] == items[1:2]
+    assert second["result"]["scope"] == original["result"]["scope"]
     assert "718045" in second["answer"] and "10.28" in second["answer"]
+    assert generate.call_count == 6
+    model.chat_json.assert_called_once()
+    messages = generate.call_args.args[0]
+    assert [m.content for m in messages if m.type == "human"] == [ranking, question, follow]
+    ranked, rejected, selected = [m for m in messages if m.type == "tool"]
+    assert (ranked.tool_call_id, ranked.name, ranked.status) == ("rank", "sensor_ranking", "success")
+    assert ranked.artifact["result"] == original["result"]
+    assert ranked.content == original["trace"]["evidence"][0]["content"]
+    assert json.loads(ranked.content)["items"] == items
+    assert (rejected.tool_call_id, rejected.status, rejected.artifact) == ("view", "error", None)
+    assert selected.tool_call_id == "second" and selected.artifact["result"]["items"] == items[1:2]
+    assert json.loads(selected.content)["items"] == items[1:2]
 
 
 @pytest.mark.parametrize("question", [
@@ -910,3 +1316,226 @@ def test_verified_winner_can_bind_a_map_without_copying_an_id(winner, reference)
     with pytest.raises(ValueError):
         Turn(op="ui", source=reference, ui=dict(mode="execute", target="map",
                                                 condition=dict(comparator="gt", mph=30)))
+
+
+@pytest.mark.parametrize("draft", ["", "正在查询。"])
+def test_native_invalid_tool_call_does_not_replay_previous_export(native_navigation, subtests, draft):
+    handler, session, model, generate = native_navigation
+    graph = agent_web._web_graph(handler.agent)
+    config = {"configurable": {"thread_id": session}}
+    model.chat_json.return_value = dict(grant="export_chat")
+    broken = AIMessage(content=draft, invalid_tool_calls=[
+        dict(name="day_rank", id="broken", args="{", error="invalid JSON")
+    ])
+    generate.side_effect = [
+        _native_reply("", dict(name="export_chat", id="export", args={})),
+        _native_reply("已导出本次对话。"),
+        ChatResult(generations=[ChatGeneration(message=broken)]),
+        _native_reply("不客气。"),
+    ]
+
+    def ask(question):
+        handler._send.reset_mock()
+        handler._serve_query(question, session, {}, "zh", "manual", False)
+        handler._send.assert_called_once()
+        return handler._send.call_args.args
+
+    def assert_no_analysis(snapshot):
+        # The export belongs in this thread's message history only.
+        assert snapshot.config["configurable"]["thread_id"] == session
+        assert snapshot.values.get("active_result_id") is None
+        assert not snapshot.values.get("result_refs")
+        assert not agent_web._RESULT_STORE
+
+    status, exported = ask("请立即导出本次完整对话。")
+    assert status == 200
+    action, = exported["actions"]
+    assert action["type"] == "export_chat" and action["action_id"]
+    assert exported["trace"]["action_authorized"] and exported["trace"]["effect_count"] == 1
+    assert generate.call_count == 2
+    model.chat_json.assert_called_once()
+    before = graph.get_state(config)
+    with subtests.test("export has no analysis result"):
+        assert "result_id" not in exported
+        assert not exported["trace"]["query_executed"]
+        assert_no_analysis(before)
+    other = graph.get_state({"configurable": {"thread_id": uuid4().hex}})
+    assert not other.values
+    history = before.values["messages"]
+    assert [m.type for m in history] == ["human", "ai", "tool", "ai"]
+    assert history[2].tool_call_id == "export" and history[-1].text == exported["answer"]
+    assert not before.next
+
+    status, failure = ask("哪天平均车速最低？")
+    failed = graph.get_state(config)
+    with subtests.test("malformed proposal fails closed"):
+        assert status == 503
+        assert failure["error"] == "agent_unavailable"
+        assert failure["type"] == "ValueError"
+        assert not failure.get("actions") and not failure.get("result_id")
+    with subtests.test("failed turn leaves no messages or pending nodes"):
+        assert not failed.next
+        assert failed.values["messages"] == history
+        assert_no_analysis(failed)
+    assert generate.call_count == 3
+
+    follow = "谢谢。"
+    status, out = ask(follow)
+    assert status == 200 and out["answer"] == "不客气。"
+    assert generate.call_count == 4
+    model.chat_json.assert_called_once()
+    with subtests.test("no previous action or evidence is delivered again"):
+        assert out["actions"] == [] and not out.get("result_id")
+        trace = out["trace"]
+        assert trace["tool_calls"] == [] and trace["evidence"] == []
+        assert not trace["action_authorized"] and trace["effect_count"] == 0
+        assert not trace["query_executed"]
+    sent = generate.call_args.args[0]
+    assert sent[1:-1] == history and sent[-1].text == follow
+    after = graph.get_state(config)
+    assert not after.next and after.values["messages"][:-2] == history
+    assert_no_analysis(after)
+    question, answer = after.values["messages"][-2:]
+    assert (question.text, answer.text) == (follow, out["answer"])
+
+
+@pytest.mark.parametrize("decision", [dict(grant="none"), dict(grant="export_result"), TimeoutError()])
+def test_native_chat_export_without_verified_grant(native_navigation, decision):
+    handler, session, model, generate = native_navigation
+    model.chat_json.side_effect = [decision]
+    generate.side_effect = [
+        _native_reply("", dict(name="export_chat", id="export", args={})),
+        _native_reply("请确认是否导出整段对话。")]
+    out = agent_web._ask_graph(handler.agent, "我就想让你导出", session, "zh", "manual")
+    event, = out["trace"]["evidence"]
+    assert event["status"] == "error" and event["artifact"] is None
+    assert "authorization" in event["content"] and "kwargs" not in event["content"]
+    assert not out["actions"] and not out["trace"]["action_authorized"]
+    assert out["trace"]["effect_count"] == 0 and not out.get("result_id")
+
+
+def test_image_turn_is_ephemeral(native_navigation):
+    import io
+    handler, session, _, generate = native_navigation
+    handler.path = "/api/ask"
+    png = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC"
+           "0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    generate.side_effect = [_native_reply("测点 717462。"), _native_reply("Sensor 717462.")]
+
+    def ask(q, lang, **extra):
+        data = json.dumps(dict(q=q, lang=lang, lang_mode="manual", session_id=session, **extra)).encode()
+        handler.rfile = io.BytesIO(data)
+        handler.headers = {"Content-Length": str(len(data))}
+        handler._send.reset_mock()
+        handler.do_POST()
+        handler._send.assert_called_once()
+        status, out = handler._send.call_args.args
+        assert png not in json.dumps(out)
+        return status, out
+
+    for url in ("https://example.org/test.png", {}, None, "data:image/png;base64,***",
+                png.replace("png", "jpeg"), png[:-4]):
+        assert ask("读图", "zh", image_url=url) == (400, {"error": "invalid_image"})
+    assert ask("读图", "zh", image_url=png, dataset_id="user-data")[0] == 400
+    assert ask("读图", "zh", image_url=png, inspect_view={})[0] == 400
+    assert ask("读图", "zh", image_url="data:image/png;base64," + "a" * 2_000_004)[0] == 413
+    assert ask("读图", "zh", image_url="a" * agent_web.ASK_BODY_LIMIT)[0] == 413
+    assert ask("读图", "zh", image_url=png) == (400, {"error": "vision_unavailable"})
+    generate.assert_not_called()
+    handler.agent.llm.model = "deepseek-flash"
+    handler.agent.llm.base_url = "https://api.deepseek.com"
+    status, out = ask("读图", "zh", image_url=png)
+    assert status == 200 and out["trace"]["delivery"]["image_attached"]
+    assert generate.call_args.args[0][-1].content == [
+        {"type": "text", "text": "读图"}, {"type": "image_url", "image_url": {"url": png}}]
+    assert ask("Repeat the number", "en")[0] == 200
+    assert png not in repr(generate.call_args.args[0])
+    assert generate.call_args.args[0][-2].text == "测点 717462。"
+    graph = agent_web._web_graph(handler.agent)
+    assert png not in repr(list(graph.get_state_history({"configurable": {"thread_id": session}})))
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_denied_export_cannot_repeat_authorization_in_turn(native_navigation, batch):
+    handler, session, model, generate = native_navigation
+    model.chat_json.side_effect = [dict(grant="none"), dict(grant="export_chat")]
+    calls = [dict(name="export_chat", id=i, args={}) for i in ("a", "b")]
+    turns = [_native_reply("", *calls)] if batch else [_native_reply("", c) for c in calls]
+    generate.side_effect = [*turns, _native_reply("未导出。")]
+    out = agent_web._ask_graph(handler.agent, "请导出", session, "zh", "manual")
+    assert not out["actions"] and model.chat_json.call_count == 1
+    assert [m["status"] for m in out["trace"]["evidence"]] == ["error", "error"]
+    generate.side_effect = [_native_reply("", dict(name="export_chat", id="c", args={})), _native_reply("已导出。")]
+    out = agent_web._ask_graph(handler.agent, "导出这段完整对话", session, "zh", "manual")
+    assert len(out["actions"]) == 1 and model.chat_json.call_count == 2
+
+
+def test_mixed_navigation_calls_share_the_browser_single_action_contract(native_navigation, monkeypatch):
+    handler, session, _, generate = native_navigation
+    grant = Mock(return_value=True)
+    monkeypatch.setattr(agent_web._action_plan, "authorized", grant)
+    page = dict(name="open_page", id="page", args=dict(page="map"))
+    day = dict(name="open_day", id="day", args=dict(page="open_map", date="2012-05-13"))
+    generate.side_effect = [_native_reply("", page, day), _native_reply("要看哪张地图？")]
+    out = agent_web._ask_graph(handler.agent, "开地图", session, "zh", "manual")
+    assert not out["actions"] and out["trace"]["effect_count"] == 0
+    grant.assert_not_called()
+    generate.side_effect = [_native_reply("", dict(day, id="next")), _native_reply("已打开。")]
+    out = agent_web._ask_graph(handler.agent, "打开5月13号地图", session, "zh", "manual")
+    assert len(out["actions"]) == grant.call_count == 1
+
+
+def test_werkzeug_bridge_preserves_wire_contract(monkeypatch):
+    from werkzeug.test import Client
+    from werkzeug.wrappers import Response
+    monkeypatch.setenv("SJTU_LLM", "0")
+    import wsgi_app
+    client = Client(wsgi_app.application, Response)
+    for path in ["/healthz", "/", "/api/info", "/dashboard", "/la-real-map"]:
+        page = client.get(path)
+        assert page.status_code == 200, path
+        assert page.headers.getlist("Access-Control-Allow-Origin") == ["*"]
+        assert int(page.headers["Content-Length"]) == len(page.data)
+        head = client.head(path)
+        assert head.status_code == 200 and head.data == b""
+        assert head.headers["Content-Type"] == page.headers["Content-Type"]
+    assert client.options("/api/ask").status_code == 204
+    assert client.put("/api/ask").status_code == 405
+    assert client.post("/api/ask", data=b"x" * (agent_web.ASK_BODY_LIMIT + 1)).status_code == 413
+
+
+def test_result_cache_obeys_creation_time_and_capacity(monkeypatch):
+    from copy import deepcopy
+    cache = deepcopy(agent_web._RESULT_STORE)
+    cache.clear()
+    monkeypatch.setattr(agent_web, "_RESULT_STORE", cache)
+    clock = Mock()
+    monkeypatch.setattr(agent_web, "_time", clock)
+    clock.time.return_value = 800
+    for i in range(agent_web._RESULT_STORE_MAX + 1):
+        agent_web._store_result(dict(result_id=str(i), created_at=700))
+    assert len(cache) == agent_web._RESULT_STORE_MAX
+    assert not agent_web._get_result("0")
+    assert agent_web._get_result("1")
+    clock.time.return_value = 700 + agent_web._RESULT_TTL_SEC
+    assert not agent_web._get_result("1")
+    assert not cache
+    agent_web._store_result(dict(result_id="old", created_at=700))
+    assert not agent_web._get_result("old")
+
+
+def test_wsgi_file_only_provider_uses_the_same_client_configuration(tmp_path, monkeypatch):
+    monkeypatch.setenv("SJTU_LLM", "0")
+    import wsgi_app
+    for name in ("DEEPSEEK_API_KEY", "LLM_PROVIDER", "DEEPSEEK_MODEL", "SJTU_LLM_PROBE"):
+        monkeypatch.delenv(name, raising=False)
+    config = tmp_path / "sample.env"
+    config.write_text('LLM_PROVIDER=deepseek\nDEEPSEEK_API_KEY="example"\nDEEPSEEK_MODEL=offline')
+    monkeypatch.setattr(wsgi_app, "LLM_SWITCH", {})
+    monkeypatch.setattr("socket.socket.connect", Mock(side_effect=AssertionError("offline")))
+    assert wsgi_app._build_llm(config) is None
+    monkeypatch.delenv("SJTU_LLM")
+    client = wsgi_app._build_llm(config)
+    assert client.provider == wsgi_app.LLM_SWITCH["provider"] == "deepseek"
+    assert client.model == "offline" and "example" not in str(wsgi_app.LLM_SWITCH)
+    client._sdk.close()

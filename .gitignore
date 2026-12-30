@@ -31,3 +31,5 @@ experiments/**/full_results/
 key.txt
 diagnose-*.json
 general*.json
+
+!/resources/forecast_207.npz

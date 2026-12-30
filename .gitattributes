@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.h5 binary
 *.npz binary
+
+/recurrence_b.tpl binary

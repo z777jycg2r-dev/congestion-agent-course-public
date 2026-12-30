@@ -387,7 +387,7 @@ class _ScoreSamples:
 def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
                  version="v1", cutoff=None, slot_minutes=15,
                  v_free=None, v_jam=None, index_mode="linear",
-                 n_sensors=12, days=28, seed=42, zero_as_missing=True,
+                 n_sensors=None, days=28, seed=42, zero_as_missing=True,
                  window_policy="best-coverage"):
     """METR-LA 适配器：把 DCRNN 标准 .h5 速度矩阵映射成 Dataset。
 
@@ -411,7 +411,8 @@ def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
          clip((v_free-v)/v_free*10,1,10) 在高速自由流数据上约 75% 样本
          饱和到 1，导致 MAD=0、异常阈值退化。故默认 'linear'：
          clip(1 + 9*(v_free-v)/(v_free-v_jam), 1, 10)，
-         v_free/v_jam 缺省取所选切片非零速度的 P95/P5（全局，保跨路可比）。
+         METR-LA 的 v_free/v_jam 默认取整个原始文件有效速度的 P95/P5。
+         选窗只决定分析记录及比较周，不改变历史指数标尺。
          'ratio' 保留旧口径，供敏感性对照。均为项目工作定义，非官方等级。
       3) 时间戳：原始 HDF5 时间轴无时区信息（METR-LA 为 2012 年洛杉矶、
          PEMS-BAY 为 2017 年加州湾区）。引擎要求
@@ -419,8 +420,8 @@ def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
          星期—时段配对为相对结构不受影响，但绝对钟点不可作上海/LA 解读。
          该限制写入 meta 并在报告披露。
 
-    抽样（可复现、防挑樱桃）：固定 seed 从 207 个传感器均匀抽 n_sensors 个，
-    时间取末尾 days 个完整自然日；抽样 ID 与窗口全部写入 meta。
+    默认使用文件中的全部测点。仅显式传入较小的 n_sensors 时按 seed 抽样。
+    测点 ID 与窗口写入 meta，便于复核历史样本。
 
     window_policy：'best-coverage'（默认）按**全部 207 个传感器**的逐日
     可用率扫描所有 14 天窗口，选数据最完整的窗口；只看完整性、不看任何
@@ -531,7 +532,7 @@ def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
         raise ValueError("所选时间窗口内无数据")
     end_ts = raw_times[keep_t[-1]]
 
-    # --- 4. 传感器抽样（固定 seed，公开 ID）---
+    # --- 4. 测点范围，历史样本须显式指定 ---
     all_idx = list(range(len(sensor_ids)))
     if n_sensors and n_sensors < len(all_idx):
         picks = sorted(random.Random(seed).sample(all_idx, n_sensors))
@@ -544,11 +545,14 @@ def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
     valid = finite & (sub > 0) if zero_as_missing else finite
     n_zero = int(((sub == 0) & finite).sum())
     n_nan = int((~finite).sum())
-    good = sub[valid]
-    if good.size == 0:
+    if not valid.any():
         raise ValueError("所选切片内无有效速度值")
-    auto_free = float(np.percentile(good, 95))
-    auto_jam = float(np.percentile(good, 5))
+    # Boolean indexing creates a private array. Preserve the source and the analysis slice.
+    archive = source == "METR-LA"
+    good = mat[ok_all] if archive else sub[valid]
+    calibration_n = int(good.size)
+    auto_jam, auto_free = np.percentile(good, [5, 95], overwrite_input=True).tolist()
+    del good
     vf = float(v_free) if v_free is not None else auto_free
     vj = float(v_jam) if v_jam is not None else auto_jam
     if not (math.isfinite(vf) and math.isfinite(vj) and vf > vj):
@@ -567,25 +571,31 @@ def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
         return t.replace(minute=(t.minute // slot_minutes) * slot_minutes,
                          second=0, microsecond=0)
 
-    buckets = defaultdict(list)
-    for i, ti in enumerate(keep_t):
-        b = floor_slot(raw_times[ti])
-        for j in range(len(picks)):
-            if valid[i, j]:
-                buckets[(b, j)].append(float(sub[i, j]))
+    from itertools import groupby
 
     id_prefix = source.split("-")[0] + "-"   # METR- / PEMS-，不把湾区传感器叫成 METR
     n_expected_buckets = len(set(floor_slot(raw_times[i]) for i in keep_t)) * len(picks)
     recs, max_ts = [], None
-    for (b, j), vals in sorted(buckets.items()):
-        v = sum(vals) / len(vals)
+    labels = [(f"{id_prefix}{sensor_ids[i]}", f"传感器 {sensor_ids[i]}") for i in picks]
+    # 按时段流式聚合，避免同时保留全网每个测点每个时段的读数列表。
+    for b, group in groupby(sorted(range(len(keep_t)), key=lambda i: raw_times[keep_t[i]]),
+                            key=lambda i: floor_slot(raw_times[keep_t[i]])):
+        buckets = defaultdict(list)
+        for i in group:
+            for j in range(len(picks)):
+                if valid[i, j]:
+                    buckets[j].append(float(sub[i, j]))
+        if not buckets:
+            continue
         ts = to_shanghai(b)
-        recs.append(CongestionRecord(
-            road_id=f"{id_prefix}{sensor_ids[picks[j]]}",
-            road_name=f"传感器 {sensor_ids[picks[j]]}",
-            timestamp=ts,
-            congestion_index=round(to_index(v), 3),
-            speed=round(v, 2)))
+        for j, vals in sorted(buckets.items()):
+            v = sum(vals) / len(vals)
+            recs.append(CongestionRecord(
+                road_id=labels[j][0],
+                road_name=labels[j][1],
+                timestamp=ts,
+                congestion_index=to_index(v) if archive else round(to_index(v), 3),
+                speed=v if archive else round(v, 2)))
         max_ts = ts if max_ts is None or ts > max_ts else max_ts
 
     if cutoff is None:
@@ -600,6 +610,10 @@ def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
         "h5_group": grp_name,
         "time_axis": ax,
         "raw_shape": [int(mat.shape[0]), int(mat.shape[1])],
+        "raw_speed_counts": {
+            "zero": int(np.count_nonzero(mat == 0)), "negative": int(np.count_nonzero(mat < 0)),
+            "nonfinite": int(np.count_nonzero(~finite_all)),
+        },
         "raw_time_range": [raw_times[0].isoformat(), raw_times[-1].isoformat()],
         "time_unit": unit,
         "raw_step_minutes": raw_step_minutes,
@@ -609,14 +623,14 @@ def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
                        "整桶缺失则该槽不产生记录"),
             "expected_slots": n_expected_buckets,
             "produced_records": len(recs),
-            "note": ("默认 15min 与报告 §4/合成数据口径一致。末尾窗口在 5min "
+            "note": ("默认 15min 与报告 §4/合成数据口径一致。早期抽样实验中，末尾窗口在 5min "
                      "粒度下因成段缺口覆盖率仅 0.64~0.77 会全被 80% 门槛排除；"
                      "但在数据完整窗口下 5min 亦可通过且与 15min 排名一致"
                      "（Spearman=1.0，见 sensitivity_metr_la.json D 组）。"
                      "故成因是窗口数据质量，不是粒度本身。"),
         },
         "timezone_note": _tz_note(source, raw_times[0]),
-        "sensor_selection": {"method": f"固定 seed={seed} 均匀抽样",
+        "sensor_selection": {"method": "全量" if picks == all_idx else f"固定 seed={seed} 均匀抽样",
                              "n_total": len(sensor_ids), "n_used": len(picks),
                              "ids": [sensor_ids[i] for i in picks]},
         "time_window": {"days": days, "start": t_lo.isoformat(),
@@ -628,7 +642,11 @@ def from_metr_la(path: str, *, city="METR-LA(公开)", source="METR-LA",
                     "note": "0/NaN 为缺失哨兵，按 §4 不插值、直接剔除"},
         "index_proxy": {
             "mode": index_mode,
-            "v_free_exact": vf, "v_jam_exact": vj, "valid_readings": int(good.size),
+            "v_free_exact": vf, "v_jam_exact": vj, "valid_readings": calibration_n,
+            "calibration_days": len(all_days) if archive else days,
+            "calibration_sensors": len(sensor_ids) if archive else len(picks),
+            "calibration_start": (all_days[0] if archive else t_lo.date()).isoformat(),
+            "calibration_end": (all_days[-1] if archive else end_day).isoformat(),
             "v_free": round(vf, 3), "v_jam": round(vj, 3),
             "v_free_auto_p95": round(auto_free, 3), "v_jam_auto_p5": round(auto_jam, 3),
             "formula": ("clip(1+9*(v_free-v)/(v_free-v_jam),1,10)" if index_mode == "linear"

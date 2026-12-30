@@ -22,13 +22,14 @@ async function readRecords(store, index, key) {
   });
 }
 function historyNotice(){
-  document.getElementById('historyStatus').textContent = threadLabel('本机历史存储不可用','Local history is unavailable','Không thể lưu lịch sử');
+  document.getElementById('historyStatus').textContent = threadLabel('本机历史存储不可用','Local history is unavailable','Không thể truy cập lịch sử trên thiết bị này');
 }
 function threadLabel(zh,en,vi){return LANG==='zh'?zh:LANG==='en'?en:vi;}
 // Page memory only. Nothing in this map is part of an IndexedDB turn.
 const threadExtras = new Map();
 function activateThread(id){
   if(id===SESSION_ID)return;
+  if(imageDraft)setImageDraft(null);
   uploadLifetime.abort();
   uploadLifetime=new AbortController();
   if(HISTORY.length && (attachedFiles.length || DIAG_JS_ERRORS.length)){
@@ -41,6 +42,9 @@ function activateThread(id){
   DIAG_JS_ERRORS=saved?.errors||[];
   uploadInput.value='';
   uploadInput.disabled=false;
+  showThreadFiles();
+}
+function showThreadFiles(){
   uploadStatus.textContent=attachedFiles.length?
     attachedFiles.at(-1).name+' · '+threadLabel('附件数','Attachments','Tệp đính kèm')+' '+attachedFiles.length:
     (selectedDataset?.label||'');
@@ -58,6 +62,11 @@ async function persistTurn(id, title, turn){
     await listThreads();
   }catch(e){historyNotice();}
 }
+function labelThreadDelete(del){
+  const label=threadLabel('删除这条历史','Delete this conversation','Xóa hội thoại này');
+  del.title=label;
+  del.setAttribute('aria-label',label);
+}
 async function listThreads(){
   const items=await readRecords('threads');
   const list=document.getElementById('threadList');
@@ -73,8 +82,7 @@ async function listThreads(){
     // 2026-12-14：逐条删除。此前这里只 append 了"打开"按钮，没有任何删除入口。
     const del=document.createElement('button');
     del.type='button';del.className='thread-del';del.textContent='×';
-    const label=threadLabel('删除这条历史','Delete this conversation','Xóa hội thoại này');
-    del.title=label;del.setAttribute('aria-label',label);
+    labelThreadDelete(del);
     del.onclick=(ev)=>deleteThread(item.id,ev);
     row.append(del);
     list.append(row);

@@ -1,5 +1,7 @@
 """End-to-end contracts, from semantic plans to observations and retained state."""
 
+import json
+from io import BytesIO
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -352,7 +354,7 @@ def test_pair_evidence_is_a_projection(ask):
     full = ask("只保留完整配对", "edit", change={"complete_pairs": True})
     assert full["answer"].count("672") == 3
     ids = ask("只显示编号", "reformat", layout={"columns": ["sensor"]})
-    assert "672" not in ids["answer"] and "716958" in ids["answer"]
+    assert [line.split()[-1] for line in ids["answer"].splitlines() if line] == ["772178", "717458", "764794"]
 
 
 def test_two_missing_timestamps_can_correspond_to_one_unmatched_pair():
@@ -496,46 +498,233 @@ def test_pending_query_describes_blocked_action_without_replaying_old_map(ask):
     assert "35.72" in restored["answer"] and not restored.get("actions")
 
 
-@pytest.mark.parametrize("invalid", ["expired", "unknown", "previous"])
-def test_web_rejected_reference_cannot_read_another_network_day(ds, monkeypatch, invalid):
+@pytest.fixture
+def native_web_model(ds, monkeypatch):
     import agent_web as web
+    from langchain_deepseek import ChatDeepSeek
 
-    agent = TrafficAgent(ds, llm=Mock())
-    sid = uuid4().hex
+    monkeypatch.delenv("SESSION_DB", raising=False)
     monkeypatch.setattr(web, "_RESULT_STORE", {})
+    monkeypatch.setattr("socket.socket.connect", Mock(side_effect=AssertionError("offline")))
+    generate = Mock()
+    monkeypatch.setattr(ChatDeepSeek, "_generate", generate)
+    llm = Mock(model="deepseek-chat", api_key="offline", base_url="https://offline.invalid", chat_json=Mock())
+    agent = TrafficAgent(ds, llm=llm)
     monkeypatch.setattr(web.Handler, "agent", agent)
     handler = web.Handler.__new__(web.Handler)
+    handler.path = "/api/ask"
     handler._send = Mock()
 
-    def post(query, proposal, rid=None):
-        agent.llm.chat_json.return_value = proposal
-        body = {"context": {"result_id": rid}} if rid else {}
-        handler._serve_query(query, sid, body, "zh", "manual", False)
-        status, answer = handler._send.call_args.args
-        assert status == 200
-        return answer
+    def post(sid, query, **payload):
+        body = json.dumps(dict(q=query, session_id=sid, lang="zh", lang_mode="manual", **payload)).encode()
+        handler.headers = {"Content-Length": str(len(body))}
+        handler.rfile = BytesIO(body)
+        handler._send.reset_mock()
+        handler.do_POST()
+        handler._send.assert_called_once()
+        return handler._send.call_args.args
+
+    graph = web._web_graph(agent)
+    yield post, generate, graph
+    graph.checkpointer.conn.close()
+    web._web_graph.cache_clear()
+    llm.chat_json.assert_not_called()
+    llm.chat.assert_not_called()
+
+
+@pytest.fixture
+def native_web(native_web_model, monkeypatch):
+    import agent_web as web
+    from langchain_deepseek import ChatDeepSeek
+
+    structured = ChatDeepSeek.with_structured_output
+
+    def evaluate(self, schema, **options):
+        if schema is web.ScopeVerdict:
+            return Mock(invoke=Mock(return_value=schema(supported=True, unstated_assumptions=[])))
+        return structured(self, schema, **options)
+
+    monkeypatch.setattr(ChatDeepSeek, "with_structured_output", evaluate)
+    return native_web_model
+
+
+def _web_reply(text, *calls):
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    message = AIMessage(content=text, tool_calls=list(calls))
+    return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+def _web_tool(native_web, sid, question, name, args, reply_field, **payload):
+    """Script only the model's tool call and quote the actual tool evidence."""
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    post, generate, _ = native_web
+    call = dict(name=name, args=args, id=uuid4().hex)
+
+    def quote(messages, **kwargs):
+        evidence = messages[-1]
+        assert evidence.tool_call_id == call["id"] and evidence.status == "success"
+        text = str(json.loads(evidence.content)[reply_field])
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=text))])
+
+    def propose(messages, **kwargs):
+        generate.side_effect = quote
+        message = AIMessage(content="", tool_calls=[call])
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+    generate.reset_mock()
+    generate.side_effect = propose
+    status, answer = post(sid, question, **payload)
+    assert status == 200 and not answer.get("actions"), answer
+    assert generate.call_count == 2
+    assert answer["trace"]["tool_calls"] == [dict(name=name, status="success")]
+    return answer
+
+
+@pytest.mark.parametrize("query", [False, True], ids=["first-question", "successful-read"])
+def test_web_registered_capabilities_are_read_only_during_repair(native_web_model, query):
+    post, generate, _ = native_web_model
+    question = "历史预测支持哪些时长？"
+    replies = []
+    if query:
+        question = "先查一刻钟的历史预测回测，再说明还支持哪些时长。"
+        replies.append(_web_reply("", dict(name="historical_forecast", id="forecast",
+                                           args=dict(horizon_min=15, view="none"))))
+    generate.side_effect = [
+        *replies,
+        _web_reply("只支持一种时长。"),
+        _web_reply(json.dumps(dict(supported=False, unstated_assumptions=["核对支持的时长"]))),
+        _web_reply("支持多种时长。"),
+        _web_reply(json.dumps(dict(supported=True, unstated_assumptions=[]))),
+    ]
+    status, answer = post(uuid4().hex, question)
+    assert status == 200 and not answer["actions"]
+    assert answer["trace"]["query_executed"] is query
+    expected = [dict(name="historical_forecast", status="success")] if query else []
+    assert answer["trace"]["tool_calls"] == expected
+
+    # Compare structured contracts, so unrelated numbers in the observation cannot supply a missing horizon.
+    registered = {t["function"]["name"]: t["function"] for t in generate.call_args_list[0].kwargs["tools"]}
+    review, edit, recheck = generate.call_args_list[len(replies) + 1:]
+    for stage, call in (("review", review), ("edit", edit), ("recheck", recheck)):
+        assert not call.kwargs.get("tools"), stage
+        body = call.args[0][-1].content
+        if call is edit:
+            context = json.loads(body)["evidence"]
+        else:
+            context = json.loads(body.split("<context>")[1].split("</context>")[0])
+        assert bool(context["current"]) is query, stage
+        contracts = context.get("tool_contracts", {})
+        assert contracts.keys() == registered.keys(), stage
+        for name, spec in registered.items():
+            assert contracts[name]["parameters"] == spec["parameters"], (stage, name)
+
+
+def test_web_export_keeps_displayed_observation_reusable(native_web, monkeypatch):
+    import agent_web as web
+
+    post, generate, _ = native_web
+    sid = uuid4().hex
+    original = _web_tool(native_web, sid, "查6月1日测点773062的均速", "observed_speed",
+                         dict(date="2012-06-01", sensor_id="773062"), "mean_mph")
+    context = {"result_id": original["result_id"]}
+    grant = Mock(return_value={"grant": "export_chat"})
+    generate.side_effect = [
+        _web_reply("", dict(name="export_chat", id="export", args={})),
+        _web_reply("已发起导出。"),
+    ]
+    with monkeypatch.context() as patch:
+        patch.setattr(web.Handler.agent.llm, "chat_json", grant)
+        status, exported = post(sid, "立即导出整段会话诊断。", context=context)
+    grant.assert_called_once()
+    assert status == 200 and exported["trace"]["action_authorized"]
+    assert not exported["trace"]["query_executed"]
+    action, = exported["actions"]
+    assert action["type"] == "export_chat" and action["action_id"]
+    reused = _web_tool(native_web, sid, "再显示刚才的测点结果。", "reuse_result",
+                       {"view": "card"}, "mean_mph", context=context)
+    assert exported.get("result_id") in (None, original["result_id"])
+    assert not reused["trace"]["query_executed"]
+    assert reused["result_id"] == original["result_id"]
+    assert reused["result"] == original["result"] and reused["filters"] == original["filters"]
+
+
+@pytest.mark.parametrize("view", ["card", "none"])
+def test_web_forecast_card_and_supplemental_observation(native_web, view):
+    post, generate, _ = native_web
+    sid = uuid4().hex
+    forecast = dict(name="historical_forecast", id="forecast", args=dict(
+        sensor="773062", issued_at="2012-06-01T00:00", horizon_min=15, view=view))
+    observation = dict(name="observed_speed", id="observed", args=dict(
+        date="2012-06-01", sensor_id="773062", hours=[0, 1], view="hourly"))
+    generate.side_effect = [_web_reply("", forecast, observation), _web_reply("已查到预测和小时实测。")]
+    request = "显示预测卡片" if view == "card" else "预测只用文字回答"
+    status, answer = post(sid, f"查773062在6月1日零点发出的15分钟预测，{request}，补查首小时实测。")
+    assert status == 200 and not answer["actions"]
+    assert answer["trace"]["tool_calls"] == [
+        dict(name=call["name"], status="success") for call in (forecast, observation)
+    ]
+    if view == "card":
+        assert answer["tool"] == "historical_forecast" and answer["trace"]["view"] == "card"
+        assert answer["result"]["target_bucket_end"] == "2012-06-01T00:15"
+        assert answer["trace"]["delivery"]["ui_source"] == forecast["id"]
+        reused = _web_tool(native_web, sid, "再看上一张卡。", "reuse_result", {"view": "card"},
+                           "target_bucket_end", context={"result_id": answer["result_id"]})
+        assert reused["result"] == answer["result"] and reused["result_id"] == answer["result_id"]
+    else:
+        assert answer["trace"]["view"] == "hourly"
+        assert answer["result"]["sensor_id"] == "773062" and answer["result"]["hourly"]
+
+
+@pytest.mark.parametrize("invalid", ["expired", "unknown", "previous", "foreign"])
+def test_web_rejected_reference_cannot_read_another_network_day(native_web, monkeypatch, invalid):
+    import agent_web as web
+    from engine import dashboard_data, evidence
+
+    post, generate, graph = native_web
+    sid = uuid4().hex
 
     cards = []
-    for day in ("11", "12"):
-        change = dict(metric="speed", day="2012-05-" + day, group="network")
-        first = post(f"5月{day}日全网均速", {"turn": {"op": "query", "change": change}})
+    for day, speed in [("11", 56.21), ("12", 59.36)]:
+        first = _web_tool(native_web, sid, f"5月{day}日全网均速", "observed_speed",
+                          {"date": "2012-05-" + day}, "mean_mph")
+        assert first["result"]["mean_mph"] == pytest.approx(speed, abs=.005)
         cards.append(first["result_id"])
+    assert cards[0] != cards[1]
     rid = cards[-1]
     if invalid == "expired":
-        earlier = web._time.time() - web._RESULT_TTL_SEC - 30
-        web._RESULT_STORE[rid]["created_at"] = earlier
-        agent._last[sid]["recorded_at"] = earlier
+        monkeypatch.setattr(web, "_time", Mock(time=Mock(return_value=web._time.time() + web._RESULT_TTL_SEC + 30)))
     elif invalid == "previous":
         rid = cards[0]
+    elif invalid == "foreign":
+        other = _web_tool(native_web, uuid4().hex, "5月11日全网均速", "observed_speed",
+                          {"date": "2012-05-11"}, "mean_mph")
+        rid = other["result_id"]
+        assert web._get_result(rid)["session_id"] != sid
     else:
         rid = uuid4().hex
 
-    proposal = dict(intent_type="query_tool", tool="dashboard_stats",
-                    params={"metric": "daily"}, confidence=.98)
-    result = post("取消看板，先只报全网均速。", proposal, rid)
-    assert not result.get("actions") and not result["trace"]["query_executed"]
-    assert result["result"].get("needs_user") and not result["result"].get("items")
-    assert "59.36" not in result["answer"] and "56.21" not in result["answer"]
+    config = {"configurable": {"thread_id": sid}}
+    before = graph.get_state(config)
+    stream = Mock(wraps=graph.stream)
+    monkeypatch.setattr(graph, "stream", stream)
+    dashboard = Mock(wraps=dashboard_data.query)
+    speed = Mock(wraps=evidence.hourly_summary)
+    monkeypatch.setattr(dashboard_data, "query", dashboard)
+    monkeypatch.setattr(evidence, "hourly_summary", speed)
+    generate.reset_mock()
+    status, result = post(sid, "取消看板，先只报全网均速。", context={"result_id": rid})
+    assert status == 409 and result == {"error": "stale_result"}
+    generate.assert_not_called()
+    stream.assert_not_called()
+    dashboard.assert_not_called()
+    speed.assert_not_called()
+    assert graph.get_state(config).config == before.config
+    assert not result.get("actions") and not result.get("result")
+    assert "59.36" not in json.dumps(result) and "56.21" not in json.dumps(result)
 
 
 def test_format_coverage_from_source_without_a_snapshot(ask):
@@ -546,36 +735,122 @@ def test_format_coverage_from_source_without_a_snapshot(ask):
     assert not answer.get("actions") and not answer["trace"]["query_executed"]
 
 
-def test_web_displayed_comparison_is_a_read_only_reference(ds, monkeypatch):
+@pytest.mark.parametrize("mixed", [False, True], ids=["reuse", "reuse-with-failed-lookup"])
+def test_web_reuse_preserves_original_ranking_card(native_web, mixed):
+    from copy import deepcopy
+
     import agent_web as web
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
 
-    agent = TrafficAgent(ds, llm=Mock())
+    post, generate, graph = native_web
     sid = uuid4().hex
-    monkeypatch.setattr(web, "_RESULT_STORE", {})
-    monkeypatch.setattr(web.Handler, "agent", agent)
-    handler = web.Handler.__new__(web.Handler)
-    handler._send = Mock()
+    scope = dict(hours=[0, 24], weekdays=[], include_dates=[], exclude_dates=[])
 
-    def post(query, rid=None, **turn):
-        agent.llm.chat_json.return_value = {"turn": turn}
-        body = {"context": {"result_id": rid}} if rid else {}
-        handler._serve_query(query, sid, body, "zh", "manual", False)
-        status, answer = handler._send.call_args.args
-        assert status == 200 and not answer.get("actions")
-        return answer
+    def reply(text, *calls):
+        message = AIMessage(content=text, tool_calls=list(calls))
+        return ChatResult(generations=[ChatGeneration(message=message)])
 
+    generate.side_effect = [
+        reply("", dict(name="weekly_road_diagnosis", id="week", args=scope)),
+        reply("Foothill Freeway 排第一。"),
+        reply(json.dumps(dict(score=True, reasoning="", source="week", query=scope))),
+    ]
+    status, ranking = post(sid, "最近一周道路降速排名？")
+    assert status == 200 and ranking["result"]["items"][0]["name"] == "Foothill Freeway"
+    assert generate.call_count == 3
+    citation = ranking["trace"]["delivery"]["citation"]
+    assert citation["score"] is True and citation["source"] == "week"
+    assert {key: citation["query"][key] for key in scope} == scope
+    rid = ranking["result_id"]
+    original = deepcopy(web._get_result(rid))
+    assert original["trace"]["evidence"][0]["tool_call_id"] == "week"
+    assert original["trace"]["query_executed"]
+
+    calls = [dict(name="reuse_result", id="reuse", args={})]
+    expected = [dict(name="reuse_result", status="success")]
+    question, answer = "再看刚才的排名。", "已调出原排名。"
+    if mixed:
+        calls.append(dict(name="road_evidence", id="missing",
+                          args=dict(scope, road="Unknown Road", breakdown=["hourly"])))
+        expected.append(dict(name="road_evidence", status="error"))
+        question, answer = "保留原排名并补查 Unknown Road。", "补查失败，已保留原排名。"
+    generate.reset_mock()
+    generate.side_effect = [reply("", *calls), reply(answer)]
+    status, reused = post(sid, question, context={"result_id": rid})
+    assert status == 200 and generate.call_count == 2
+    assert reused["answer"] == answer and reused["result_id"] == rid
+    assert reused["result"] == ranking["result"] and reused["filters"] == ranking["filters"]
+    assert reused["trace"]["tool_calls"] == expected
+    assert not reused["actions"] and not reused["trace"]["effect_count"]
+    assert not reused["trace"]["action_authorized"]
+    state = graph.get_state({"configurable": {"thread_id": sid}})
+    assert not state.next and state.values["messages"][-1].text == answer
+    assert web._RESULT_STORE == {rid: original}
+
+    selected = _web_tool(native_web, sid, "只看第一名", "read_rank", {"position": 1},
+                         "position", context={"result_id": rid})
+    assert selected["result_id"] == rid and not selected["trace"]["query_executed"]
+    assert selected["result"]["items"] == ranking["result"]["items"][:1]
+    assert web._RESULT_STORE == {rid: original}
+
+    # With only a failed read, the prior weekly evidence still triggers review.
+    generate.reset_mock()
+    generate.side_effect = [
+        reply("", dict(name="read_rank", id="absent", args={"position": 207})),
+        reply("无法读取该名次。"),
+        reply(json.dumps(dict(score=True, reasoning="", source=None, query=None))),
+    ]
+    status, failed = post(sid, "再看第207名", context={"result_id": rid})
+    assert status == 200 and generate.call_count == 3
+    assert failed["answer"] == "无法读取该名次。"
+    assert failed["trace"]["tool_calls"] == [dict(name="read_rank", status="error")]
+    assert not failed["actions"] and not failed.get("result_id")
+    audit = failed["trace"]["delivery"]
+    assert audit["references"] == ["week"] and audit["evidence_ids"] == []
+    assert audit["citation"]["source"] is None and audit["citation"]["query"] is None
+    assert web._RESULT_STORE == {rid: original}
+
+
+def test_web_displayed_comparison_is_a_read_only_reference(native_web, monkeypatch):
+    from copy import deepcopy
+
+    import agent_web as web
+    from engine import evidence
+
+    _, generate, _ = native_web
+    sid = uuid4().hex
     ids = []
     for sensor in ("718045", "773939"):
-        change = dict(metric="speed", day="2012-04-17", sensor=sensor, hours=[17, 19])
-        ans = post(f"查2012年4月17日下午5点到7点，{sensor}均速多少？", op="query", change=change)
+        ans = _web_tool(native_web, sid, f"查2012年4月17日下午5点到7点，{sensor}均速多少？",
+                        "observed_speed", dict(date="2012-04-17", sensor_id=sensor, hours=[17, 19]),
+                        "mean_mph")
         assert ans.get("result_id"), (ans["answer"], ans["trace"])
+        assert ans["result"]["sensor_id"] == sensor and ans["trace"]["query_executed"]
         ids.append(ans["result_id"])
-    first = post("718045 减 773939", ids[1], op="subtract", source=ids[0], other=ids[1],
-                 layout={"style": "value", "show_sign": True, "digits": 4})
-    assert first["result_id"] == ids[0] and "-3.4774" in first["answer"]
-    second = post("反过来减呢", first["result_id"], op="subtract", source=ids[1], other=ids[0],
-                  layout={"style": "value", "show_sign": True, "digits": 4})
-    assert "+3.4774" in second["answer"] and not second["trace"]["query_executed"]
+    assert ids[0] != ids[1]
+    originals = deepcopy(web._RESULT_STORE)
+    read = Mock(wraps=evidence.hourly_summary)
+    monkeypatch.setattr(evidence, "hourly_summary", read)
+    displayed = ids[1]
+    for question, left, right, expected in [
+        ("718045 减 773939", ids[0], ids[1], "-3.4774"),
+        ("反过来减呢", ids[1], ids[0], "+3.4774"),
+    ]:
+        compared = _web_tool(native_web, sid, question, "compare_results",
+                             dict(left=left, right=right), "difference_mph",
+                             context={"result_id": displayed})
+        prompt = generate.call_args_list[0].args[0][0].content
+        assert left in prompt and right in prompt
+        assert compared["result"] == dict(left=left, right=right, difference_mph=expected)
+        assert compared["result_id"] == left and compared["answer"] == expected
+        assert not compared["trace"]["query_executed"]
+        read.assert_not_called()
+        displayed = compared["result_id"]
+    assert [web._get_result(rid)["result"]["sensor_id"] for rid in ids] == ["718045", "773939"]
+    for rid in ids:
+        current = web._get_result(rid)
+        assert current == dict(originals[rid], created_at=current["created_at"])
 
 
 def test_filter_keeps_its_own_exclusion_evidence_without_an_earlier_query(ask):
@@ -777,3 +1052,54 @@ def test_speed_value_without_numeric_only_request_retains_unit(ds, number):
     q = "4月12日8到9点717462平均多快" + ("，只给数字" if number else "？")
     out = TrafficAgent(ds, llm=model).answer(q, session_id=uuid4().hex)
     assert out["answer"] == ("13.39" if number else "13.39 mph")
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("current", "current"),
+    ("expired", "current"),
+    ("current", "expired"),
+    ("foreign", "current"),
+    ("current", "foreign"),
+])
+def test_web_compare_results_rejects_invalid_operands(native_web, monkeypatch, left, right):
+    import agent_web as web
+    from engine import dashboard_data, evidence
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    post, generate, _ = native_web
+    sid = uuid4().hex
+
+    def observe(session, sensor):
+        answer = _web_tool(native_web, session, f"查4月17日17到19点{sensor}均速", "observed_speed",
+                           dict(date="2012-04-17", sensor_id=sensor, hours=[17, 19]), "mean_mph")
+        return answer["result_id"]
+
+    expired = observe(sid, "773939")
+    monkeypatch.setattr(web, "_time", Mock(time=Mock(return_value=web._time.time() + web._RESULT_TTL_SEC + 30)))
+    ids = dict(expired=expired, foreign=observe(uuid4().hex, "773939"),
+               current=observe(sid, "718045"))
+    assert len(set(ids.values())) == 3
+    speed = Mock(wraps=evidence.hourly_summary)
+    dashboard = Mock(wraps=dashboard_data.query)
+    monkeypatch.setattr(evidence, "hourly_summary", speed)
+    monkeypatch.setattr(dashboard_data, "query", dashboard)
+
+    call = dict(name="compare_results", args=dict(left=ids[left], right=ids[right]), id=uuid4().hex)
+    generate.reset_mock()
+    generate.side_effect = [
+        ChatResult(generations=[ChatGeneration(message=AIMessage(content="", tool_calls=[call]))]),
+        ChatResult(generations=[ChatGeneration(message=AIMessage(content="无法比较。"))]),
+    ]
+    # Keep the displayed reference valid so the tool itself must reject the operands.
+    status, answer = post(sid, "这两张卡的均速相差多少？", context={"result_id": ids["current"]})
+    assert status == 200 and generate.call_count == 2
+    message = generate.call_args.args[0][-1]
+    assert isinstance(message, ToolMessage) and message.tool_call_id == call["id"]
+    assert message.status == "error" and message.artifact is None
+    assert answer["trace"]["tool_calls"] == [dict(name="compare_results", status="error")]
+    assert answer["trace"]["query_executed"] is False
+    speed.assert_not_called()
+    dashboard.assert_not_called()
+    assert "result_id" not in answer and not answer["result"] and not answer["actions"]
+    assert set(web._RESULT_STORE) <= set(ids.values())

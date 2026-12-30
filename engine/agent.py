@@ -7,7 +7,7 @@
 - 大模型只做「路由 + 中文合成 + 开放式对话生成」，绝不替代确定性计算；任何数字都来自 engine.tools。
 - 生成式对话带多轮记忆与实算事实上下文，模型自由组织语言，但不得编造上下文之外的数字。
 - 异常阈值、拥堵分级一律标注「项目工作阈值 / 非官方等级」。
-- 真实数据（METR-LA）的口径边界（速度代理、时区、仅抽样传感器）在回答中主动点出。
+- 真实数据（METR-LA）的口径边界（速度代理、时区、测点和时间窗口）在回答中主动点出。
 - API 不可达时**降级到确定性路由 + 规则化中文摘要 + 模板对话**，保证成品不崩且如实标注。
 """
 
@@ -250,7 +250,7 @@ def _site_links_answer(question, last=None):
 
 TOOL_CATALOG = {
     "dashboard_stats": ("Analytics Dashboard 全量 METR-LA 只读统计（2012-03-01~06-27、"
-                        "全量 207 路、5min 原始槽）。参数语义：\n"
+                        "全量 207 个测点、5min 原始槽）。参数语义：\n"
                         "· metric=overview 全期四 KPI（有效观测总数、平均观测速度、"
                         "发布数据可用率、传感器登记数）；问「全量/全期/有多少条」用它。\n"
                         "· metric=window 一段连续日期的汇总（KPI + 按日趋势 + 低速 Top10 + "
@@ -274,13 +274,13 @@ TOOL_CATALOG = {
                         "· metric=sensor + sensor_id 单传感器全期统计。\n"
                         "所有数字由工具从预计算产物返回，模型只填参数、不算数、不改写答案。"
                         "数据是 2012 年静态历史观测，速度单位未核实；"
-                        "与周对比的 12 路抽样口径不同，绝不混算。"),
+                        "看板观测均速、固定窗口的测点指数和末周按最近路名分组的配对均速分别统计。"),
     "chicago_query": ("芝加哥旁路（事故/施工许可/单日速度）：仅在问题明确指向芝加哥时使用，"
                       "复用地图页的确定性 CSV 统计，带 trace、不跨数据集混算。"
                       "可统计事故数、按街道/时段/年份分布、事故成因类型与高亮坐标；"
                       "许可只有起始日无日内小时；速度为 2023-06-13 单日切片、单位未核实。"
                       "绝不宣称事故成因即拥堵成因。"),
-    "compare_periods": "周度恶化对比（W1对比W0）：输出逐路恶化幅度排名、绝对最堵Top3、排名稳定性。无需参数。",
+    "compare_periods": "固定两周的测点拥堵指数（1–10 分，W1 对比 W0）：输出配对覆盖率 ≥80% 的测点 ΔC 排名、绝对最堵 Top3、排名稳定性。无需参数。",
     "analyze_time_slots": "时段画像：各道路峰值拥堵时段、持续拥堵时段块。可选指定道路。",
     "detect_anomalies": "异常/突变识别（如事故尖峰）：对某条道路检测显著突变点。需要road_id。",
     "predict_traffic": "短时预测（基线对照）：对某条道路给出15/30/60分钟预测误差。需要road_id。",
@@ -296,10 +296,10 @@ TOOL_CATALOG = {
                       "可加参数 hour 指定小时（0-23，缺省 17）。"),
     "daily_profile": ("指定日期一天内的拥堵变化：给出该日 0-23 点逐小时曲线、"
                        "原始粒度序列、峰值/谷值，并与 W1 同小时周均对照。"
-                       "口径是 12 路抽样的拥堵指数，不是全量 207 路观测速度。"
+                       "使用固定窗口内的测点拥堵指数（1–10 分），与看板观测速度分开统计。"
                        "只有用户问『某天各小时怎么变 / 日内曲线 / 几点最堵』时选它；"
                        "问『某天最堵的传感器 / 某天低速排名 / 最拥堵三天』"
-                       "应选 dashboard_stats（全量 207 路），两者不可混算。"
+                       "应选 dashboard_stats（全量 207 个测点），两者不可混算。"
                        "可加 date（YYYY-MM-DD 或 M-D）与 road_id。"),
     "general": "寒暄、能力说明、数据概况与数据出处介绍。",
     "capability": ("能力边界诊断：问题超出数据范围（如问没有的年份）或对不上工具时使用。"
@@ -1034,7 +1034,7 @@ class TrafficAgent:
             # 用户可见正文（"deepseek-chat 当轮字数…"），属于内部信息外泄。
             # 模型身份由 test_cases 的专门问题从 /api/info 实算回答，不靠这里。
             "数据边界：静态历史观测，没有实时路况、不联网取数；"
-            "拥堵指数是项目自定义速度代理/工作阈值，非官方等级；结论只对抽样传感器成立。",
+            "拥堵指数是项目自定义速度代理/工作阈值，非官方等级，结论限于所用测点和观测时段。",
             # 站内页面是只读事实：模型被问「跳转链接/在哪看」时据此作答，
             # 不许说「没有联网能力所以没有网址」，也不许编外部链接。
             "站内页面：/data 当前数据说明。地图需要对应坐标，看板需要同源统计。",
@@ -1141,7 +1141,7 @@ class TrafficAgent:
             f"城市/数据集：{self.ds.city}",
             f"数据来源：{self.ds.source}（版本 {self.ds.version}）",
             f"记录数：{len(self.ds.records)} 条；时间槽粒度：{self.ds.slot_minutes}min",
-            f"道路/传感器数：{len(self._roads)} 条",
+            f"道路/传感器数量：{len(self._roads)}",
         ]
         ws = (m.get("window_scan") or {}).get("chosen")
         if ws:
@@ -1159,8 +1159,8 @@ class TrafficAgent:
             lines.append(tz)
         ss = m.get("sensor_selection")
         if ss:
-            lines.append(f"抽样：从 {ss.get('n_total')} 个传感器固定抽 {ss.get('n_used')} 个"
-                         f"（{ss.get('method')}），结论仅代表该抽样。")
+            lines.append(f"测点范围：数据源共 {ss.get('n_total')} 个传感器，"
+                         f"固定窗口的拥堵指数使用 {ss.get('n_used')} 个（{ss.get('method')}）。")
         miss = m.get("missing")
         if miss:
             lines.append(f"缺失处理：{miss.get('note')}")
@@ -1653,7 +1653,7 @@ class TrafficAgent:
             return _r("analyze_time_slots", {"question": q},
                       "确定性规则：高峰时段问句 → analyze_time_slots")
         # -2) 全量看板统计：优先于 scope 元问题与 Chicago 旁路。
-        #     数字来自 engine.dashboard_data 的预计算产物，不重算、不混 12 路抽样。
+        #     数字来自 engine.dashboard_data 的预计算产物，不与固定窗口的指数混算。
         _di = _dashboard_intent(q)
         if _di:
             _metric, _date, _sid, _top, _df, _dt, _pick, _wd, _sn = _di
@@ -2129,9 +2129,9 @@ class TrafficAgent:
                 "n_ranked": len(_vals),
                 "n_worse_w1": sum(1 for v in _vals if v["delta_c"] > 0),
                 "n_better_w1": sum(1 for v in _vals if v["delta_c"] < 0),
-                "mean_c_w1": round(sum(v["mean_c_w1"] for v in _vals) / len(_vals), 3)
+                "mean_c_w1": round(sum(v["paired_w1"] for v in _vals) / len(_vals), 3)
                              if _vals else None,
-                "mean_c_w0": round(sum(v["mean_c_w0"] for v in _vals) / len(_vals), 3)
+                "mean_c_w0": round(sum(v["paired_w0"] for v in _vals) / len(_vals), 3)
                              if _vals else None,
             }
             return {
@@ -2188,7 +2188,7 @@ class TrafficAgent:
             return {"road": res.get("road_id"), "n": res.get("n_records"),
                     "preview": pv, "trace": res.get("_trace")}
         if tool == "visualize_heatmap":
-            # 前端要画完整矩阵，这里不压缩（约 12×24 格，纯数值，量可控）
+            # 前端要画完整的测点 × 24 小时矩阵，这里不压缩。
             return {"window": res.get("window"), "hours": res.get("hours"),
                     "matrix": res.get("matrix"),
                     "value_min": res.get("value_min"), "value_max": res.get("value_max"),
@@ -2342,11 +2342,11 @@ class TrafficAgent:
                "vi": "Tiếng Việt (không dùng tiếng Trung)"}.get(lang, "中文")) +
              "① 所有数字必须来自下方结果，不得编造；\n"
              "② 异常阈值、拥堵分级须标注为「项目工作阈值，非官方等级」；\n"
-             "③ 若数据口径有边界（如拥堵指数=速度代理、仅代表抽样传感器、"
-             "时间戳为原始时区），必须主动点出；\n"
+             "③ 若数据口径有边界（如拥堵指数=速度代理、结论限于所用测点和时段、"
+             "原始钟面时区未核实），必须主动点出；\n"
              "④ 不夸大结论、不给出未实现的预测；\n"
              "⑤ 超过 100 字时分段分点，关键数字加粗。\n"
-             + ("⑥ 这是全量 207 路 Dashboard 统计：必须说清用户要求与实际计算范围；"
+             + ("⑥ 这是全量 207 个测点的 Dashboard 统计：必须说清用户要求与实际计算范围；"
                 "独立日期排名要说明「按每日有效观测均速升序、日期可不相邻」；"
                 "**必须逐字列出结果里每个日期及其均速、有效观测数、覆盖率**，"
                 "不得只讲口径而省略具体数值；低覆盖日期要主动提醒可能受缺测影响；"
@@ -2442,12 +2442,12 @@ class TrafficAgent:
                 pr = res.get("per_road", {})
                 vals = [v for v in pr.values()
                         if v.get("passes_cov") and
-                        v.get("mean_c_w0") is not None and
-                        v.get("mean_c_w1") is not None]
+                        v.get("paired_w0") is not None and
+                        v.get("paired_w1") is not None]
                 if vals:
-                    m0 = sum(v["mean_c_w0"] for v in vals) / len(vals)
-                    m1 = sum(v["mean_c_w1"] for v in vals) / len(vals)
-                    n_w1 = sum(1 for v in vals if v["mean_c_w1"] > v["mean_c_w0"])
+                    m0 = sum(v["paired_w0"] for v in vals) / len(vals)
+                    m1 = sum(v["paired_w1"] for v in vals) / len(vals)
+                    n_w1 = sum(1 for v in vals if v["paired_w1"] > v["paired_w0"])
                     if m1 > m0:
                         worse = "W1（近一周）"
                     elif m0 > m1:
@@ -2471,7 +2471,7 @@ class TrafficAgent:
                 ab = res["absolute_top"]
                 ls = [f"绝对最堵 Top{len(ab)}（W1 {_wd(w1)}，按 W1 均值排序）："]
                 for v in ab:
-                    ls.append(f"  · {v['road_name']}：W1 均值 {v['mean_c_w1']}（{v['band']}）")
+                    ls.append(f"  · {v['road_name']}：W1 均值 {v['mean_c_w1']:.3f}（{v['band']}）")
                 ls.append("注意：这与「恶化幅度 ΔC 排名」是两回事——前者看绝对水平，"
                           "后者看 W1 相对 W0 的变化；下方结果卡两者都给了。")
                 ls.append("分级为项目工作阈值，非官方等级。")
@@ -2617,7 +2617,7 @@ class TrafficAgent:
                              "compliance": m.get("compliance")},
                     "n_analysis_roads": trimmed.get("n_analysis_roads"),
                     "note": trimmed.get("note"),
-                    "hint": "完整路网地图已在前端渲染，正文只需点出该小时整体状况与最堵位置，并说明全量/抽样口径差异。"}
+                    "hint": "完整路网地图已在前端渲染，正文只需点出该小时整体状况与最堵位置，并说明地图自身的统计口径。"}
         if tool == "visualize_heatmap":
             return {"window": trimmed.get("window"),
                     "value_min": trimmed.get("value_min"),
@@ -2635,12 +2635,12 @@ class TrafficAgent:
         """看板统计的确定性回答：数字只从 res 取，附版本/范围/口径。"""
         if res.get("error"):
             if res.get("kind") == "dashboard_date_out_of_range":
-                # 按数据集提示：这是全量 207 路看板，不是问答页 12 路抽样的 28 天窗口。
+                # 看板按原始观测日期提示，独立于测点指数的 28 天窗口。
                 # 不拿主数据集范围顶包，不推荐 Chicago 问法。
-                return ("这句问的是 **Analytics Dashboard（全量 207 路 METR-LA）**，"
+                return ("这句问的是 **Analytics Dashboard（METR-LA 全量 207 个测点）**，"
                         "但你给的 %s 不在看板数据范围内。\n\n"
                         "**看板可查范围：%s ~ %s（共 %s 天）**；数据版本 %s（MD5 %s）。\n"
-                        "口径提醒：%s，两者不能混用；问答页那 28 天窗口不适用于这里。\n\n"
+                        "口径提醒：%s。\n\n"
                         "可以改问范围内的日期，例如：\n"
                         "· 「%s」\n· 「%s」\n· 「全量 METR-LA 有多少条有效观测」（全期，不需指定日期）") % (
                     res.get("asked_date") or "该日期",
@@ -2654,14 +2654,14 @@ class TrafficAgent:
             return "看板统计无法完成：%s%s。当前支持全期指标、按日趋势、日内曲线、全期或指定日期的低速 Top10、单传感器全期统计。" % (res["error"], extra)
         p = res.get("provenance") or {}
         head = ("【统计范围】%s，%s ~ %s；%s；有效值规则：%s。速度%s。"
-                "数据版本 %s（MD5 %s）。与问答周对比的 12 路抽样口径不同，不可混算。") % (
+                "数据版本 %s（MD5 %s）。%s") % (
             res.get("scope_label") or "全期",
             res.get("date_from"), res.get("date_to"),
-            p.get("sensor_scope") or "全量 207 路",
+            p.get("sensor_scope") or "全量 207 个测点",
             p.get("valid_rule") or "finite 且 v>0",
             p.get("speed_unit") or "单位未核实",
             res.get("source_file") or "data/METR-LA.h5",
-            p.get("md5_short") or "")
+            p.get("md5_short") or "", p.get("not_comparable_with") or "")
         m = res.get("metric")
         if m == "day_rank" and res.get("weekdays"):
             # n_days counts the calendar span, not the candidates after filtering.
@@ -3143,7 +3143,7 @@ class TrafficAgent:
             facts = {"id": self.ds.source, "city": self.ds.city, "records": len(self.ds.records),
                      "start": start, "end": end, "roads": len(self._roads)}
             return (f"当前使用 {self.ds.city} 的 {self.ds.source} 数据，覆盖 {start} 至 {end}，"
-                    f"共 {facts['roads']} 条道路、{facts['records']} 条记录。可比较道路变化、"
+                    f"共 {facts['roads']} 个观测点、{facts['records']} 条记录。可比较测点拥堵指数变化、"
                     "查看时段曲线和预测基线。"), {
                         "kind": kind, "datasets": [facts], "query_executed": False,
                         "_trace": {"tool": "general", "kind": kind, "query_executed": False}}
@@ -3157,7 +3157,7 @@ class TrafficAgent:
         else:
             lead = "我可以查洛杉矶和芝加哥两类数据，都是静态历史数据："
         # 两个口径必须分开讲清楚，否则用户会觉得「能力介绍 28 天、数据出处 119 天」矛盾。
-        # 主分析用 12 路切片（本 ds 的记录），跨日重复分析另有 119 天完整台账。
+        # 指数使用固定窗口（本 ds 的记录），跨日重复分析另有 119 天完整台账。
         _ledger_days = ""
         try:
             import json as _json
@@ -3168,20 +3168,20 @@ class TrafficAgent:
                 _lt = (_json.load(_f).get("time") or {})
             if _lt.get("n_days"):
                 _ledger_days = ("跨日重复低速分析另用完整台账 %s ~ %s（%d 天，原始 5min 粒度），"
-                                "与上面的 12 路切片不是同一范围。" %
+                                "与测点指数的固定窗口分开统计。" %
                                 (_lt.get("first_day"), _lt.get("last_day"),
                                  _lt["n_days"]))
         except Exception:
             _ledger_days = ""
-        la = ("洛杉矶 METR-LA：%s ~ %s 的传感器观测（%d 条记录 / %d 条抽样道路），"
-              "可做周度对比、时段画像、异常识别、短时预测基线、单日曲线，"
-              "并在地图上查看。%s" %
+        la = ("洛杉矶 METR-LA：%s ~ %s 的传感器观测（%d 条记录 / %d 个测点），"
+              "可做固定两周的拥堵指数对比、时段画像、异常识别、短时预测基线、单日曲线。"
+              "末周道路对比按最近路名分组，比较配对小时均速。%s" %
               (start, end, len(self.ds.records), len(self._roads), _ledger_days))
         chicago = ("芝加哥：事故与施工许可记录可按年份、时段、街道、天气、"
                    "事故填报成因或碰撞类型筛选、统计并在地图标注；"
                    "另有 %s 单日速度切片，可查看低速排名。" %
                    (chi.get("speed_date") or "2023-06-13"))
-        bounds = ("边界：都不是实时路况。洛杉矶结论仅代表固定抽样；"
+        bounds = ("边界：都不是实时路况。洛杉矶结论限于所用测点和时段。"
                   "芝加哥事故为本地 %s 条导出切片，非全量、非随机样本，"
                   "事故填报成因不等于拥堵成因；施工许可没有可靠日内小时，"
                   "也不等于实际正在施工。" % (chi.get("crashes_rows") or "—"))
@@ -3408,8 +3408,8 @@ class TrafficAgent:
                         "同样不是实时路况。" % (chi.get("speed_date") or "2023-06-13"))
         else:
             chi_line = ""
-        ans = ("没有实时数据。这套系统用的是静态历史观测：洛杉矶 METR-LA 为 %s 至 %s"
-               "（%d 天，原始 %d 分钟粒度，按固定抽样传感器入库），%s"
+        ans = ("没有实时数据。这套系统用的是静态历史观测。洛杉矶 METR-LA 的测点拥堵指数覆盖 %s 至 %s"
+               "（%d 天，按 %d 分钟聚合）。%s"
                "不联网取数，也没有路侧实时检测数据，所以「现在堵不堵 / 今天的路况」"
                "这类问题我答不了，也不会拿别的日期顶包。"
                "能替代的是历史同口径：指定某个历史日期或时段，我按当时的观测算。"
@@ -4064,7 +4064,7 @@ class TrafficAgent:
             (self.ds.source, self.ds.version, start, end, n_days,
              len(self.ds.records), len(self._roads), self.ds.slot_minutes),
             "",
-            "下面是这份数据的实算画像（口径、时区、抽样、缺失处理都写清楚，不是我编的）：",
+            "以下是统计口径、时区、测点范围和缺失处理说明。",
             desc,
             "",
             ("另外还接入芝加哥数据：事故与施工许可可按条件统计、筛选和地图标注，"
@@ -4250,10 +4250,10 @@ class TrafficAgent:
             elif last:
                 lt = last.get("tool")
                 expl = {
-                    "compare_periods": "上一条的 ΔC 是 W1 与 W0 同一时段拥堵指数均值的差，量的是「比上周变坏多少」，不是绝对拥堵等级；覆盖率不足 80% 的路会被剔除。",
+                    "compare_periods": "上一条的 ΔC 是同一测点在固定两周配对时槽的拥堵指数差（W1 减 W0）的均值。配对覆盖率达到 80% 才进入 ΔC 排名。绝对拥堵另看 W1 的观测指数均值。",
                     "daily_profile": "那条曲线是指定日期 0–23 点的逐小时均值，并与 W1 同小时周均对照；缺测留空、不插值。",
                     "analyze_time_slots": "时段画像是按「星期—时段」配对聚合的，去的是趋势、留的是反复出现的低速时段。",
-                    "detect_anomalies": "异常刻度由 W0 的 MAD 定，中心由 W1 同时段中位数定，阈值是项目工作阈值、不是官方等级。",
+                    "detect_anomalies": "异常刻度由 W0 同小时相对中位数的平均绝对偏差定，中心由 W1 同时段中位数定，阈值是项目工作阈值、不是官方等级。",
                     "visualize_map": "地图用 207 个传感器的真实经纬度自绘，连线是路网距离近邻、不是真实道路几何；颜色是该小时的指数均值。",
                 }.get(lt, "上一条的每个数字都能在「工具调用过程摘要」里回指到工具参数、样本量和计算时间。")
                 head = last.get("answer_head") or ""

@@ -5,7 +5,7 @@
 - 服务端只有这里读 data/dashboard_stats.json 与 data/dashboard_daily.json，
   数字一律来自磁盘上的预计算产物，不重算、不补数、不让模型产数。
 - 所有返回都带 provenance：源文件 MD5、日期范围、传感器范围、有效值口径。
-- 全量 207 路与问答周对比的 12 路抽样是两套口径，绝不混算。
+- 看板观测速度、固定窗口的测点拥堵指数、末周按最近路名分组的配对均速分别统计。
 - 按日 × 传感器 的 sum/cnt 支持「某天低速 Top10」；缺测用 cnt=0，NA 不是 0。
 """
 from datetime import date as calendar_date
@@ -13,6 +13,8 @@ import hashlib
 import json
 import os
 import threading
+
+import numpy as np
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _STATS = os.path.join(_ROOT, "data", "dashboard_stats.json")
@@ -84,11 +86,11 @@ def provenance(d):
         "date_from": s.get("date_from"),
         "date_to": s.get("date_to"),
         "sensors": len((daily() or {}).get("sensors") or []) or 207,
-        "sensor_scope": s.get("sensors") or "全量 207 路（axis0 全取，非 12 路抽样）",
+        "sensor_scope": s.get("sensors") or "全量 207 个测点（axis0 全取）",
         "valid_rule": s.get("valid_rule") or "finite 且 v>0；0 与 NaN 为缺测，不插值",
         "speed_unit": s.get("speed_unit") or "原始文件未声明；项目工作口径按 mph 处理，单位未核实",
         "not_comparable_with": s.get("not_comparable_with") or
-            "现有问答/周对比为 12 路抽样 + 15min + W0/W1，分母不同不可互比",
+            "看板统计有效观测速度。固定窗口按测点计算 1–10 分拥堵指数，末周道路对比按最近路名分组计算配对小时均速，三者不可混算。",
     }
 
 
@@ -171,14 +173,14 @@ def query(question="", *, metric="overview", date=None, date_from=None,
         if d2 and d2 not in days:
             bad = bad or d2
     if bad:
-        # 按数据集提示：这是全量 207 路看板，不是问答页 12 路抽样的 28 天窗口。
+        # 按看板的观测日期提示，独立于指数的固定窗口。
         return {"error": "日期不在 Analytics Dashboard 可查范围内",
                 "kind": "dashboard_date_out_of_range",
                 "asked_date": bad, "metric": metric,
                 "available_from": days[0], "available_to": days[-1],
                 "n_days": len(days),
-                "dataset": "全量 207 路 METR-LA（axis0 全取，2012-03-01 ~ 2012-06-27，119 天）",
-                "not_this": "问答页周对比用 12 路抽样、2012-04-16 ~ 2012-05-13 共 28 天，是另一份口径",
+                "dataset": "METR-LA 全量 207 个测点（axis0 全取，2012-03-01 ~ 2012-06-27，119 天）",
+                "not_this": "测点拥堵指数的固定窗口是 2012-04-16 ~ 2012-05-13（28 天），看板另按所选日期统计观测速度",
                 "example": "查看板 2012-05-07 的低速排名",
                 "example2": "2012-03-01 当天低速 Top10 是哪些传感器",
                 "source_md5": st.get("source_md5"),
@@ -229,7 +231,7 @@ def query(question="", *, metric="overview", date=None, date_from=None,
            "window_pick": window_pick,
            "caliber_note": ("看板只有原始观测速度，没有拥堵指数；"
                             "『最堵』按窗口内有效观测算术均值最低来理解，"
-                            "是速度代理量，不等于拥堵结论，也不与 12 路抽样的周对比混算。"),
+                            "仅作拥堵参考。固定窗口的测点指数与末周按最近路名分组的配对均速另算。"),
            "links": {"dashboard": "/dashboard" + qp,
                      "la_map": "/la-map",
                      "chicago": "/chicago",
@@ -263,7 +265,11 @@ def query(question="", *, metric="overview", date=None, date_from=None,
                 continue
             x = st["daily"][i]
             exp = x.get("n_expected") or 0
+            counts = dy["daily"][i]["c"]
             cand.append({"date": days[i], "mean": x.get("mean"),
+                         "sensors_in_scope": dy["n_sensors"],
+                         "sensors_with_valid_readings": int(np.count_nonzero(counts)),
+                         "sensors_with_missing_readings": int(np.count_nonzero(np.less(counts, dy["slots_per_day"]))),
                          "n_valid": x.get("n_valid"),
                          "n_expected": exp,
                          "coverage": round(x["n_valid"] / exp, 4) if exp else None})
@@ -284,17 +290,17 @@ def query(question="", *, metric="overview", date=None, date_from=None,
         if weekdays:
             out["weekdays"] = list(weekdays)
         out["ranked_days"] = cand[:k]
-        out["select_n"] = k
+        out["select_n"] = len(out["ranked_days"])
         out["order"] = _order
         out["coverage_threshold"] = None
         out["coverage_note"] = ("未按覆盖率剔除任何日期；覆盖率 = 当日有效观测数 / 当日预期槽数，"
                                "低覆盖日期可能受缺测影响，已在结果与趋势图中露出。")
         out["ranked_by"] = ("按每日有效观测均速%s（速度代理量，不等于拥堵结论）"
                             % ("升序：越低越接近拥堵" if _order == "asc" else "降序：越高越接近畅通"))
-        out["scope_label"] = "独立日期排名（%d 个日期，可不相邻）" % k
+        out["scope_label"] = "独立日期排名（%d 个日期，可不相邻）" % len(out["ranked_days"])
         out["caliber_note"] = ("看板只有原始观测速度，没有拥堵指数；"
                               "『最堵』按每日有效观测均速最低来理解，是速度代理量，"
-                              "不等于拥堵结论，也不与 12 路抽样的周对比混算。")
+                              "仅作拥堵参考。固定窗口的测点指数与末周按最近路名分组的配对均速另算。")
         # 同时带区间与高亮：看板 KPI/趋势/传感器统计与问答用同一时间范围。
         # 未给显式区间时，取覆盖所选独立日期的最小连续区间，不用全期顶包。
         _sel = [x["date"] for x in out["ranked_days"]]
@@ -357,7 +363,7 @@ def query(question="", *, metric="overview", date=None, date_from=None,
                    "sensor_id": sensor_id, "top_n": top_n,
                    "metric": metric, "select_n": select_n, "order": order,
                    "pick": pick, "window_days": window_days},
-        "effective_params": {"metric": metric, "select_n": select_n,
+        "effective_params": {"metric": metric, "select_n": out.get("select_n", select_n), "weekdays": list(weekdays),
                              "order": order, "date_from": days[i0],
                              "date_to": days[i1], "n_days": n_days},
         "data_version": (st.get("source_md5") or "")[:12],

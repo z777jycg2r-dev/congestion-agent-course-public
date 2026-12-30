@@ -7,40 +7,28 @@
   托管端配置读，**绝不写入源码、不打包、不打印**。
 - 类名 SJTUClient 与构造签名保持不变，所有既有调用点零改动；本机默认行为逐字不变。
 - 提供 chat()（自由文本）与 chat_json()（强制 JSON，用于意图分类）。
-- 任何网络/鉴权失败都抛 RuntimeError，由上层 agent 决定降级到确定性路由。
+- 网络和鉴权由官方 SDK 处理。此处只保留调用方使用的脱敏错误类别。
 """
 
 import json
 from pydantic import TypeAdapter
 from contextvars import ContextVar
 import os
-import urllib.error
-import urllib.request
-
-try:
-    from openai import (APIConnectionError, APIStatusError, APITimeoutError,
-                        AuthenticationError, OpenAI, RateLimitError)
-except ImportError:  # Optional legacy runtime; release candidates install openai.
-    OpenAI = None
+from dotenv import dotenv_values
+from jiter import from_json
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from openai import (APIConnectionError, APIStatusError, APITimeoutError,
+                    AuthenticationError, OpenAI, RateLimitError)
 
 _ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
 
 
-def _load_env():
+def _load_env(path=None):
     # 允许部署者用 SJTU_ENV_FILE 指定钥匙文件（例如 WSGI 主机把 .env 放在家目录），
     # 默认仍是项目根的 .env。只在这里解析路径，不打印任何值。
-    path = os.environ.get("SJTU_ENV_FILE", "").strip() or _ENV_PATH
-    env = {}
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, _, v = line.partition("=")
-                env[k.strip()] = v.strip()
-    except FileNotFoundError:
-        pass
+    path = path or os.environ.get("SJTU_ENV_FILE", "").strip() or _ENV_PATH
+    env = {k: v for k, v in dotenv_values(path, encoding="utf-8-sig", interpolate=False).items()
+           if v is not None}
     # 环境变量优先于 .env（便于临时覆盖）
     _CONFIG_KEYS = ("SJTU_API_KEY", "SJTU_BASE_URL", "SJTU_MODEL",
                     "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL",
@@ -51,12 +39,12 @@ def _load_env():
     return env
 
 
-def provider_config():
+def provider_config(path=None):
     """按 LLM_PROVIDER 返回 (provider, api_key, base_url, model)。
 
     sjtu（默认）/ 未设置 → 交大；deepseek → 官方 API。只读配置，不打印任何值。
     """
-    env = _load_env()
+    env = _load_env(path)
     provider = (env.get("LLM_PROVIDER") or "sjtu").strip().lower()
     if provider == "openai-compatible":
         base = env.get("LLM_BASE_URL", "").rstrip("/")
@@ -86,6 +74,9 @@ def _extract_json(text, schema=None):
         if text.startswith(("```json\n", "```\n")) and text.endswith("\n```"):
             text = text.partition("\n")[2][:-4]
     value = _JSON_OBJECT.validate_json(text, strict=True, experimental_allow_partial=False)
+    # Pydantic reports syntax errors for the planner, jiter also rejects ambiguous duplicate fields.
+    from_json(text.encode() if isinstance(text, str) else bytes(text), catch_duplicate_keys=True,
+              allow_inf_nan=False, partial_mode=False)
     # Untyped JSON values can include NaN or overflow to infinity (e.g. 1e999).
     # Check before a schema can discard fields or coerce their values.
     json.dumps(value, allow_nan=False)
@@ -103,8 +94,8 @@ class SJTUClient:
     def last_finish_reason(self, reason):
         self._finish_reason.set(reason)
 
-    def __init__(self, api_key=None, base_url=None, model=None):
-        provider, cfg_key, cfg_base, cfg_model = provider_config()
+    def __init__(self, api_key=None, base_url=None, model=None, *, env_file=None):
+        provider, cfg_key, cfg_base, cfg_model = provider_config(env_file) if env_file else provider_config()
         self.provider = provider
         self.api_key = api_key or cfg_key
         self.base_url = (base_url or cfg_base).rstrip("/")
@@ -112,26 +103,19 @@ class SJTUClient:
         if not self.api_key:
             raise RuntimeError(
                 "缺少 API 密钥（LLM_PROVIDER=%s，检查环境变量或托管端配置）" % provider)
-        self.client_impl = "openai-sdk" if OpenAI is not None else "urllib-fallback"
+        self.client_impl = "openai-sdk"
         # One provider instance serves concurrent sessions. A different user's
         # completion must not decide whether this answer was truncated.
         self._finish_reason = ContextVar("finish_reason", default=None)
-        self._sdk = (OpenAI(api_key=self.api_key, base_url=self.base_url,
-                            timeout=60, max_retries=0) if OpenAI is not None else None)
+        self._sdk = OpenAI(api_key=self.api_key, base_url=self.base_url, timeout=60, max_retries=0)
 
         self._typed = None
-        if (self._sdk is not None and provider == "deepseek"
+        if (provider == "deepseek"
                 and self.base_url in ("https://api.deepseek.com", "https://api.deepseek.com/v1")
                 and self.model in ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro")):
-            from langchain_deepseek import ChatDeepSeek
-            # Share the existing SDK pool, including request telemetry. Only
-            # small, total schemas go to the official strict endpoint.
-            beta = "https://api.deepseek.com/beta"
-            self._typed = ChatDeepSeek(
-                model=self.model, api_key=self.api_key, api_base=beta,
-                client=self._sdk.with_options(base_url=beta, max_retries=0).chat.completions,
-                max_retries=0, extra_body={"thinking": {"type": "disabled"}},
-            )
+            # Keep arguments intact until strict JSON validation. AIMessage may have already
+            # collapsed duplicate fields by the time a structured output parser sees them.
+            self._typed = self._sdk.with_options(base_url="https://api.deepseek.com/beta", max_retries=0)
 
     @staticmethod
     def active_provider():
@@ -143,29 +127,13 @@ class SJTUClient:
 
         只用于判断「这台主机能不能连到交大端点」，不用于任何分析或路由。
         """
-        if self._sdk is not None:
-            result = self._sdk.with_options(timeout=timeout, max_retries=1).models.list()
-            return result.model_dump() if hasattr(result, "model_dump") else dict(result)
-        req = urllib.request.Request(
-            self.base_url + "/models",
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            method="GET",
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        result = self._sdk.with_options(timeout=timeout, max_retries=1).models.list()
+        return result.model_dump() if hasattr(result, "model_dump") else dict(result)
 
     def chat(self, messages, *, temperature=0.2, max_tokens=1024,
              timeout=60, response_format=None, retries=1, json_task=False, schema=None):
         self.last_finish_reason = None
         require_stop = json_task or response_format is not None or schema is not None
-        if self._sdk is None:
-            content = self._chat_urllib(messages, temperature=temperature,
-                                        max_tokens=max_tokens, timeout=timeout,
-                                        response_format=response_format,
-                                        retries=retries, json_task=json_task)
-            if require_stop and self.last_finish_reason != "stop":
-                raise ValueError("incomplete model response")
-            return content
         # The official SDK implements bounded exponential backoff with jitter for
         # 429, 5xx and connection failures. Authentication and schema errors are
         # not retried. One default retry absorbs transient 429/5xx failures
@@ -182,19 +150,21 @@ class SJTUClient:
             extra_body = {"thinking": {"type": "disabled"}}
         try:
             if schema is not None and self._typed is not None:
-                result = self._typed.with_structured_output(
-                    schema, method="function_calling", strict=True, include_raw=True,
-                    max_tokens=max_tokens, temperature=temperature, timeout=timeout,
-                ).invoke(messages)
-                raw = result["raw"]
-                self.last_finish_reason = raw.response_metadata.get("finish_reason")
-                if (self.last_finish_reason != "tool_calls" or len(raw.tool_calls) != 1
-                        or raw.invalid_tool_calls or result.get("parsing_error") is not None
-                        or result["parsed"] is None):
+                tool = convert_to_openai_tool(schema, strict=True)
+                name = tool["function"]["name"]
+                response = self._typed.chat.completions.create(
+                    model=self.model, messages=messages, tools=[tool], parallel_tool_calls=False,
+                    tool_choice={"type": "function", "function": {"name": name}},
+                    max_tokens=max_tokens, temperature=temperature, timeout=timeout, extra_body=extra_body,
+                )
+                choice, = response.choices
+                self.last_finish_reason = choice.finish_reason
+                call, = choice.message.tool_calls or ()
+                if (choice.finish_reason != "tool_calls" or call.type != "function"
+                        or call.function.name != name):
                     raise ValueError("incomplete structured selection")
-                # model_dump_json would silently encode non-finite floats as null.
-                return json.dumps(result["parsed"].model_dump(mode="json"), allow_nan=False,
-                                  ensure_ascii=False, separators=(",", ":"))
+                # chat_json validates the original JSON once, including the caller's schema.
+                return call.function.arguments
             response = self._sdk.with_options(
                 timeout=timeout, max_retries=http_retries).chat.completions.create(
                     **payload, extra_body=extra_body)
@@ -223,63 +193,6 @@ class SJTUClient:
         if status == 402:
             kind = "insufficient_balance"
         raise RuntimeError("%s API HTTP %d [%s]" % (self.provider.upper(), status, kind))
-
-    def _chat_urllib(self, messages, *, temperature=0.2, max_tokens=1024,
-                     timeout=60, response_format=None, retries=1, json_task=False):
-        payload = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        if (json_task and self.base_url in ("https://api.deepseek.com", "https://api.deepseek.com/v1")
-                and self.model in ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro")):
-            payload["thinking"] = {"type": "disabled"}
-        if response_format:
-            payload["response_format"] = response_format
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            self.base_url + "/chat/completions",
-            data=data,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
-            method="POST",
-        )
-        last_err = None
-        for attempt in range(retries + 1):
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    raw = resp.read().decode("utf-8")
-                obj = json.loads(raw)
-                choice = obj["choices"][0]
-                finish_reason = choice.get("finish_reason")
-                self.last_finish_reason = finish_reason if isinstance(finish_reason, str) else None
-                return choice["message"]["content"]
-            except urllib.error.HTTPError as e:
-                body = e.read().decode("utf-8", "ignore")
-                # 分类只用于上层诊断与诚实文案；原文可能含密钥/账户信息，
-                # 这里只保留状态码与脱敏后的短类别，不回显完整报文。
-                low = body.lower()
-                if e.code in (401, 403):
-                    kind = "auth_failed"
-                elif e.code == 402 or "insufficient balance" in low or "余额" in body:
-                    kind = "insufficient_balance"
-                elif e.code == 429 or "rate limit" in low:
-                    kind = "rate_limited"
-                elif e.code >= 500:
-                    kind = "server_error"
-                else:
-                    kind = "http_%d" % e.code
-                raise RuntimeError("%s API HTTP %d [%s]" %
-                                   (self.provider.upper(), e.code, kind))
-            except Exception as e:  # 超时 / 网络不可达 / DNS
-                last_err = e
-                # 瞬时网络抖动才重试；鉴权/格式错误直接抛
-                if attempt < retries:
-                    continue
-        raise RuntimeError(f"SJTU API 请求失败：{type(last_err).__name__} {last_err}")
 
     def chat_json(self, messages, *, temperature=0.0, max_tokens=512,
                   timeout=60, retries=1, schema=None):

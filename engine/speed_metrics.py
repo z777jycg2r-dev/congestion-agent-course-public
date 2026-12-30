@@ -145,7 +145,11 @@ def _summary(day, road, sensor, lang, trace, hours=None):
         rows = [row for row in rows if hours[0] <= row["hour"] < hours[1]]
     valid = [row for row in rows if row["n_valid"]]
     if not valid:
-        return clarify(f"{day} 在所选范围内没有有效观测。")
+        out = clarify(f"{day} 在所选范围内没有有效观测。", day)
+        out["result"].update(date=day, hours_filter=hours, sensor_id=sensor, road=road,
+                             available=False, hourly=rows, n_valid=0)
+        out["trace"] = dict(trace, query_executed=True)
+        return out
     n = sum(r["n_valid"] for r in valid)
     mean = sum(r["total"] for r in valid) / n
     low = min(valid, key=lambda r: r["mean"])
@@ -205,3 +209,182 @@ def _summary(day, road, sensor, lang, trace, hours=None):
         "tool": "observed_speed",
         "trace": trace,
     }
+
+
+from typing import Annotated, Literal
+
+import jmespath
+from langchain.tools import ToolRuntime, tool
+from pydantic import ConfigDict, Field, create_model
+
+from engine import dashboard_data
+from engine.turn_view import local
+
+# Publish the same read-only catalog to the model and Pydantic. Without
+# geographic data the tool can still take a date and a sensor or network scope.
+_RoadLabel = Annotated[Literal[tuple(hourly_speed.road_groups()) or (None,)], Field(
+    description="Optional exact nearest-road label selected by the user in this query or its context. These are sensor groups, not routes or destination matches.",
+)]
+
+_HOURLY_INTERVAL = "[hour:00, hour:59] inclusive, whole buckets only. A null mean indicates missing observations, exact outage boundaries unknown"
+
+_COUNT_UNIT = (
+    "一个样本是一个测点的一条五分钟读数。覆盖率按样本计算，同一测点可同时有有效和缺失样本。",
+    "one sensor × one 5-minute sample. Coverage is a fraction of samples. A sensor can have both valid and missing samples.",
+    "Một mẫu là một lần đo trong 5 phút tại một trạm. Độ phủ là tỷ lệ mẫu hợp lệ. Cùng một trạm có thể có cả mẫu hợp lệ và mẫu bị thiếu.",
+)
+
+
+@tool(response_format="content_and_artifact")
+def day_rank(
+    date: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    select_n: int = 3,
+    order: Literal["asc", "desc"] = "asc",
+    weekdays: tuple[int, ...] = (),
+    runtime: ToolRuntime[dict] = None,
+):
+    """Rank independent METR-LA days by network mean mph (asc slowest, desc fastest).
+
+    Ranking retains partial days. Daily means include reading coverage, the dashboard
+    display value (mean) and the value for arithmetic (mean_unrounded).
+    Use date (YYYY-MM-DD) for a single day's coverage fraction, valid and expected
+    counts, or an inclusive date_from/date_to range. Weekdays run Monday=0 to Sunday=6.
+    """
+    result = dashboard_data.query(
+        metric="day_rank", date=date, date_from=date_from, date_to=date_to,
+        select_n=select_n, order=order, weekdays=weekdays,
+    )
+    facts = {key: result.get(key) for key in (
+        "date_from", "date_to", "weekdays", "order", "ranking_days", "ranked_days", "error",
+        "available_from", "available_to",
+    )}
+    # Shared evidence rows: display the dashboard mean, compare from full readings.
+    for row in result.get("ranked_days", ()):
+        if row["n_valid"]:
+            row["mean_unrounded"] = sum(h["total"] for h in evidence.hourly_summary(row["date"])) / row["n_valid"]
+    facts["count_unit"] = local(getattr(runtime, "context", {}).get("lang", "en"), *_COUNT_UNIT)
+    return facts, {"tool": "dashboard_stats", "result": result, "trace": result.get("_trace", {"query_executed": False})}
+
+
+@tool(response_format="content_and_artifact")
+def dashboard_stats(
+    metric: Literal["overview", "window", "daily", "hourly", "top_lowest"] = "overview",
+    date: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    top_n: int = 10,
+    pick: Literal["lowest"] | None = None,
+    window_days: int | None = None,
+    runtime: ToolRuntime[dict] = None,
+):
+    """Read METR-LA dashboard statistics for one ISO date or an inclusive date range.
+
+    Overview includes network data_completeness. Window adds daily trends and slow
+    sensors. Use pick='lowest' with window_days for the slowest consecutive window.
+    Daily and hourly give mean mph by bucket. Top_lowest ranks sensors by mean mph.
+    """
+    result = dashboard_data.query(
+        metric=metric, date=date, date_from=date_from, date_to=date_to,
+        top_n=top_n, pick=pick, window_days=window_days,
+    )
+    facts = {key: result.get(key) for key in (
+        "metric", "date_from", "date_to", "n_days", "window_pick", "kpi", "daily",
+        "hourly", "top10", "coverage_threshold", "sensor_id", "sensor", "error",
+        "available_from", "available_to",
+    )}
+    facts["hourly_interval"] = _HOURLY_INTERVAL
+    facts["missing_hour_labels"] = jmespath.search("hourly[?mean == `null`].hour", result)
+    facts["count_unit"] = local(getattr(runtime, "context", {}).get("lang", "en"), *_COUNT_UNIT)
+    return facts, {"tool": "dashboard_stats", "result": result, "trace": result.get("_trace", {"query_executed": False})}
+
+
+@tool(response_format="content_and_artifact")
+def daily_slowest_sensor(
+    runtime: ToolRuntime[dict],
+    date: str,
+    road: _RoadLabel | None = None,
+    sensor_id: str | None = None,
+    hour: int | None = None,
+    show_map: bool = False,
+):
+    """Display a historical day map INLINE in chat using show_map=true, without leaving the conversation.
+    Returns the minimum sensor-hour mean mph and all ties on that ISO date.
+    evidence.eligible_groups counts sensor-hours with valid readings, not unique sensors over a day.
+    Use the date from day_rank for a requested ranked day. A read-only observation needs no map.
+
+    Optionally restrict to one road or six-digit sensor_id and a clock hour (0–23).
+    """
+    out = SpeedPlan(
+        Metric.SLOWEST, date, road=road, sensor=sensor_id, hour=hour, show_map=show_map,
+    ).run(runtime.context["agent"].ds, runtime.context["lang"])
+    result = out["result"]
+    facts = {key: result.get(key) for key in (
+        "date", "road", "sensor_id", "requested_hour", "available", "show_map", "reason",
+        "mean_mph", "evidence", "matches", "expected_per_hour",
+    )}
+    facts["inline_map"] = dict(requested=result.get("show_map"), placement="below_answer", rendered_by="browser")
+    return facts, {"tool": out["tool"], "result": result, "trace": out["trace"]}
+
+
+@tool(response_format="content_and_artifact")
+def observed_speed(
+    runtime: ToolRuntime[dict],
+    date: str,
+    road: _RoadLabel | None = None,
+    sensor_id: str | None = None,
+    hours: tuple[int, int] | None = None,
+    view: Literal["value", "none", "hourly"] = "none",
+):
+    """Read pooled mean mph, valid counts and hourly readings for one ISO date.
+    For observations of a named sensor group, the user supplies that group in the conversation.
+    A destination alone gives no matching sensor group or route.
+
+    Use view=value for just the mean with unit, none for textual details, hourly for a chart or trend.
+    Each hourly row h covers h:00 through h:59 inclusive. Scope is the network, one road or one six-digit sensor_id. Hours are [start, end)
+    on the source clock, e.g. [8, 9] for the hour starting at 08:00.
+    """
+    out = SpeedPlan(
+        Metric.PROFILE, date, road=road, sensor=sensor_id, hours=hours,
+    ).run(runtime.context["agent"].ds, runtime.context["lang"])
+    result = out["result"]
+    if hours is None and result.get("hourly"):
+        per_hour = 60 // runtime.context["agent"].ds.meta["raw_step_minutes"]
+        expected = sum(row["sensors"] for row in result["hourly"]) * per_hour
+        result.update(n_expected=expected, coverage=result["n_valid"] / expected)
+    facts = {key: result.get(key) for key in (
+        "date", "road", "sensor_id", "hours_filter", "mean_mph", "n_valid",
+    )}
+    facts.update({key: result[key] for key in ("n_expected", "coverage") if key in result})
+    facts["hourly"] = [
+        dict(hour=row["hour"], mean_mph=row["mean"], n_valid=row["n_valid"],
+             sensors_with_valid_readings=row["reporting_sensors"],
+             sensors_in_scope_including_missing=row["sensors"])
+        for row in result.get("hourly", [])
+    ]
+    out["trace"]["view"] = view
+    facts["sample_unit"] = "one 5-minute reading at one sensor"
+    facts["hourly_interval"] = _HOURLY_INTERVAL
+    facts["missing_hour_labels"] = jmespath.search("hourly[?mean == `null`].hour", result)
+    facts["available"] = bool(result.get("n_valid"))
+    presentation = {"value": {"mean_mph": facts["mean_mph"], "available": facts["available"]},
+                    "none": facts, "hourly": facts}
+    return presentation[view], {"tool": out["tool"], "result": result, "trace": out["trace"]}
+
+
+@tool(response_format="content_and_artifact")
+def sensor_summary(sensor_id: str):
+    """Full-period statistics for one METR-LA sensor. For a date or hours use observed_speed."""
+    result = dashboard_data.query(metric="sensor", sensor_id=sensor_id)
+    return result, dict(tool="dashboard_stats", result=result, trace=result["_trace"])
+
+
+OBSERVATION_TOOLS = [day_rank, dashboard_stats, daily_slowest_sensor, observed_speed, sensor_summary]
+
+# Preserve LangChain's injected runtime and inferred types. A misspelled
+# scope argument must not disappear before the speed tools see it.
+for _tool in OBSERVATION_TOOLS:
+    _tool.args_schema = create_model(
+        _tool.name, __base__=_tool.args_schema, __config__=ConfigDict(extra="forbid")
+    )

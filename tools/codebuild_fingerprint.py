@@ -7,6 +7,8 @@ import os
 import sys
 
 RELS = (
+    "engine/analytics.py", "engine/geo.py", "data/geo_network.json",
+    "data/la_map_snapshot.json", "static/maps.html", "resources/catalog.json", "resources/topic_vectors.npz",
     "tools/codebuild_fingerprint.py", "engine/adapters.py", "engine/forecast.py",
     "engine/visualizations/__init__.py", "engine/visualizations/schema.py",
     "engine/visualizations/weekly.py","engine/visualizations/forecast.py","engine/visualizations/roads.py",
@@ -28,13 +30,13 @@ RELS = (
     "engine/road_priority.py", "engine/road_draft.py", "engine/turn_explanation.py", "engine/turn_effects.py",
     "engine/session_store.py", "engine/upload_service.py", "engine/auxiliary.py", "engine/tool_contract.py",
     "engine/llm_client.py", "engine/knowledge.py", "engine/measures.py",
-    "engine/road_search.py", "engine/hourly_speed.py", "engine/evidence.py",
+    "engine/road_search.py", "engine/hourly_speed.py", "engine/map_daily.py", "engine/evidence.py",
     "static/vendor/maplibre-gl.js", "static/vendor/maplibre-gl.css",
     "static/vendor/chart.umd.js", "engine/observations.py",
     "engine/direct_queries.py", "engine/i18n_answer.py", "engine/road_flow.py",
     "engine/speed_metrics.py", "engine/result_tools.py", "engine/dialogue.py", "engine/task_graph.py", "resources/cities.txt", "engine/weekly_diagnosis.py", "engine/road_decision.py", "engine/road_state.py", "engine/road_answer.py", "engine/knowledge_graph.py", "engine/diagnostic_advice.py", "engine/turn_plan.py", "engine/turn_state.py", "engine/turns.py", "engine/verified_query.py", "engine/turn_view.py", "engine/reply_state.py", "engine/conversation.py",
     "engine/grounded.py", "engine/retrieval.py", "engine/traffic_notes.py",
-    "data/topic_vectors.npz", "requirements.txt",
+    "resources/forecast_207.npz", "data/topic_vectors.npz", "requirements.txt",
     "i18n_vi.json", "data/evidence.sqlite", "data/metr_la_tsl/nearest_roads.json",
 )
 

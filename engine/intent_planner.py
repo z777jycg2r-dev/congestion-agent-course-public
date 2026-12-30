@@ -423,15 +423,15 @@ def validate_plan(plan, tool_catalog, sig=None):
         params["focus"] = [item if isinstance(item, str) else item.model_dump()
                            for item in focus]
     # 11-24：模型偶发把「2012-05-07 当天最堵」选成 daily_profile
-    # （12 路抽样小时曲线），与全量 207 路看板口径混算。
+    # （固定窗口的测点指数小时曲线），与看板的观测均速口径混算。
     # 原句明确是「最堵/低速排名」而非小时曲线时回灌重选。
     if tool == "daily_profile":
         _oq = re.sub(r"\s+", "", str((sig or {}).get("question") or "").lower())
         if any(k in _oq for k in ("最堵", "最拥堵", "最慢", "低速排名", "最低")) and \
                 not any(k in _oq for k in ("小时", "几点", "日内", "逐时", "曲线")):
             return None, {"code": "daily_profile_wrong_caliber",
-                          "message": "单日『最堵』应查全量 207 路看板，"
-                                     "不是 12 路抽样的小时曲线",
+                          "message": "单日『最堵』应查看板的 207 个测点观测均速排名，"
+                                     "与固定窗口的测点拥堵指数小时曲线分开统计",
                           "candidates": ["dashboard_stats"],
                           "question": _oq[:80]}
     question = (sig or {}).get("question") or ""

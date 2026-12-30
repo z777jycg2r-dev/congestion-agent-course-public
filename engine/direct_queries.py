@@ -193,7 +193,7 @@ def _la_scope(agent, question, signals, lang, last, draft, *, boundary_only=Fals
     ):
         return boundary(
             "la_scope",
-            f"当前仅提供洛杉矶 METR-LA 历史观测，单日地图覆盖 {first} 至 {end}。周度对比使用固定抽样窗口。",
+            f"当前仅提供洛杉矶 METR-LA 历史观测，单日地图覆盖 {first} 至 {end}。周度指数按数据完整性选取两周对比。",
             f"Los Angeles only. Historical METR-LA observations from {first} to {end}.",
             f"Chỉ có dữ liệu lịch sử Los Angeles từ {first} đến {end}.",
         )

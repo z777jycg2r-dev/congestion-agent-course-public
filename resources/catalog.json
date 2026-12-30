@@ -5,7 +5,7 @@
     "metr_la": {
       "city": "美国洛杉矶（METR-LA）",
       "source": "METR-LA",
-      "version": "v1",
+      "version": "METR-LA-207-v4",
       "date_range": {
         "from": "2012-03-01",
         "to": "2012-06-27"
@@ -16,14 +16,14 @@
         "end": "2012-05-13T23:59:59+08:00",
         "days": 7
       },
-      "window_note": "W0/W1 是热力图/地图窗口；跨日问答覆盖完整台账范围；主站固定抽样 12 路（seed=42，来自 207 传感器）",
+      "window_note": "地图和配对指数沿用 W0/W1 窗口，原始车速和跨日台账可查范围另列。",
       "time_field": "HDF5 时间戳（15min 槽）",
       "timezone_status": "原始为 2012 年洛杉矶本地钟点、无时区信息；绝对钟点不可作上海或 LA 当地时钟解读",
-      "speed_unit": "mph（v_free=69.25 / v_jam=25.444）；拥堵指数为速度代理，非官方等级",
-      "raw_rows": 31086,
-      "effective_rows": 31086,
+      "speed_unit": "mph（v_free=68.889 / v_jam=25.625）；速度代理指数，非官方等级",
+      "raw_rows": 534529,
+      "effective_rows": 534529,
       "is_slice": true,
-      "slice_note": "固定抽样 12 路；结论仅代表该抽样",
+      "slice_note": "全部 207 个测点、119 天有效车速统一定标。28 天为分析记录范围，周变化排名另按配对覆盖率筛选。",
       "supports": [
         "传感器速度",
         "时段画像（日内持续段）",
@@ -48,8 +48,8 @@
           "end": "2012-05-13T23:59:59+08:00",
           "days": 7
         },
-        "caliber": "W1 内按「传感器 × 小时」跨 7 天取均值，聚合非插值；拥堵指数=linear 速度代理，沿用 12 路数据集标定 v_free=69.25 / v_jam=25.444 mph，保证与热力图/报告同源可比。",
-        "index_bands": "<2 畅通 / 2-4 基本畅通 / 4-6 轻度 / 6-8 中度 / >8 严重（项目工作阈值，非官方等级）",
+        "caliber": "207 个测点，W1 每小时汇总 7 天有效 15 分钟指数，不插值。按全库 119 天的 6,519,002 条有效速度标定 v_free=68.889 / v_jam=25.625 mph。",
+        "index_bands": "<2 畅通 / 2-4 基本畅通 / 4-6 轻度 / 6-8 中度 / ≥8 严重（项目工作阈值，非官方等级）",
         "edges_note": "连线=路网距离最近的 3 个邻居且 cost≤3000m、直线≤3500m，**非真实道路几何**（公开包无道路折线）；颜色取两端传感器该小时均值。",
         "compliance": "不调用任何在线地图服务/瓦片，不含任何地图 API key；仅用公开数据集自带经纬度自行投影绘制。",
         "timezone_note": "本图地理数据仅来自 METR-LA：原始为 2012 年洛杉矶本地钟点、无时区；绝对钟点不可作上海/LA 当地时钟解读。",
@@ -61,14 +61,14 @@
         },
         "n_nodes": 207,
         "n_edges": 496,
-        "n_sampled": 12,
+        "n_sampled": 207,
         "value_min": 1.0,
         "value_max": 10.0,
         "n_missing_cells": 0,
         "params": {
           "index_mode": "linear",
-          "v_free": 69.25,
-          "v_jam": 25.444,
+          "v_free": 68.889,
+          "v_jam": 25.625,
           "slot_minutes": 15,
           "days": 7,
           "top_k": 3,
@@ -312,9 +312,9 @@
   "map_snapshots": {
     "la_map_snapshot": {
       "path": "la_demo.html",
-      "md5": "d888fffb555138dafc11dc8da8c50f83",
-      "bytes": 944973,
-      "note": "2026-11-24 更新：详情新增『看板所选日期』行（三语，仅作定位标注，不改变 W1 窗口数据口径）；支持 URL sensor/date 定位。此前改动见 11-23 记录。"
+      "md5": "fb11069f27a8ab535e0c77484f72ef51",
+      "bytes": 233467,
+      "note": "W1 采用全库历史速度统一定标。单日数据见单日观测层。"
     },
     "chicago_map_snapshot": {
       "path": "chicago_demo.html",
@@ -327,6 +327,7 @@
     "chicago_demo.html 已取得代表性单日速度切片（135063 行 / 2023-06-13）并接入速度视图，旧的「缺失 congestion_2018_2023.csv / UNAVAILABLE」文案已修正。该切片仍是单日观测，不足以判断长期重复拥堵；拥堵成因仍不作因果判定。问答后端 chicago_speed 保持 enabled_for_query=false：速度着色数据只在地图片内，/api/map_query 不会据此回答车速问题。"
   ],
   "carried_from_engine_card": [
-    "metr_la.raw_rows / effective_rows = 31086 来自主站引擎数据集卡，未在本脚本重算；其余 Chicago 与 LA 范围数字均由磁盘文件实算。"
-  ]
+    "METR-LA 的 raw_rows 与 effective_rows 沿用引擎数据卡，均为 28 天内的 534,529 条有效测点时段记录。原始 HDF5 为 34,272 个时刻 × 207 个测点。"
+  ],
+  "updated_at": "2026-12-30"
 }

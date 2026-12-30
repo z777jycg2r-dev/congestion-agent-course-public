@@ -502,25 +502,25 @@ def test_weekly_index_cannot_answer_a_speed_question(ask):
         (
             "W1 拥堵指数最高的三个测点是哪些？",
             "w1",
-            "717462",
+            "771673",
             16,
-            7.55657,
-            19,
-            2.98589,
-            671,
+            9.97479,
+            21,
+            0.60789,
+            672,
         ),
         (
             "按周拥堵指数增幅给出前三名。",
             "delta",
-            "716958",
-            9,
-            7.05257,
+            "772178",
             17,
-            2.84154,
+            8.17354,
+            9,
+            2.73154,
             672,
         ),
     ],
-    ids=["w1-incomplete", "delta-complete"],
+    ids=["w1-complete", "delta-complete"],
 )
 def test_weekly_profile_distinguishes_peak_from_largest_increase(
     ask, dataset, question, metric, sensor, peak, level, increase, delta, pairs
@@ -548,17 +548,17 @@ def test_weekly_profile_distinguishes_peak_from_largest_increase(
 
 def test_weekend_profile_then_audit_missing_pair_in_same_window(ask, dataset):
     ranking = ask(
-        "周末 08:00–13:00，W1 指数最高的三个测点是哪些？",
+        "周末 08:00–13:00，W1 指数最高的前 31 个测点是哪些？",
         op="query",
         view="weekly_rank",
-        change={"metric": "w1", "weekdays": [5, 6], "hours": [8, 13], "limit": 3},
+        change={"metric": "w1", "weekdays": [5, 6], "hours": [8, 13], "limit": 31},
     )
-    _, view = profile(ask, dataset, ranking, 2)
+    _, view = profile(ask, dataset, ranking, 31)
     summary = view["summary"]
     assert summary["sensor"] == "717462"
     assert (summary["peak_hour"], summary["largest_increase_hour"]) == (12, 12)
     assert (summary["pairs"], summary["expected"]) == (39, 40)
-    assert summary["w1"] == pytest.approx(4.49571795)
+    assert summary["w1"] == pytest.approx(4.505846154)
     assert [(r["hour"], r["pairs"]) for r in view["datasets"]["hourly"]] == [
         (8, 8),
         (9, 7),

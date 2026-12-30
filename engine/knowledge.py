@@ -8,10 +8,90 @@ import inspect
 import json
 import re
 import sqlite3
+import unicodedata
 from html import escape
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from engine import analytics, grounded, hourly_speed, measures
+
+
+# Public implementation facts shared by the answering model and its reviewers.
+PUBLIC_PROJECT = {
+    "team": {
+        "source": "Presentation v29 slide 15, anonymous role credits only.",
+        "agent_role": ["agent development", "data analysis", "testing", "presentation integration"],
+        "collaboration_role": ["map assets", "database setup", "product feedback", "GitHub collaboration"],
+        "unknown": "Visitor identity, personal work history, authorship of individual modules and integrations.",
+        "scope": "The architecture below describes the collective project. Role descriptions are not personal attestations.",
+    },
+    "model_use": "Integration of a pretrained language model. Dialogue tests are evaluation, not fine-tuning.",
+    "components": {
+        "PythonAnywhere": "Public WSGI deployment with Chinese, English and Vietnamese UI.",
+        "LangChain": "Agent and model/tool integration.",
+        "create_agent": "LangChain agent factory built on LangGraph.",
+        "LangGraph": "Stateful agent execution and evaluation/revision workflow.",
+        "DeepSeek": "Interprets context, selects tools with JSON arguments and explains results.",
+        "Pydantic": "Validates argument schemas, not semantic correctness.",
+        "Python": "Traffic tools compute observations.",
+        "SqliteSaver": "LangGraph checkpoints with persistence enabled. Recent results, filters and active references support follow-ups.",
+        "OpenEvals": "Model judgments against evidence. The workflow can request missing evidence, revise and recheck within limits. Review can miss errors.",
+        "METR-LA": "Historical Los Angeles sensor speed data (207 sites, March 1 to June 27 2012).",
+        "HDF5": "Five-minute sensor readings.",
+        "h5py": "Reads the original HDF5 data.",
+        "NumPy": "Aggregates finite positive speeds without filling gaps.",
+        "SQLite": "Conversation persistence and separate local knowledge storage.",
+        "FTS5": "Full-text retrieval of method notes with BM25 ranking.",
+        "LSA": "Local vector retrieval of method notes.",
+        "NetworkX": "Relates candidate interventions to evidence and prerequisites, not proof of causes or intervention effects.",
+        "MapLibre GL JS": "Street map. Nearby road names do not identify direction or a travel route. Inline maps can render automatically. Navigation and export require permission.",
+        "scikit-learn": "Offline training for the historical forecast archive.",
+        "HistGradientBoostingRegressor": "Gradient boosting trees fit changes from the current value.",
+    },
+    "weekly_comparisons": {
+        "scope": "Weekly comparison is a time grouping. The three metrics have different references and units.",
+        "compare_periods": (
+            "Historical index in points. Pool finite positive five-minute speeds across all sites "
+            "and dates in the archive for a single P5/P95 scale, independent of the weeks compared. "
+            "For quarter-hour mean v, score=clip(1+9*(P95-v)/(P95-P5),1,10). "
+            "The highest-coverage consecutive 14 days determine the default comparison only "
+            "(Apr 30–May 6 vs May 7–13). This is a project choice. The 28-day analysis slice "
+            "includes two earlier weeks of records. Earlier releases reused the analysis slice to compute P5 and P95. Four weeks have no special mathematical requirement. The historical scale is not a forecast target for the P85 trees."
+        ),
+        "relative_week": "Weekly comparison only. Site P85 for a chosen pair of weeks is estimated over the 60 days immediately before W0. Both weeks share that reference. Change in percentage points.",
+        "sensor_pairing": "Both sensor change rankings require 80% matched coverage. Pair same site, weekday and quarter hour across weeks to reduce missing-data bias (7*24*4 possible pairs per site).",
+        "weekly_road_diagnosis": (
+            "Matched site-hour speed in mph, June 14–20 minus June 21–27, positive for slowing. "
+            "No percentile baseline. At least 10 of 12 observations in each hour on both sides, "
+            "60% matched coverage for road ranking and peak-hour eligibility separately."
+        ),
+    },
+    "relative_loss": (
+        "Per site P85 is the 85th percentile of valid 15-minute mean speeds. The reference period depends on the task. "
+        "It approximates relatively free movement with less sensitivity to extremes than the maximum. "
+        "The project window spans multiple weekday/weekend cycles. A shorter window ending on the same "
+        "date has fewer possible observations and a different mix of dates. The direction and size of "
+        "any percentile change depend on the speed distribution and missingness at each site. "
+        "The supplied forecast evaluation compares models at fixed reference dates. No comparative "
+        "forecast accuracy for alternative window lengths is reported. Optimal length is unknown. "
+        "Loss=100*max(0,1-v/P85) percent. Changes in loss are percentage points."
+    ),
+    "forecast_targets": (
+        "The 1–10 proxy compares speeds on one network scale. Saturation at the endpoints hides further "
+        "changes. Site-relative loss measures how much slower than that site's reference, not a probability "
+        "or a change from now. These are project choices, not required standards. "
+        "The TCA-207 offline comparison also tested direct 1–10 prediction (pooled, training-only P5/P95). "
+        "The archive exposed by historical_forecast contains speed and relative loss, not that index experiment. "
+        "predict_traffic evaluates the index with persistence and historical means only. "
+        "Errors in index points, mph and percentage points are not directly comparable."
+    ),
+    "historical_forecast": (
+        "Forecast P85 uses the archive’s first 60 days (forecast_reference_dates) for every issue time and horizon. "
+        "This fixed early part of training excludes all test speeds. Offline gradient boosting models use lags, calendar and site, separately for speed and relative loss at 15/30/60 minutes. "
+        "The two regressions estimate changes from their own current values; converting the speed forecast to a loss need not reproduce the loss forecast. Training March 1–May 30, held-out May 31–June 27. The tool reads archived predictions for "
+        "15-minute intervals ending at issue time plus horizon. Baselines are persistence and training "
+        "same-weekday slot means. This is historical testing, not live prediction."
+    ),
+}
 
 
 UPSTREAM = "https://github.com/liyaguang/DCRNN/blob/602afd9d767d3aa1c9b3eac51710d6aeee12c227/README.md"
@@ -42,9 +122,21 @@ NOTES = {
         "terms":"覆盖范围 日期 时间 数据量 全量 抽样 coverage dates sample phạm vi",
         "href":UPSTREAM+"#data-preparation",
         "i18n":{
-            "zh":("日期和样本范围","单日地图覆盖 2012-03-01 至 2012-06-27 的 207 个测点。最新道路周对比将这 207 个测点按近邻路名分组，比较相邻两周配对时段的均速。固定 W1/W0 拥堵指数仅使用抽样的 12 个测点，不能代表全网。","数据出处 · DCRNN"),
-            "en":("Coverage","Daily maps cover 207 sensors from 2012-03-01 to 2012-06-27. The latest weekly road comparison groups all 207 sensors by nearest road name and compares mean speeds for matching hours in consecutive weeks. The fixed W1/W0 congestion index uses a sample of only 12 sensors and cannot represent the whole network.","Data source · DCRNN"),
-            "vi":("Phạm vi","Bản đồ ngày bao gồm 207 cảm biến từ 2012-03-01 đến 2012-06-27. Phép so sánh theo đường trong tuần mới nhất nhóm cả 207 cảm biến theo tên đường gần nhất và so sánh tốc độ trung bình ở các khung giờ tương ứng của hai tuần liên tiếp. Chỉ số ùn tắc W1/W0 cố định chỉ dùng mẫu gồm 12 cảm biến, không đại diện cho toàn mạng.","Nguồn · DCRNN")
+            "zh": ("日期和测点范围",
+                   "智能体默认用全部测点在分析窗口内的观测计算 1–10 分拥堵指数。"
+                   "末周道路对比按最近路名将 207 个测点分组，比较数据最后两周同测点、同星期、同小时的配对均速。"
+                   "看板和单日地图展示 2012-03-01 至 2012-06-27 的 207 个测点的观测速度。",
+                   "数据出处 · DCRNN"),
+            "en": ("Coverage",
+                   "By default, the agent calculates a 1–10 congestion index from all sensors in the analysis window. "
+                   "The road comparison groups all 207 sensors by nearest road name and compares mean speeds matched by sensor, weekday and hour across the final two weeks of data. "
+                   "The dashboard and daily maps show observed speeds for 207 sensors from 2012-03-01 to 2012-06-27.",
+                   "Data source · DCRNN"),
+            "vi": ("Độ bao phủ, số lượng cảm biến và số ngày có dữ liệu",
+                   "Theo mặc định, trợ lý tính chỉ số ùn tắc theo thang điểm 1–10 từ dữ liệu của tất cả cảm biến trong khoảng thời gian phân tích. "
+                   "Phép so sánh theo đường nhóm 207 cảm biến theo tên đường gần nhất và so sánh tốc độ trung bình của các cặp cùng cảm biến, cùng thứ và cùng giờ trong hai tuần cuối của bộ dữ liệu. "
+                   "Bảng tổng quan và bản đồ ngày hiển thị tốc độ quan sát của 207 cảm biến từ 2012-03-01 đến 2012-06-27.",
+                   "Nguồn · DCRNN")
         }
     },
     "daymap": {
@@ -106,13 +198,19 @@ NOTES = {
         "href": "/knowledge/source?id=weeks",
         "i18n": {
             "zh": ("周度恶化与绝对拥堵",
-                   "两周按星期和时间槽配对，在共同有观测的槽上计算本周与上周拥堵指数的差再取平均。绝对拥堵单独使用本周的观测均值，两种排名衡量不同的问题。",
+                   "每个测点在 W0 与 W1 按星期和 15 分钟时槽配对。"
+                   "ΔC 是两周均有观测的时槽上拥堵指数之差（W1 减 W0）的平均值。配对覆盖率达到门槛的测点才进入 ΔC 排名。"
+                   "绝对拥堵看 W1 的观测指数均值。末周道路榜另按最近路名分组，比较配对小时均速。",
                    "项目方法 · engine/analytics.py · weekly_deterioration"),
             "en": ("Weekly deterioration and absolute congestion",
-                   "Two weeks are paired by weekday and time slot; on slots with observations in both, the difference in congestion index between this week and last is averaged. Absolute congestion uses this week's observed mean alone; the two rankings answer different questions.",
+                   "Each sensor's readings in W0 and W1 are paired by weekday and 15-minute slot. "
+                   "ΔC averages the congestion index differences (W1 minus W0) over slots observed in both weeks. Only sensors that meet the paired coverage threshold enter the ΔC ranking. "
+                   "Absolute congestion uses the mean observed index in W1. The final-week road ranking groups sensors by nearest road name and compares paired hourly mean speeds.",
                    "Method · engine/analytics.py · weekly_deterioration"),
             "vi": ("Suy giảm theo tuần và ùn tắc tuyệt đối",
-                   "Hai tuần được ghép theo ngày trong tuần và khung giờ; trên các khung có quan sát ở cả hai, hiệu số chỉ số ùn tắc giữa tuần này và tuần trước được lấy trung bình. Ùn tắc tuyệt đối dùng riêng giá trị quan sát trung bình của tuần này; hai bảng xếp hạng trả lời câu hỏi khác nhau.",
+                   "Với mỗi cảm biến, các quan sát trong W0 và W1 được ghép theo thứ và khung 15 phút. "
+                   "ΔC là trung bình chênh lệch chỉ số ùn tắc (W1 trừ W0) ở các khung có dữ liệu trong cả hai tuần. Chỉ các cảm biến đạt ngưỡng độ phủ ghép cặp mới được xếp hạng theo ΔC. "
+                   "Mức ùn tắc tuyệt đối dùng chỉ số trung bình quan sát được trong W1. Bảng xếp hạng đường của tuần cuối nhóm cảm biến theo tên đường gần nhất và so sánh tốc độ trung bình theo từng cặp giờ.",
                    "Phương pháp · engine/analytics.py · weekly_deterioration"),
         },
     },
@@ -155,6 +253,8 @@ _UI = {
     "search_ph": {"zh": "缺测、数据出处、配时", "en": "missing data, data source, signal timing",
                   "vi": "dữ liệu thiếu, nguồn dữ liệu, pha tín hiệu"},
     "search_btn": {"zh": "搜索", "en": "Search", "vi": "Tìm"},
+    "local_btn": {"zh": "本地关键词", "en": "Local keywords", "vi": "Từ khóa cục bộ"},
+    "catalog_unavailable": {"zh": "暂时无法检索，请试用本地关键词。", "en": "Search unavailable. Try local keywords.", "vi": "Tạm thời không thể tìm kiếm. Hãy thử từ khóa cục bộ."},
     "none": {"zh": "没有匹配条目。", "en": "No matching entries.", "vi": "Không có mục phù hợp."},
     "no_source": {
         "zh": "知识库中没有找到足以核实这个问题的来源。",
@@ -174,6 +274,37 @@ _UI = {
 
 from engine.traffic_notes import NOTES as TRAFFIC_NOTES
 NOTES.update(TRAFFIC_NOTES)
+
+NOTES.update({
+    "project": {
+        "terms": "project LangChain LangGraph Pydantic DeepSeek OpenEvals",
+        "href": "https://docs.langchain.com/oss/python/langchain/agents",
+        "i18n": {
+            "zh": ("智能体架构与回答复核", "项目用 LangChain 和 LangGraph 编排问答。DeepSeek 选择工具，Pydantic 核验参数格式，交通工具计算观测结果。OpenEvals 配合模型复核回答，复核仍可能漏错。", "框架文档 · LangChain"),
+            "en": ("Agent architecture and answer review", "This project uses LangChain and LangGraph. DeepSeek selects tools, Pydantic validates argument formats, and traffic tools compute results. Model review with OpenEvals can still miss errors.", "Framework documentation · LangChain"),
+            "vi": ("Kiến trúc và kiểm tra câu trả lời", "Dự án dùng LangChain và LangGraph. DeepSeek chọn công cụ, Pydantic kiểm tra định dạng tham số và các công cụ giao thông tính kết quả. Việc rà soát bằng mô hình qua OpenEvals vẫn có thể bỏ sót lỗi.", "Tài liệu nền tảng · LangChain"),
+        },
+    },
+    "calibration": {
+        "terms": "calibration P5 P95",
+        "href": "/api/info",
+        "i18n": {
+            "zh": ("1–10 分拥堵指数定标与比较周", "用全库 207 个测点、119 天的有效五分钟速度计算共享的 P5 和 P95。两者之间车速越慢分数越高，端点外分别截到 10 分和 1 分。四周是分析记录范围，默认比较其中覆盖率最高的连续两周。", "项目数据范围与定标参数"),
+            "en": ("1–10 congestion index calibration and comparison weeks", "The common P5 and P95 use valid five-minute speeds from all 207 sites over 119 days. Slower quarter-hour speeds score higher, bounded from 1 to 10. Four weeks of analysis records include the two consecutive weeks with the highest coverage.", "Project data coverage and calibration"),
+            "vi": ("Cách tính chỉ số ùn tắc 1–10 và hai tuần so sánh", "P5 và P95 dùng chung được tính từ tốc độ hợp lệ mỗi 5 phút của 207 cảm biến trong 119 ngày. Tốc độ trung bình mỗi 15 phút càng thấp thì điểm càng cao, giới hạn từ 1 đến 10. Bốn tuần phân tích bao gồm hai tuần liên tiếp có độ bao phủ cao nhất.", "Phạm vi dữ liệu và tham số của dự án"),
+        },
+    },
+    "p85": {
+        "terms": "p85",
+        "href": "/knowledge/source?id=p85",
+        "i18n": {
+            "zh": ("P85 参考速度与相对降速率预测", "预测回测以每个测点前 60 天有效刻钟均速的第 85 百分位近似畅通速度，避开测试期。60 天是项目选择。相对降速率表示比该参考速度慢了百分之多少，最低为零。均速和降速率分别建模，结果可能不完全对应。", "项目预测接口"),
+            "en": ("P85 reference speed and relative slowdown forecast", "The backtest uses each site's 85th percentile of valid quarter-hour speeds over the first 60 days as a free-flow proxy. This project choice excludes the test period. Slowdown is the percentage below that reference, floored at zero. Separate models for speed and slowdown need not agree exactly.", "Project forecast interface"),
+            "vi": ("Tốc độ tham chiếu P85 và dự báo mức giảm tốc tương đối", "Dự án lấy phân vị thứ 85 của tốc độ trung bình 15 phút hợp lệ trong 60 ngày đầu tại từng cảm biến để ước tính tốc độ khi đường thông thoáng. Khoảng này không gồm kỳ kiểm định. Mức giảm là phần trăm thấp hơn tốc độ tham chiếu, tối thiểu bằng 0. Hai mô hình riêng cho tốc độ và mức giảm có thể cho kết quả khác nhau.", "Giao diện dự báo của dự án"),
+        },
+    },
+})
+
 
 # This method belongs to a computed result. Keep the indexed literature
 # collection and its digest independent of the user's active result.
@@ -248,7 +379,9 @@ def source(key):
             "source": "图谱候选方案，非编号措施库条目，未验证",
         }
         return json.dumps([*measures.MEASURES, shift], ensure_ascii=False, indent=2)
-    fn = {"roads": hourly_speed.road_groups, "weeks": analytics.weekly_deterioration}.get(key)
+    from engine.forecast import tree_backtest
+    fn = {"roads": hourly_speed.road_groups, "weeks": analytics.weekly_deterioration,
+          "p85": tree_backtest}.get(key)
     return inspect.getsource(fn) if fn else None
 
 
@@ -319,7 +452,7 @@ def _domain_match(q):
 def lookup_terms(question):
     from engine.retrieval import named_topics
 
-    q = question.strip()
+    q = unicodedata.normalize('NFC', question).strip()
     for pattern in (_REQUEST, _REQUEST_EN):
         match = pattern.match(q)
         if match:
@@ -524,7 +657,8 @@ def _answer(question, lang, last, llm, previous_sources, contextual, quotation=F
         terms = question.strip()
     if terms is None:
         return None
-    explicit=bool(_REQUEST.match(question.strip()) or _REQUEST_EN.match(question.strip()))
+    request = unicodedata.normalize("NFC", question).strip()
+    explicit = bool(_REQUEST.match(request) or _REQUEST_EN.match(request))
     last = {} if quotation else (last or {})
     if not quotation and grounded.is_comparison(terms) and (
         _REFERENCE.search(terms) or previous_sources or len(named_topics(terms[:420])) >= 2
@@ -651,21 +785,25 @@ def _answer(question, lang, last, llm, previous_sources, contextual, quotation=F
     return _response(terms, lang, context, llm, hits, [row["key"] for row in hits])
 
 
-def _lang_switcher(lang, q):
+def _lang_switcher(lang, q, keys=None):
     """三语切换：保留当前搜索词，切换即改 URL ?lang=。"""
     parts = []
     for code, label in (("zh", "中"), ("en", "EN"), ("vi", "VI")):
         on = " on" if code == lang else ""
         query = "?lang=" + code + ("&q=" + quote(q) if q else "")
+        if keys is not None:
+            query += "&" + urlencode({"topic": keys or [""]}, doseq=True)
         parts.append(f'<button type="button" class="langsw-btn{on}" '
                      f'onclick="location.href=\'/knowledge{query}\'">{label}</button>')
     return '<div class="langsw">' + "".join(parts) + "</div>"
 
 
-def page(q, lang="zh"):
+def page(q, lang="zh", *, keys=None, semantic=False, unavailable=False):
     lang = norm_lang(lang)
     cards = []
-    for key in search(q):
+    if keys is not None:
+        keys = list(dict.fromkeys(k for k in keys if k in NOTES))
+    for key in ([] if unavailable else search(q) if keys is None else keys):
         title, body, label = _text(NOTES[key], lang)
         href = NOTES[key]["href"]
         if href.startswith("/knowledge"):
@@ -674,7 +812,8 @@ def page(q, lang="zh"):
         cards.append(f'<article id="{key}"><h2>{escape(title)}</h2><p>{escape(body)}</p>'
                      f'<a href="{escape(href)}">{escape(label)} ↗</a></article>')
     html_lang = {"zh": "zh-CN", "en": "en", "vi": "vi"}[lang]
-    sw = _lang_switcher(lang, q)
+    sw = _lang_switcher(lang, q, keys)
+    submit = f'<button formmethod="post">{escape(ui("search_btn", lang))} · DeepSeek</button>' if semantic else ""
     return f"""<!doctype html><html lang="{html_lang}"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>{escape(ui('title', lang))}</title><link rel="stylesheet" href="/site.css"><style>
 body{{margin:0;color:#202c36;font:16px/1.65 system-ui,sans-serif;background:#f8fafb}}
@@ -685,5 +824,5 @@ article:target{{border-color:#af2337}}h2{{font-size:19px;margin:0}}a{{color:#922
 <main>{sw}<a href="/?lang={lang}">{escape(ui('back', lang))}</a><h1>{escape(ui('title', lang))}</h1>
 <form method="get" action="/knowledge"><input type="hidden" name="lang" value="{lang}">
 <label for="q">{escape(ui('search_label', lang))}</label>
-<input id="q" name="q" value="{escape(q, quote=True)}" placeholder="{escape(ui('search_ph', lang), quote=True)}"><button>{escape(ui('search_btn', lang))}</button></form>
-{''.join(cards) or '<p>'+escape(ui('none', lang))+'</p>'}<a href="/knowledge?lang={lang}">{escape(ui('all', lang))}</a></main></html>"""
+<input id="q" name="q" maxlength="420" value="{escape(q, quote=True)}" placeholder="{escape(ui('search_ph', lang), quote=True)}">{submit}<button>{escape(ui('local_btn' if semantic else 'search_btn', lang))}</button></form>
+{''.join(cards) or '<p>'+escape(ui('catalog_unavailable' if unavailable else 'none', lang))+'</p>'}<a href="/knowledge?lang={lang}">{escape(ui('all', lang))}</a></main></html>"""

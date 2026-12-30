@@ -55,7 +55,7 @@ def day_layer(day):
 
 def hourly_summary(day, members=None, sensor=None):
     """Pool valid samples, including zero-count rows to preserve gaps."""
-    sql = """SELECT hour, SUM(total), SUM(n), COUNT(*) FROM speeds WHERE day=?"""
+    sql = """SELECT hour, SUM(total), SUM(n), COUNT(*), COUNT(NULLIF(n,0)) FROM speeds WHERE day=?"""
     args = [day]
     if members:
         sql += " AND sensor IN (" + ",".join("?" for _ in members) + ")"
@@ -64,8 +64,8 @@ def hourly_summary(day, members=None, sensor=None):
         sql += " AND sensor=?"
         args.append(sensor)
     with closing(connection()) as db:
-        return [dict(hour=h,total=total,n_valid=n,sensors=size,mean=total/n if n else None)
-                for h,total,n,size in db.execute(sql+" GROUP BY hour ORDER BY hour",args)]
+        return [dict(hour=h,total=total,n_valid=n,sensors=size,reporting_sensors=reporting,mean=total/n if n else None)
+                for h,total,n,size,reporting in db.execute(sql+" GROUP BY hour ORDER BY hour",args)]
 
 
 def slowest_road_label(day, groups):

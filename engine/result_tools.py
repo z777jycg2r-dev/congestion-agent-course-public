@@ -72,7 +72,7 @@ def project(last):
             continue
         items = []
         for x in rows:
-            number = x.get(value)
+            number = x.get("mean_unrounded", x.get(value))
             if type(number) not in (float, int) or not Decimal(str(number)).is_finite():
                 number = None
             label = f"{x[identity]:02d}:00" if key == "hours" else str(x[identity])

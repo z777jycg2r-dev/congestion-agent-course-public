@@ -47,7 +47,7 @@ def _ds_scope(res, lang, question):
             ability_tail="可做道路时段分析。",
             chicago="另有芝加哥数据：事故与施工许可按条件统计、筛选与地图标注；另有 %s 单日速度切片。",
             chicago_off="芝加哥旁路当前不可用，我不声称能查询。",
-            bound="边界：两地都是静态历史数据，不是实时路况；结论只代表这个传感器抽样。",
+            bound="边界：两地都是静态历史数据，不是实时路况；结论仅适用于有观测的测点和时段。",
         ),
         "en": dict(
             scope="Current data range:", ability="Current dataset:",
@@ -58,7 +58,7 @@ def _ds_scope(res, lang, question):
                     "counted and mapped; a single-day speed slice for %s is included.",
             chicago_off="The Chicago sidecar is currently unavailable; I make no claim about it.",
             bound="Limit: both are static historical data, not live traffic; results represent "
-                  "this sensor sample only.",
+                  "only the sensors and times observed.",
         ),
         "vi": dict(
             scope="Phạm vi dữ liệu hiện tại:", ability="Bộ dữ liệu hiện tại:",
@@ -69,7 +69,7 @@ def _ds_scope(res, lang, question):
                     "thống kê và hiển thị bản đồ; có thêm một lát cắt tốc độ ngày %s.",
             chicago_off="Hiện không truy cập được dữ liệu Chicago; tôi không khẳng định gì về dữ liệu này.",
             bound="Giới hạn: cả hai đều là dữ liệu lịch sử tĩnh, không phải giao thông thời gian thực; "
-                  "kết quả chỉ đại diện cho mẫu cảm biến này.",
+                  "kết quả chỉ đại diện cho các cảm biến và thời điểm có dữ liệu.",
         ),
     }
     t = T[lang]

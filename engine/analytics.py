@@ -12,6 +12,9 @@
 
 import math
 from collections import defaultdict
+from operator import attrgetter
+
+from more_itertools import map_reduce, unique_everseen
 
 from engine.schema import index_band
 from engine.time_utils import (get_windows, possible_slots, to_shanghai,
@@ -76,7 +79,7 @@ def _median(vals):
 
 
 def _mad(vals):
-    """中位数绝对偏差（MAD）。"""
+    """相对中位数的绝对偏差取算术平均。"""
     if not vals:
         return 0.0
     med = _median(vals)
@@ -95,23 +98,23 @@ def weekly_deterioration(dataset, cov_threshold=0.8):
 
     per_road = {}
     agg = {}  # rid -> (a1, a0, valid_keys)，供稳定性重算
-    for rid, rname in _road_list(dataset):
-        recs = [r for r in dataset.records if r.road_id == rid]
+    for rid, recs in map_reduce(dataset.records, attrgetter("road_id")).items():
+        rname = recs[0].road_name
         a1 = _aggregate(recs, *windows["W1"], slot)
         a0 = _aggregate(recs, *windows["W0"], slot)
         valid_keys = set(a1) & set(a0)
         coverage = len(valid_keys) / total
 
+        # 单周按本周有效槽，变化值仅使用交集。
+        mean_c_w0 = _mean([_mean(values) for values in a0.values()]) if a0 else None
+        mean_c_w1 = _mean([_mean(values) for values in a1.values()]) if a1 else None
         if not valid_keys:
             per_road[rid] = _empty_road(rid, rname, coverage, total)
+            per_road[rid].update(mean_c_w0=mean_c_w0, mean_c_w1=mean_c_w1,
+                                 band_w1=index_band(mean_c_w1) if a1 else "n/a")
             continue
 
         delta_c = _delta_c(a1, a0, valid_keys)
-
-        # 绝对拥堵（W1 全部观测均值）
-        c_w1_all = [r.congestion_index for r in recs
-                    if windows["W1"][0] <= to_shanghai(r.timestamp) <= windows["W1"][1]]
-        mean_c_w1 = _mean(c_w1_all)
 
         # 速度相对下降 D(r)（仅在基准速度>0 且覆盖足够时）
         v1 = [r.speed for r in recs
@@ -127,16 +130,18 @@ def weekly_deterioration(dataset, cov_threshold=0.8):
 
         per_road[rid] = {
             "road_id": rid, "road_name": rname,
-            "delta_c": round(delta_c, 4),
+            "delta_c": delta_c,
             "n_valid_pairs": len(valid_keys),
             "coverage": round(coverage, 4),
-            "mean_c_w1": round(mean_c_w1, 3),
-            "mean_c_w0": round(_mean([_mean(a0[k]) for k in valid_keys]), 3),
+            "mean_c_w1": mean_c_w1,
+            "paired_w1": _mean([_mean(a1[k]) for k in valid_keys]),
+            "mean_c_w0": mean_c_w0,
+            "paired_w0": _mean([_mean(a0[k]) for k in valid_keys]),
             "mean_speed_w1": round(_mean(v1), 2) if v1 else None,
             "mean_speed_w0": round(_mean(v0), 2) if v0 else None,
             "D_speed": round(d_r, 4) if d_r is not None else None,
             "passes_cov": coverage >= cov_threshold,
-            "band_w1": index_band(mean_c_w1) if c_w1_all else "n/a",
+            "band_w1": index_band(mean_c_w1),
         }
         agg[rid] = (a1, a0, valid_keys)
 
@@ -198,18 +203,15 @@ def _rank_stability(agg, seed=7):
 
 
 def _road_list(dataset):
-    seen = []
-    for r in dataset.records:
-        if not any(s[0] == r.road_id for s in seen):
-            seen.append((r.road_id, r.road_name))
-    return seen
+    return [(r.road_id, r.road_name) for r in
+            unique_everseen(dataset.records, key=attrgetter("road_id"))]
 
 
 def _empty_road(rid, rname, coverage, total):
     return {
         "road_id": rid, "road_name": rname, "delta_c": None,
         "n_valid_pairs": 0, "coverage": round(coverage, 4),
-        "mean_c_w1": None, "mean_c_w0": None,
+        "mean_c_w1": None, "mean_c_w0": None, "paired_w1": None, "paired_w0": None,
         "mean_speed_w1": None, "mean_speed_w0": None, "D_speed": None,
         "passes_cov": coverage >= 0.8, "band_w1": "n/a",
     }
@@ -286,7 +288,7 @@ def road_hour_heatmap(dataset, window="W1", top_n=6):
         for h in range(24):
             vals = by_cell.get((rid, h))
             if vals:
-                mean = round(sum(vals) / len(vals), 3)
+                mean = sum(vals) / len(vals)
                 row.append({"hour": h, "mean": mean, "n": len(vals),
                             "band": index_band(mean)})
                 observed.append(mean)
@@ -343,7 +345,7 @@ def road_hour_heatmap(dataset, window="W1", top_n=6):
 
 
 def _robust_threshold(vals, k=3.5):
-    """稳健阈值 = median + k * 1.4826 * MAD（对离群不敏感）。"""
+    """项目阈值尺度沿用相对中位数的平均绝对偏差。"""
     if not vals:
         return float("inf")
     s = sorted(vals)
@@ -356,9 +358,8 @@ def _robust_threshold(vals, k=3.5):
 def detect_anomalies(dataset, road_id, k=3.5, min_samples=4):
     """异常识别（项目工作阈值，非官方等级）。
 
-    阈值在 W0（训练/验证窗口）上按 (星期, 时间槽) 拟合稳健阈值
-    median + k·1.4826·MAD；某槽样本 < min_samples 时回退到该道路 W0
-    的池化稳健阈值，并标注「低样本」。W1 上超出阈值者记为异常。
+    W1 同小时中位数 + k × 1.4826 × W0 同小时相对中位数的平均绝对偏差。
+    样本不足时沿用该测点的全时段估计。
     参考时段太少时只报告观察，不声称统计显著。
     """
     windows = get_windows(dataset.cutoff)
@@ -368,7 +369,7 @@ def detect_anomalies(dataset, road_id, k=3.5, min_samples=4):
     # W0 拟合：报告要求「同星期及同时段」，但本演示仅 1 周 W0 历史，
     # 每个 (星期,时间槽) 仅 1 个日值，不足以拟合严格阈值。采用忠实折中：
     # 按「同时段(小时)」跨星期池化（每时段多个日值），保留日内节律。
-    # 阈值刻度（median + k·1.4826·MAD）取自 W0 的离散度，但中心对齐到
+    # 阈值刻度取自 W0 的离散度，中心对齐到
     # W1 同时段的 median，以剔除 W1 相对 W0 的整体趋势（趋势由 ΔC 捕获），
     # 只保留真正的突变/尖峰，避免把渐进恶化误报为异常。
     w0_hourly = defaultdict(list)
@@ -381,7 +382,8 @@ def detect_anomalies(dataset, road_id, k=3.5, min_samples=4):
             w1_hourly[ts.hour].append(r.congestion_index)
     # 池化回退（某小时样本不足时）
     pooled = [x for v in w0_hourly.values() for x in v]
-    pooled_scale = k * 1.4826 * _mad(pooled) if pooled else 0
+    factor = 1.4826
+    pooled_scale = k * factor * _mad(pooled) if pooled else 0
     pooled_w1_med = _median([x for v in w1_hourly.values() for x in v]) if w1_hourly else 0
     thr = {}
     low_sample_slots = 0
@@ -391,7 +393,7 @@ def detect_anomalies(dataset, road_id, k=3.5, min_samples=4):
             thr[h] = (pooled_w1_med + pooled_scale, True)
             low_sample_slots += 1
         else:
-            scale = k * 1.4826 * _mad(w0v)
+            scale = k * factor * _mad(w0v)
             thr[h] = (_median(w1v) + scale, False)
 
     # W1 检测
@@ -419,8 +421,10 @@ def detect_anomalies(dataset, road_id, k=3.5, min_samples=4):
         "n_anomalies": len(anomalies),
         "anomaly_rate": round(len(anomalies) / n_w1, 4) if n_w1 else None,
         "examples": anomalies[:5],
-        "note": ("项目工作阈值（非官方等级）：W0 离散度定刻度、W1 同时段 median 定中心，"
-                 "已剔趋势只留突变；历史仅 1 周，放宽『同星期』。参考时段少，仅报告观察，不声称显著。"),
+        "note": (f"项目工作阈值（非官方等级）为 W1 同小时中位数 + {k} × {factor} × "
+                 "W0 同小时相对其中位数的平均绝对偏差。只计 W1 指数严格高于上界的时段。"
+                 f"任一周该小时少于 {min_samples} 个样本时，使用该测点各周全时段估计。"
+                 "参考时段少，仅报告观察，不声称显著。"),
     }
 
 

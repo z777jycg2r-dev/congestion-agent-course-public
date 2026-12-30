@@ -285,11 +285,11 @@ body{margin:0;background:#f6f8fa;color:var(--deep);font:15px/1.5 system-ui,-appl
     ],
     foldNav:['相关页面','Related pages','Trang liên quan'],
     navAgent:['智能体问答','Agent Q&A','Hỏi đáp'],navData:['数据视图','Data view','Chế độ dữ liệu'],navMap:['交互地图','Interactive map','Bản đồ tương tác'],
-    navRec:['跨日时段','Cross-day patterns','Khung giờ liên ngày'],navMaps:['洛杉矶路段地图','LA road map','Bản đồ đường LA'],navDataNotes:['数据说明','Data guide','Hướng dẫn dữ liệu'],
+    navRec:['跨日时段','Cross-day patterns','Khung giờ liên ngày'],navMaps:['洛杉矶测点地图','Los Angeles sensor map','Bản đồ cảm biến Los Angeles'],navDataNotes:['数据说明','Data guide','Hướng dẫn dữ liệu'],
     version:['数据版本','Data version','Phiên bản'],range:['数据范围','Scope','Phạm vi'],slots:['个 5 分钟时段','five-minute intervals','khoảng 5 phút'],
     validRule:['仅计有限正数，缺测不插值。','Only finite positive readings count. Missing values are not interpolated.','Chỉ tính giá trị dương hữu hạn. Không nội suy dữ liệu thiếu.'],
     availabilityNote:['发布数据中的有效观测数 ÷ 预期观测数','Valid readings in the published data divided by expected readings','Số mẫu hợp lệ đã công bố chia cho số mẫu dự kiến'],
-    comparison:['全网与 12 个测点的抽样统计分母不同，不宜直接比较。','Network figures and the 12-sensor sample use different denominators. Avoid direct comparisons.','Số liệu toàn mạng và mẫu 12 cảm biến có mẫu số khác nhau, không nên so sánh trực tiếp.'],
+    comparison:['看板统计实测车速，周榜比较配对时段的拥堵指数。','The dashboard shows measured speeds. Weekly rankings compare paired congestion scores.','Bảng điều khiển hiển thị tốc độ đo được. Bảng xếp hạng tuần so sánh chỉ số ùn tắc theo các khung giờ ghép cặp.'],
     unit:['速度单位','Speed unit','Đơn vị'],rule:['有效性','Validity','Điều kiện hợp lệ'],zone:['时区','Time zone','Múi giờ'],
     notes:['可比范围','Comparability','Phạm vi so sánh'],cause:['成因','Causes','Nguyên nhân']
   };
@@ -310,7 +310,7 @@ body{margin:0;background:#f6f8fa;color:var(--deep);font:15px/1.5 system-ui,-appl
   // The standalone file also works when the server has not inserted the shared header.
   if(!document.querySelector('.langsw')){
     document.querySelector('.heading').insertAdjacentHTML('beforeend',
-      '<div class="flat-lang langsw" id="langsw"><button class="btn" data-lang="zh">中</button><button class="btn" data-lang="en">EN</button><button class="btn" data-lang="vi">VI</button></div>');
+      '<div class="flat-lang langsw" id="langsw"><button class="btn" data-lang="zh">ZH</button><button class="btn" data-lang="en">EN</button><button class="btn" data-lang="vi">VI</button></div>');
   }
   let status='loading', warning='', linkedWindow=false, fullDate, tickDate;
   let CUR=null, DAILY=null, SEL=null, WIN={i0:0,i1:0,mode:'all'};
@@ -328,7 +328,7 @@ body{margin:0;background:#f6f8fa;color:var(--deep);font:15px/1.5 system-ui,-appl
       b.classList.toggle('on',on);
       b.setAttribute('aria-pressed',String(on));
     });
-    if(window.i18next) document.querySelectorAll('.sitemap a').forEach(link=>{
+    document.querySelectorAll('.sitemap a').forEach(link=>{
       const target=new URL(link.href);
       target.searchParams.set('lang',LANG);
       link.href=target.pathname+target.search;
@@ -342,7 +342,12 @@ body{margin:0;background:#f6f8fa;color:var(--deep);font:15px/1.5 system-ui,-appl
     document.querySelectorAll('.langsw [data-lang]').forEach(b=>b.onclick=()=>{
       if(!languages.includes(b.dataset.lang))return;
       LANG=b.dataset.lang;
-      try{localStorage.setItem('congLang',LANG)}catch(e){}
+      try{
+        localStorage.setItem('congLang',LANG);
+        const here=new URL(location.href);
+        here.searchParams.set('lang',LANG);
+        history.replaceState(history.state,'',here);
+      }catch(e){}
       translate();
     });
     window.addEventListener('storage',e=>{
@@ -455,7 +460,7 @@ body{margin:0;background:#f6f8fa;color:var(--deep);font:15px/1.5 system-ui,-appl
     link.hidden=!count;
     link.href=single ? '/la-real-map?observation='+day+'&sensor='+encodeURIComponent(sensor)
                      : '/la-map?sensor='+encodeURIComponent(sensor)+'&date='+day+'&date_to='+DAILY.days[WIN.i1];
-    if(window.i18next) link.href+='&lang='+LANG;
+    link.href+='&lang='+LANG;
     $('sdMapNote').textContent=T(count?(single?'sdSingle':'sdMapNote'):'noData');
     $('sensorDetail').hidden=false;
     drawTrend('sdLine',DAILY.days.map((label,i)=>{
@@ -557,6 +562,7 @@ body{margin:0;background:#f6f8fa;color:var(--deep);font:15px/1.5 system-ui,-appl
     svg.setAttribute('aria-label',T(daily?'dailyTitle':sensor?'sdTrend':'hourTitle'));
     svg.setAttribute('role',daily?'slider':'img');
     tip.hidden=true;
+    tip.textContent='';
     const values=rows.map(r=>r.mean).filter(Number.isFinite);
     if(!values.length){
       svg.innerHTML='<text x="50%" y="50%" text-anchor="middle">'+T('noData')+'</text>';

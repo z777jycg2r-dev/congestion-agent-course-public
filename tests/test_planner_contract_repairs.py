@@ -1,6 +1,6 @@
 """Offline protocol checks. Model proposals are inert data."""
 from copy import deepcopy
-from io import BytesIO
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -225,7 +225,7 @@ def completion(content, finish="stop"):
 def test_calendar_schema_survives_http_fallback(offline_client, status, payload, valid):
     client = offline_client
     client._typed = Mock()
-    invoke = client._typed.with_structured_output.return_value.invoke
+    invoke = client._typed.chat.completions.create
     invoke.side_effect = RuntimeError(f"offline HTTP {status}")
     create = client._sdk.with_options.return_value.chat.completions.create
     create.return_value = completion(payload)
@@ -263,7 +263,7 @@ def test_plain_json_requires_stop_even_after_fallback(offline_client, finish, fa
     create.return_value = completion('{"op":"parent","quote":"week"}', finish)
     if fallback:
         client._typed = Mock()
-        client._typed.with_structured_output.return_value.invoke.side_effect = RuntimeError("HTTP 422")
+        client._typed.chat.completions.create.side_effect = RuntimeError("HTTP 422")
     with pytest.raises(ValueError):
         client.chat_json([], schema=task_control.CalendarScope)
     assert create.call_count == 1
@@ -274,10 +274,10 @@ def test_strict_tool_finish_is_distinct_from_text(offline_client, finish):
     client = offline_client
     client._typed = Mock()
     value = task_control.CalendarScope(op="parent", quote="both weeks")
-    raw = SimpleNamespace(response_metadata={"finish_reason": finish},
-                          tool_calls=[{"args": value.model_dump()}], invalid_tool_calls=[])
-    client._typed.with_structured_output.return_value.invoke.return_value = dict(
-        raw=raw, parsed=value, parsing_error=None)
+    call = SimpleNamespace(type="function", function=SimpleNamespace(
+        name=type(value).__name__, arguments=value.model_dump_json()))
+    client._typed.chat.completions.create.return_value = SimpleNamespace(choices=[
+        SimpleNamespace(finish_reason=finish, message=SimpleNamespace(tool_calls=[call]))])
     if finish == "tool_calls":
         assert client.chat_json([], schema=type(value)) == value.model_dump()
     else:
@@ -294,26 +294,72 @@ def test_nonfinite_structured_argument_cannot_turn_into_null(offline_client):
 
     client = offline_client
     client._typed = Mock()
-    value = Reading(mph=float("inf"))
-    raw = SimpleNamespace(response_metadata={"finish_reason": "tool_calls"},
-                          tool_calls=[{"args": value.model_dump()}], invalid_tool_calls=[])
-    client._typed.with_structured_output.return_value.invoke.return_value = dict(
-        raw=raw, parsed=value, parsing_error=None)
+    call = SimpleNamespace(type="function", function=SimpleNamespace(
+        name="Reading", arguments='{"mph":1e999}'))
+    client._typed.chat.completions.create.return_value = SimpleNamespace(choices=[
+        SimpleNamespace(finish_reason="tool_calls", message=SimpleNamespace(tool_calls=[call]))])
     with pytest.raises(ValueError):
         client.chat_json([], schema=Reading)
 
 
-def test_legacy_json_transport_requires_stop(offline_client, monkeypatch):
-    offline_client._sdk = None
-    urlopen = Mock(side_effect=[
-        BytesIO(b'{"choices":[{"message":{"content":"{}"}}]}'),
-        BytesIO(b'{"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]}'),
+def test_sdk_transport_requires_stop(offline_client):
+    import httpx
+    from openai import OpenAI
+    respond = Mock(side_effect=[
+        httpx.Response(200, json={"choices":[{"message":{"content":"{}"}}]}),
+        httpx.Response(200, json={"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]}),
     ])
-    monkeypatch.setattr("engine.llm_client.urllib.request.urlopen", urlopen)
-    with pytest.raises(ValueError):
-        offline_client.chat_json([])
-    urlopen.assert_called_once()
-    assert offline_client.chat_json([]) == {}
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        offline_client._sdk = OpenAI(api_key="offline", base_url="https://offline.invalid", http_client=client)
+        with pytest.raises(ValueError):
+            offline_client.chat_json([])
+        respond.assert_called_once()
+        assert offline_client.chat_json([]) == {}
+        assert respond.call_count == 2
+
+
+def test_env_reader_keeps_literal_values_and_process_precedence(tmp_path, monkeypatch):
+    from engine.llm_client import _load_env
+    config = tmp_path / "sample.env"
+    config.write_text('export LLM_MODEL="file"\nLLM_API_KEY="a=b#c${HOME}"\n', encoding="utf-8-sig")
+    monkeypatch.setenv("SJTU_ENV_FILE", str(config))
+    monkeypatch.setenv("LLM_MODEL", "process")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    assert _load_env()["LLM_MODEL"] == "process"
+    assert _load_env()["LLM_API_KEY"] == "a=b#c${HOME}"
+
+
+@pytest.mark.parametrize("action", ["export_chat", "open_map", "open_dashboard"])
+def test_ambiguous_permissions_never_grant_an_action(offline_client, action):
+    from engine import action_plan
+    import httpx
+    from openai import OpenAI
+    schema = action_plan.VIEW_GRANTS[action]
+    ambiguous = '{"grant":"none","grant":"' + action + '"}'
+    create = offline_client._sdk.with_options.return_value.chat.completions.create
+    create.return_value = completion(ambiguous)
+    assert not action_plan.authorized(offline_client, "Open it", action)
+    create.assert_called_once()
+    valid = schema(grant=action).model_dump_json()
+    responses = []
+    for name, count, args in [(schema.__name__, 1, ambiguous), ("wrong", 1, valid),
+                              (schema.__name__, 2, valid), (schema.__name__, 1, valid)]:
+        calls = [dict(type="function", id=str(i), function=dict(name=name, arguments=args))
+                 for i in range(count)]
+        responses.append(httpx.Response(200, json={"choices":[{"finish_reason":"tool_calls",
+            "message":{"role":"assistant","content":None,"tool_calls":calls}}]}))
+    respond = Mock(side_effect=responses)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        offline_client._typed = OpenAI(api_key="offline", base_url="https://offline.invalid",
+                                      http_client=client, max_retries=0)
+        assert [action_plan.authorized(offline_client, "Open it", action)
+                for _ in responses] == [False, False, False, True]
+    assert respond.call_count == 4
+    request = json.loads(respond.call_args.args[0].content)
+    assert request["tool_choice"]["function"]["name"] == schema.__name__
+    assert request["tools"][0]["function"]["strict"] is True
+    assert request["parallel_tool_calls"] is False
+    create.assert_called_once()
 
 
 def test_untyped_json_and_free_text_have_distinct_finish_contracts(offline_client, monkeypatch):

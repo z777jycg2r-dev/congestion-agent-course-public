@@ -128,7 +128,7 @@ def test_review_quote_repairs_supported_commentary_and_rechecks_fixed_evidence()
     assert proposal == {"intent_type": "knowledge", "content_source": "quotation"}
     keys = ["daymap", "coverage"]
     quotes = ["红圈表示查询范围内的最低小时均速点，仅在命中时段出现。",
-              "最新道路周对比将这 207 个测点按近邻路名分组，比较相邻两周配对时段的均速。"]
+              "末周道路对比按最近路名将 207 个测点分组，比较数据最后两周同测点、同星期、同小时的配对均速。"]
     comment = "这句不准确，因为红圈只标出查询范围内的最低小时均速点，而周对比是按近邻路名分组比较相邻两周配对时段的均速，不能据此判断哪儿比上周降得最多。"
     replacement = "洛杉矶单日地图的红圈仅标出查询范围内小时均速最低的测点，无法据此判断哪条道路比上周降速最多。"
     model = Mock(supports_strict=False)

@@ -33,9 +33,9 @@ LABELS = {
         "Tra tốc độ và độ phủ của cảm biến",
     ),
     "compare_periods": (
-        "比较两周的拥堵变化",
-        "Compare congestion across two weeks",
-        "So sánh ùn tắc giữa hai tuần",
+        "比较测点在固定两周的拥堵指数变化",
+        "Compare sensor congestion indices across two fixed weeks",
+        "So sánh chỉ số ùn tắc của từng cảm biến giữa hai tuần cố định",
     ),
     "analyze_time_slots": (
         "找出拥堵高峰时段",
@@ -175,9 +175,9 @@ def capability_answer(state, plan, fmt, revision):
         "static_historical": True,
         "capability_scopes": {
             "full_207_observed_speed": ["dashboard_stats", "单日实测地图"],
-            "full_207_locations_with_sample_calibration": ["visualize_map"],
-            "sample_12_congestion_index": [
-                "周度变化、峰值时段、低速异常、预测基线、热力图和单日指数曲线"
+            "sensor_index_map": ["visualize_map"],
+            "sensor_congestion_index": [
+                "固定窗口的测点拥堵指数（1–10 分）、周度变化（配对覆盖率 ≥80%）、峰值时段、低速异常、预测基线、热力图和单日指数曲线"
             ],
         },
     }
@@ -220,9 +220,9 @@ def capability_answer(state, plan, fmt, revision):
             rows.append(
                 local(
                     lang,
-                    f"周度对比与拥堵指数 · {span} · {roads} 个抽样测点",
-                    f"Weekly comparisons and congestion index · {span} · {roads} sampled sensors",
-                    f"So sánh theo tuần và chỉ số ùn tắc · {span} · {roads} cảm biến mẫu",
+                    f"固定窗口的拥堵指数（1–10 分） · {span} · {roads} 个测点，W1 与 W0 的指数变化排名要求配对覆盖率 ≥80%",
+                    f"Fixed-window congestion index (1–10) · {span} · {roads} sensors. The W1 vs W0 index change ranking requires at least 80% paired coverage",
+                    f"Chỉ số ùn tắc trong khoảng cố định (1–10 điểm) · {span} · {roads} cảm biến. Bảng xếp hạng thay đổi chỉ số giữa W1 và W0 yêu cầu độ phủ ghép cặp từ 80% trở lên",
                 )
             )
         if rows:
@@ -339,7 +339,7 @@ def review(text, state, plan, fmt, source, scope=None):
             focus = set(scope.get("focus_tools") or ())
             sources = scope["capability_scopes"]
             dashboard = set(sources["full_207_observed_speed"])
-            maps = set(sources["full_207_locations_with_sample_calibration"])
+            maps = set(sources["sensor_index_map"])
             sampled = focus - dashboard - maps
             counts = set()
             sensors = (state.get("product") or {}).get("forecast_sensors")

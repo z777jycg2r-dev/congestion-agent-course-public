@@ -33,23 +33,24 @@ def ask(ds):
 
 def test_index_recall(ask):
     x = ask("W1 指数前三", op="query", change={"metric": "w1", "limit": 3})
-    assert [r["sensor"] for r in x["result"]["items"]] == ["717804", "717462", "716958"]
+    assert [r["sensor"] for r in x["result"]["items"]] == ["771667", "771673", "716955"]
     gap = ask(
         "二三差值四位",
         op="gap",
         positions=[2, 3],
         layout={"style": "value", "digits": 4},
     )
-    assert gap["answer"] == "0.0110"
+    # HDF5 W1 slot totals in thousandths of a point. Subtract before formatting.
+    assert gap["answer"] == f"{5728763 / 672000 - 2380741 / 332500:.4f}"
     a = ask("改看恶化前三", op="edit", change={"metric": "delta"})
-    assert a["result"]["items"][0]["sensor"] == "717462"
+    assert a["result"]["items"][0]["sensor"] == "718045"
     b = ask("它缺了哪个槽", op="explain")
-    assert "2012-05-05 09:45" in b["answer"]
+    assert "2012-05-13 22:15" in b["answer"]
     full = ask("只看配对完整的", op="edit", change={"complete_pairs": True})
-    assert full["result"]["eligible"] == 7
+    assert full["result"]["eligible"] == 118
     items = full["result"]["items"]
     assert all(r["pairs"] == 672 for r in items)
-    assert [r["sensor"] for r in items] == ["716958", "717804", "773062"]
+    assert [r["sensor"] for r in items] == ["772178", "717458", "764794"]
     back = ask(
         "最开始的前三名",
         op="read",
@@ -63,9 +64,9 @@ def test_index_recall(ask):
     assert back["answer"].splitlines() == [
         "| 编号 | 指数 |",
         "| --- | --- |",
-        "| 717804 | 4.292 |",
-        "| 717462 | 3.953 |",
-        "| 716958 | 3.942 |",
+        "| 771667 | 8.892 |",
+        "| 771673 | 8.525 |",
+        "| 716955 | 7.160 |",
     ]
 
 
@@ -75,9 +76,9 @@ def test_weekday_hour(ask):
         op="query",
         change={"metric": "w1", "hours": [17, 18], "weekdays": list(range(5))},
     )
-    assert x["result"]["items"][0]["sensor"] == "717462"
+    assert x["result"]["items"][0]["sensor"] == "716942"
     y = ask("周末", op="edit", change={"weekdays": [5, 6]})
-    assert y["result"]["items"][0]["sensor"] == "717804"
+    assert y["result"]["items"][0]["sensor"] == "771667"
 
 
 @pytest.mark.parametrize("prefix", ["", "不打开地图，也不要跳页面。"])
@@ -199,7 +200,7 @@ def test_clock_tokens(ask):
         op="query",
         change={"metric": "w1", "weekdays": list(range(5)), "hours": [17, 18]},
     )
-    assert "717462" in two["answer"]
+    assert "716942" in two["answer"]
     three = ask(
         "5月12日08:15-09:30的平均速度",
         op="query",
@@ -363,14 +364,14 @@ def test_row_key(ask):
         positions=[1],
         layout={"style": "value", "columns": ["w1"]},
     )
-    assert "717804" in d["answer"]
+    assert "771667" in d["answer"]
     e = ask(
         "只给数值",
         op="read",
         positions=[1],
         layout={"style": "value", "columns": ["w1"], "value_quote": "只给数值"},
     )
-    assert e["answer"] == "4.292"
+    assert e["answer"] == "8.892"
 
 
 def test_readonly_ui_contract():
